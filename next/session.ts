@@ -29,13 +29,23 @@ import {
 import { addSub, loadHeld, loadSettings, loadSubs, saveHeld, saveSettings } from "./settings"
 import { runShell, validateShell } from "./shell"
 import { applyPatch, parsePatch } from "./patch"
+import {
+  agentAllows,
+  canDelegate,
+  listAgents,
+  MAX_DELEGATION_DEPTH,
+  resolveAgent,
+  SESSION_ONLY_TOOLS,
+  type AgentDefinition,
+} from "./agents"
 import type { Inbound } from "./paths"
 
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_NAME_LEN = 64
+const CHILD_MAX_ROUNDS = 6
 
 /** `/agent-perm`으로 세션별로 켜고 끌 수 있는 도구. */
-const PERMISSION_TOOLS = ["read", "write", "edit", "glob", "grep", "shell", "apply_patch"]
+const PERMISSION_TOOLS = ["read", "write", "edit", "glob", "grep", "shell", "apply_patch", "task"]
 
 /** 로그인 주소를 기본 브라우저로 연다. 실패해도 주소는 따로 출력한다. */
 function openBrowser(url: string): boolean {
@@ -80,6 +90,10 @@ export type SessionOptions = {
   history?: Message[]
   /** 새로 생성된 메시지를 받는다(이력 영속용). */
   onAppend?: (message: Message) => void
+  /** 세션 에이전트 역할. 없으면 기본 역할(orchestrator)을 쓴다. */
+  agent?: string
+  /** `/agents <역할>`로 역할을 바꿀 때 호출된다(이력 영속용). */
+  onAgent?: (name: string) => void
   /** 지정하면 라인 REPL 대신 전체화면 TUI로 출력/입력을 처리한다. */
   tui?: Tui
 }
@@ -229,6 +243,28 @@ export const SESSION_TOOLS: unknown[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "task",
+      description: `하위 에이전트에게 작업을 위임하고 최종 텍스트만 돌려받는다(역할이 허용할 때, 최대 ${MAX_DELEGATION_DEPTH}단계). 하위 에이전트는 부모와 자기 역할의 공통 도구만 쓰고, 게이트·정책을 다시 통과한다.`,
+      parameters: {
+        type: "object",
+        properties: {
+          description: { type: "string", description: "작업을 짧게 요약한 제목(3~5단어)" },
+          prompt: { type: "string", description: "하위 에이전트가 수행할 구체적인 작업과 경계" },
+          subagent_type: {
+            type: "string",
+            description: `사용할 역할: ${listAgents()
+              .map((agent) => agent.name)
+              .join(", ")}`,
+          },
+        },
+        required: ["description", "prompt", "subagent_type"],
+        additionalProperties: false,
+      },
+    },
+  },
 ]
 
 function normalizeName(raw: string): string {
@@ -243,6 +279,25 @@ function hasPolicyDeny(sid: string, tool: string): boolean {
   // 관리 정책 파일은 이 프로토타입이 해석하지 못하므로 fail-closed로 막는다.
   if (process.env.CROAKCODE_ADMIN_POLICY_FILE) return true
   return isDenied(readPolicy(), sid, tool)
+}
+
+function toolName(tool: unknown): string {
+  const fn = (tool as { function?: { name?: unknown } } | null)?.function
+  return typeof fn?.name === "string" ? fn.name : ""
+}
+
+/**
+ * 역할과 위임 깊이에 맞는 도구 목록. 하위 에이전트에게는 세션 전용
+ * 도구(ListAgents/SendMessage)를 넘기지 않고, 깊이 상한에 닿으면 task도 뺀다.
+ */
+export function toolsForAgent(agent: AgentDefinition, depth = 0, includeSessionTools = true): unknown[] {
+  return SESSION_TOOLS.filter((tool) => {
+    const name = toolName(tool)
+    if (!agentAllows(agent, name)) return false
+    if (!includeSessionTools && SESSION_ONLY_TOOLS.includes(name)) return false
+    if (name === "task" && !canDelegate(agent, depth)) return false
+    return true
+  })
 }
 
 export type Session = {
@@ -261,6 +316,13 @@ export type Session = {
 export async function startSession(options: SessionOptions): Promise<Session> {
   const cwd = options.cwd ?? process.cwd()
   const token = randomUUID()
+  let activeAgent: AgentDefinition
+  try {
+    activeAgent = resolveAgent(options.agent)
+  } catch (error) {
+    const code = (error as { code?: unknown }).code
+    throw new SessionError(typeof code === "string" ? code : "agent_unknown", (error as Error).message)
+  }
   const settings = loadSettings()
   let inbound: Inbound = settings.inbound
   let gate: Gate | null = options.gate ?? null
@@ -344,14 +406,24 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const executeTool = async (call: Call): Promise<string> => {
+  const runTool = (agent: AgentDefinition, depth: number) => async (call: Call): Promise<string> => {
+    const name = call.function.name
+    if (!agentAllows(agent, name)) {
+      return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
+    }
+    if (depth > 0 && SESSION_ONLY_TOOLS.includes(name)) {
+      return `오류: 하위 에이전트는 ${name} 도구를 쓸 수 없다`
+    }
     let args: Record<string, unknown>
     try {
       args = JSON.parse(call.function.arguments) as Record<string, unknown>
     } catch {
       return "오류: 도구 인자가 JSON이 아니다"
     }
-    if (call.function.name === "ListAgents") {
+    if (name === "task") {
+      return await taskTool(args, agent, depth)
+    }
+    if (name === "ListAgents") {
       const peers = listPeers()
         .map((p) => p.info)
         .filter((p) => p.id !== inbox.info.id)
@@ -360,28 +432,28 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         .map((p) => `- ${p.name} (${p.id}, ${p.status}, ${p.cwd})`)
         .join("\n")
     }
-    if (call.function.name === "SendMessage") {
+    if (name === "SendMessage") {
       return await sendTo(String(args.to ?? ""), String(args.text ?? ""))
     }
-    if (call.function.name === "read") {
+    if (name === "read") {
       return await readTool(String(args.filePath ?? ""))
     }
-    if (call.function.name === "write") {
+    if (name === "write") {
       return await writeTool(args.filePath, args.content)
     }
-    if (call.function.name === "edit") {
+    if (name === "edit") {
       return await editTool(args.filePath, args.oldString, args.newString, args.replaceAll)
     }
-    if (call.function.name === "glob") {
+    if (name === "glob") {
       return await globTool(args.pattern)
     }
-    if (call.function.name === "grep") {
+    if (name === "grep") {
       return await grepTool(args.pattern, args.include)
     }
-    if (call.function.name === "shell") {
+    if (name === "shell") {
       return await shellTool(args.command, args.args)
     }
-    if (call.function.name === "apply_patch") {
+    if (name === "apply_patch") {
       return await applyPatchTool(args.patchText)
     }
     return "오류: 알 수 없는 도구다"
@@ -589,16 +661,77 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
+  const taskTool = async (args: Record<string, unknown>, parent: AgentDefinition, depth: number): Promise<string> => {
+    if (!canDelegate(parent, depth)) {
+      return `오류: '${parent.name}' 역할은 이 깊이(${depth})에서 task를 쓸 수 없다(최대 ${MAX_DELEGATION_DEPTH}단계)`
+    }
+    if (hasPolicyDeny(inbox.info.id, "task")) return "오류: 로컬 정책이 task 도구를 금지한다"
+    const requested = typeof args.subagent_type === "string" ? args.subagent_type.trim() : ""
+    if (!requested) return "오류: subagent_type이 비어 있다"
+    let child: AgentDefinition
+    try {
+      child = resolveAgent(requested)
+    } catch (error) {
+      return `오류: ${(error as Error).message}`
+    }
+    const prompt = typeof args.prompt === "string" ? args.prompt.trim() : ""
+    if (!prompt) return "오류: prompt가 비어 있다"
+    const description =
+      typeof args.description === "string" && args.description.trim()
+        ? args.description.trim().slice(0, 120)
+        : prompt.split("\n")[0]?.slice(0, 60) || "위임 작업"
+
+    // 부모와 자식 역할의 공통 도구만 넘긴다. 권한은 넓어질 수 없고 좁아지기만 한다.
+    const parentTools = new Set(toolsForAgent(parent, depth, false).map(toolName))
+    const childTools = toolsForAgent(child, depth + 1, false).filter((tool) => parentTools.has(toolName(tool)))
+    const childSystem = [
+      child.prompt,
+      "",
+      `[위임 컨텍스트] 상위 에이전트 '${parent.name}'가 이 작업을 위임했다. 깊이 ${depth + 1}/${MAX_DELEGATION_DEPTH}.`,
+      "사용 가능한 도구만 쓰고, 게이트 승인과 사용자 정책을 우회하지 마라. 최종 결과 텍스트만 돌려줘라.",
+    ].join("\n")
+
+    emit(`(위임) ${child.name}: ${description}`)
+    try {
+      const result = await chatTurn(
+        getGate(),
+        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        [
+          { role: "system", content: childSystem },
+          { role: "user", content: prompt },
+        ],
+        childTools,
+        runTool(child, depth + 1),
+        CHILD_MAX_ROUNDS,
+      )
+      const text = result.text.trim()
+      const firstLine = text.split("\n")[0]?.slice(0, 120) || "(결과 없음)"
+      emit(`(위임 완료) ${child.name}: ${firstLine}`)
+      return `<task agent="${child.name}" state="completed">\n<task_result>\n${text}\n</task_result>\n</task>`
+    } catch (error) {
+      const reason = error instanceof SafeError ? error.code : ((error as Error).message ?? "오류")
+      emit(`(위임 실패) ${child.name}: ${reason}`)
+      return `오류: 하위 에이전트(${child.name}) 실행 실패: ${reason}`
+    }
+  }
+
   const chat = async (text: string): Promise<void> => {
     inbox.setStatus("busy")
     syncStatus("busy")
     try {
       const user: Message = { role: "user", content: text }
-      const before = history.length
-      history.push(user)
-      const result = await chatTurn(getGate(), { sid: inbox.info.id, rid: `run_${randomUUID()}` }, history, SESSION_TOOLS, executeTool)
-      const produced = result.messages.slice(before)
-      history = result.messages
+      // 시스템 프롬프트는 매 턴 현재 역할로 새로 넣고, 이력에는 남기지 않는다.
+      const conversation = history.filter((message) => message.role !== "system")
+      const before = conversation.length
+      const result = await chatTurn(
+        getGate(),
+        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        [{ role: "system", content: activeAgent.prompt }, ...conversation, user],
+        toolsForAgent(activeAgent, 0),
+        runTool(activeAgent, 0),
+      )
+      const produced = result.messages.slice(1 + before)
+      history = result.messages.slice(1)
       if (options.onAppend) {
         for (const message of produced) {
           try {
@@ -612,7 +745,6 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     } catch (error) {
       const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
       emit(`(오류) ${reason}`)
-      history.pop()
     } finally {
       inbox.setStatus("idle")
       syncStatus("idle")
@@ -876,21 +1008,28 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!tool) {
       const byTier = await tierDenied()
       emit(`정책 파일: ${policyFile()}`)
+      emit(`현재 에이전트: ${activeAgent.name}`)
       for (const name of PERMISSION_TOOLS) {
-        const state = byTier.some((pattern) => matches(pattern, name))
-          ? "등급에서 금지"
-          : globalDenied(policy, name)
-            ? "전역에서 끔"
-            : sessionDenied(policy, inbox.info.id, name)
-              ? "이 세션에서 끔"
-              : "켜짐"
+        const state = !agentAllows(activeAgent, name)
+          ? `${activeAgent.name} 역할에서 금지`
+          : byTier.some((pattern) => matches(pattern, name))
+            ? "등급에서 금지"
+            : globalDenied(policy, name)
+              ? "전역에서 끔"
+              : sessionDenied(policy, inbox.info.id, name)
+                ? "이 세션에서 끔"
+                : "켜짐"
         emit(`${name}: ${state}`)
       }
-      emit("`/agent-perm <도구>`로 이 세션의 도구를 켜거나 끈다(등급·전역 규칙보다 넓힐 수 없다).")
+      emit("`/agent-perm <도구>`로 이 세션의 도구를 켜거나 끈다(등급·역할·전역 규칙보다 넓힐 수 없다).")
       return
     }
     if (!PERMISSION_TOOLS.includes(tool)) {
       emit(`도구: ${PERMISSION_TOOLS.join(", ")}`)
+      return
+    }
+    if (!agentAllows(activeAgent, tool)) {
+      emit(`${tool}: '${activeAgent.name}' 역할이 금지한다. /agents로 역할을 바꿔라.`)
       return
     }
     const byTier = await tierDenied()
@@ -900,6 +1039,33 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     const { denied } = toggleSessionTool(inbox.info.id, tool)
     emit(`${tool}: ${denied ? "껐다" : "켰다"} (이 세션에만 적용)`)
+  }
+
+  const agentsCommand = (nameText: string): void => {
+    if (!nameText) {
+      emit(`현재 에이전트: ${activeAgent.name}`)
+      for (const agent of listAgents()) {
+        const mark = agent.name === activeAgent.name ? "*" : " "
+        emit(`${mark} ${agent.name} — ${agent.description}`)
+      }
+      emit("`/agents <역할>`로 이 세션의 역할을 바꾼다. 역할은 도구를 추가하지 않고 제한만 한다.")
+      return
+    }
+    let next: AgentDefinition
+    try {
+      next = resolveAgent(nameText)
+    } catch (error) {
+      emit(`오류: ${(error as Error).message}`)
+      return
+    }
+    activeAgent = next
+    try {
+      options.onAgent?.(next.name)
+    } catch {
+      // 역할 저장 실패가 세션을 막지 않는다
+    }
+    emit(`에이전트: ${next.name} — ${next.description}`)
+    emit(`이 역할의 도구: ${toolsForAgent(next, 0).map(toolName).join(", ")}`)
   }
 
   let stopping = false
@@ -931,7 +1097,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob]")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
+        emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
+        return
+      case "agents":
+        agentsCommand(argText)
         return
       case "login":
         await loginCommand(argText)
@@ -1059,7 +1229,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     transcript: () => [...lines],
   }
 
-  emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound}`)
+  emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound} 에이전트: ${activeAgent.name}`)
   if (held.length > 0) emit(`보류 중인 메시지 ${held.length}건이 있다. /held 로 확인하라.`)
   syncStatus("idle")
 

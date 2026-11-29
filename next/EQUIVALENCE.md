@@ -15,8 +15,9 @@
 이번 PR이 실제로 보장하는 것:
 
 - `next/` 시제품의 기존 `run` 동작에 **회귀 없음**(테스트로 검증).
-- `next/` 시제품에 **세션 간 메시징**과 **전체화면 TUI**를 추가.
-- 위 두 사실 외의 "기존 croakcode 동등성"은 **보장하지 않음**.
+- `next/` 시제품에 **세션 간 메시징**, **전체화면 TUI**, **에이전트 역할 선택(`/agents`)**과
+  **경량 `task` 위임**을 추가.
+- 위 사실 외의 "기존 croakcode 동등성"은 **보장하지 않음**.
 
 ## 근거 출처
 
@@ -27,15 +28,15 @@
 | 기존 슬래시 명령 | `upstream/packages/opencode/src/command/index.ts` (`init`, `review` + `.croakcode/command/*.md`) |
 | 기존 TUI 기능 | `upstream/packages/opencode/src/cli/cmd/tui/routes/session/index.tsx`, `.../component/prompt/index.tsx` |
 | 기존 resume/run 옵션 | `upstream/packages/opencode/src/cli/cmd/resume.ts`, `.../run.ts` |
-| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/chat.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
+| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/agents.ts`, `next/chat.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
 
 ## 1. CLI 명령
 
 | 기존 croakcode | `next/` | 상태 |
 |---|---|---|
-| (기본 TUI 실행) | `session [--name] [--tui\|--no-tui]` (자체 TUI) | △ 다른 TUI |
+| (기본 TUI 실행) | `session [--name] [--agent <역할>] [--tui\|--no-tui]` (자체 TUI) | △ 다른 TUI |
 | `run` | `run <filename> [prompt]` | △ read 전용 |
-| `resume`(`--last/--session/--list/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork]` (run·기존 croakcode DB 이력 포함, 모델/에이전트 없음) | △ |
+| `resume`(`--last/--session/--list/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--agent <역할>]` (run·기존 croakcode DB 이력 포함, 모델 선택 없음) | △ |
 | `serve`, `web`, `attach` | 없음 | ✗ |
 | `export`, `import` | 없음 | ✗ |
 | `models`, `providers` | 없음 | ✗ |
@@ -60,7 +61,8 @@
 | `apply_patch` | ✗ | ✅ upstream `*** Begin Patch` 형식·다중 파일·permit | △ |
 | `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep` | △ |
 | `shell` | ✗ | ✅ argv 허용목록·60초·출력 16KB·permit | △ |
-| `task`(위임), `plan`, `question` | ✗ | ✗ | ✗ |
+| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책) | △ |
+| `plan`, `question` | ✗ | ✗ | ✗ |
 | `todo`, `lsp`, `skill` | ✗ | ✗ | ✗ |
 | `webfetch`, `websearch`, `mcp-websearch` | ✗ | ✗ | ✗ |
 | `repo_clone`, `repo_overview` | ✗ | ✗ | ✗ |
@@ -104,7 +106,7 @@
 | 기존 croakcode TUI | `next/` TUI | 상태 |
 |---|---|---|
 | 풀스크린 대화 UI | 자체 풀스크린(상태줄·로그·입력줄) | △ 단순 |
-| 모델/에이전트 전환 | 없음 | ✗ |
+| 모델/에이전트 전환 | `/agents`로 에이전트 전환(모델 전환 없음) | △ |
 | thinking 모드, which-key, 사이드바 | 없음 | ✗ |
 | diff 뷰어, 편집 컨텍스트, stash | 없음 | ✗ |
 | 이미지 첨부/붙여넣기, 클립보드 | 없음 | ✗ |
@@ -122,8 +124,8 @@
 | 게이트 모드 + 서명 permit | permit-gated `read`(gate.ts) | △ 부분 |
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
-| 위임 런타임(Phase 4), 하위 에이전트, 감사 | 없음 | ✗ |
-| 에이전트 역할(`/agents`), task 위임 | 없음 | ✗ |
+| 위임 런타임(Phase 4 전체: 병렬·감사·영속 태스크) | 경량 동기 `task`(깊이 3, 부모∩자식 도구) | △ |
+| 에이전트 역할(`/agents`), task 위임 | `/agents [역할]`, `--agent`, `task`(역할 deny·permit·정책) | ✅ |
 
 범례: ✅ 동등 · △ 부분/다름 · ✗ 미구현 · ＋ 기존에 없는 신규
 
@@ -133,7 +135,7 @@
 |---|---|---|
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | 없음 | ✗ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
-| — | `/send /peers /held /view /rename /inbound /notify /help /quit` | ＋ 신규 |
+| — | `/send /peers /held /view /rename /inbound /notify /agents /help /quit` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
@@ -143,7 +145,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **123 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책 단위 |
+| `bun run test:next` | **139 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -158,7 +160,8 @@
    (`session`/`message`/`part`) 읽기·가져오기 포함. 기존 DB로의 쓰기(양방향 호환)와 나머지 테이블은 남음.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
-4. **에이전트/위임**: 역할 선택, `task` 위임, (장기) Phase 4 위임 런타임.
+4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
+   병렬 위임·감사·영속 태스크 등 Phase 4 전체 런타임은 남음.
 5. **TUI 동등**: 모델/에이전트 전환, 타임라인, 압축, undo/redo, 공유/export.
 6. **플러그인/확장**: `.croakcode` 플러그인·커맨드 로딩.
 7. **CLI 명령 전반**: `serve`/`web`/`export`/`import`/`models`/`providers` 등.

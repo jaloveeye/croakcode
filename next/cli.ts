@@ -16,13 +16,15 @@ import {
   loadHistory,
 } from "./store"
 import { startSession, SessionError } from "./session"
+import { resolveAgent } from "./agents"
 import { createTui } from "./tui"
 import { listPeers, PeerError } from "./peers"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
   run <filename> [prompt]   파일을 읽어 요약한다 (경로 구분자 불가)
-  session [--name <이름>]    대화형 세션을 연다(다른 세션과 메시지 교환)
+  session [--name <이름>] [--agent <역할>]
+                            대화형 세션을 연다(다른 세션과 메시지 교환)
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
   resume                    저장된 세션을 이어간다(기본: --last)
     --last                   가장 최근 세션
@@ -30,11 +32,13 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --list                   저장된 세션 목록(run 이력·기존 croakcode DB 포함)
     --fork                   새 세션으로 복제해 이어간다(원본 보존)
     --name <이름>            세션 이름 (기본: resume-<pid>)
+    --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
   sessions                  실행 중인 세션 목록을 보여준다
 
   --help, -h  이 도움말을 출력한다 (인증 불필요)
 
 세션 안에서는 /help 로 명령 목록을 볼 수 있다.
+에이전트 역할: /agents [역할]
 
 Linux 전용 프로토타입이다.`
 
@@ -242,6 +246,7 @@ async function run(filename: string, prompt: string): Promise<void> {
 async function commandSession(argv: string[]): Promise<void> {
   if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
   let name = `session-${process.pid}`
+  let agent: string | undefined
   let forceTui = false
   let forceNoTui = false
   for (let i = 0; i < argv.length; i++) {
@@ -249,6 +254,10 @@ async function commandSession(argv: string[]): Promise<void> {
     if (arg === "--name") {
       name = argv[i + 1] ?? ""
       if (!name) fail("usage", "--name 뒤에 이름이 필요하다")
+      i++
+    } else if (arg === "--agent") {
+      agent = argv[i + 1] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
       i++
     } else if (arg === "--tui") {
       forceTui = true
@@ -259,14 +268,22 @@ async function commandSession(argv: string[]): Promise<void> {
     }
   }
 
-  await launchSession({ name, forceTui, forceNoTui })
+  try {
+    resolveAgent(agent)
+  } catch (error) {
+    fail("agent_unknown", (error as Error).message)
+  }
+
+  await launchSession({ name, agent, forceTui, forceNoTui })
 }
 
 type LaunchOptions = {
   name: string
+  agent?: string
   cwd?: string
   history?: Message[]
   onAppend?: (message: Message) => void
+  onAgent?: (name: string) => void
   forceTui: boolean
   forceNoTui: boolean
 }
@@ -275,9 +292,11 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   const useTui = options.forceTui || (!options.forceNoTui && Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const common = {
     name: options.name,
+    agent: options.agent,
     cwd: options.cwd,
     history: options.history,
     onAppend: options.onAppend,
+    onAgent: options.onAgent,
     input: process.stdin,
     output: process.stdout,
   }
@@ -315,6 +334,7 @@ async function commandResume(argv: string[]): Promise<void> {
   let fork = false
   let sessionId: string | null = null
   let name: string | null = null
+  let agent: string | null = null
   let forceTui = false
   let forceNoTui = false
   for (let i = 0; i < argv.length; i++) {
@@ -332,6 +352,10 @@ async function commandResume(argv: string[]): Promise<void> {
     } else if (arg === "--name") {
       name = argv[i + 1] ?? ""
       if (!name) fail("usage", "--name 뒤에 이름이 필요하다")
+      i++
+    } else if (arg === "--agent") {
+      agent = argv[i + 1] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
       i++
     } else if (arg === "--tui") {
       forceTui = true
@@ -361,20 +385,28 @@ async function commandResume(argv: string[]): Promise<void> {
   if (!loaded) fail("usage", sessionId ? `세션을 찾을 수 없다: ${sessionId}` : "저장된 세션이 없다")
 
   const cwd = loaded.cwd && existsSync(loaded.cwd) ? loaded.cwd : process.cwd()
+  let chosenAgent: string
+  try {
+    chosenAgent = resolveAgent(agent ?? loaded.agent ?? undefined).name
+  } catch (error) {
+    fail("agent_unknown", (error as Error).message)
+  }
   const target = fork
-    ? forkHistory(loaded.id, cwd)
+    ? forkHistory(loaded.id, cwd, chosenAgent)
     : loaded.source === "legacy"
       ? (importLegacyHistory(loaded.id, cwd) ?? loaded)
       : loaded
-  const store = createHistoryStore(cwd, target.id)
+  const store = createHistoryStore(cwd, target.id, chosenAgent)
   // run 이력의 인공 시스템 프롬프트는 대화형 세션에 물려주지 않는다.
   const history = target.messages.filter((message) => message.role !== "system")
   try {
     await launchSession({
       name: name ?? `resume-${process.pid}`,
+      agent: chosenAgent,
       cwd,
       history,
       onAppend: (message) => store.persist(message),
+      onAgent: (next) => store.setAgent(next),
       forceTui,
       forceNoTui,
     })

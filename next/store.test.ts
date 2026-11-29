@@ -122,6 +122,31 @@ describe("history store", () => {
     expect(rows[0]?.messages).toBe(2)
   })
 
+  test("에이전트 역할은 저장·재개·포크에 이어지고 바꿀 수 있다", () => {
+    const first = createHistoryStore(root, undefined, "planner")
+    const id = first.id
+    first.persist(msg("user", "계획"))
+    first.setStatus("closed")
+    first.close()
+
+    expect(loadHistory(id)?.agent).toBe("planner")
+    expect(listHistory().find((row) => row.id === id)?.agent).toBe("planner")
+
+    const resumed = createHistoryStore(root, id)
+    resumed.setAgent("explorer")
+    resumed.close()
+    expect(loadHistory(id)?.agent).toBe("explorer")
+
+    const forked = forkHistory(id)
+    expect(forked.agent).toBe("explorer")
+    expect(loadHistory(forked.id)?.agent).toBe("explorer")
+
+    const overridden = forkHistory(id, root, "tester")
+    expect(overridden.agent).toBe("tester")
+    expect(loadHistory(overridden.id)?.agent).toBe("tester")
+    expect(loadHistory(id)?.agent).toBe("explorer")
+  })
+
   test("run 저장소도 이력 목록과 재개 대상에 포함된다", () => {
     const store = createStore()
     store.persist(msg("user", "run"))
@@ -255,6 +280,7 @@ describe("history store", () => {
       expect(cols).toContain("cwd")
       expect(cols).toContain("created_at")
       expect(cols).toContain("updated_at")
+      expect(cols).toContain("agent")
       const row = db.query("SELECT kind FROM sessions WHERE id = 'legacy'").get() as { kind: string }
       expect(row.kind).toBe("run")
     } finally {

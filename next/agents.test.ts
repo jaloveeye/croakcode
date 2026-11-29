@@ -1,0 +1,74 @@
+import { describe, expect, test } from "bun:test"
+import {
+  AGENTS,
+  AgentError,
+  DEFAULT_AGENT,
+  MAX_DELEGATION_DEPTH,
+  agentAllows,
+  canDelegate,
+  listAgents,
+  resolveAgent,
+} from "./agents"
+import { toolsForAgent } from "./session"
+
+function names(tools: unknown[]): string[] {
+  return tools.map((tool) => {
+    const fn = (tool as { function?: { name?: string } }).function
+    return fn?.name ?? ""
+  })
+}
+
+describe("agents", () => {
+  test("역할 이름은 중복이 없고 기본 역할이 존재한다", () => {
+    const names = listAgents().map((agent) => agent.name)
+    expect(new Set(names).size).toBe(AGENTS.length)
+    expect(names).toContain(DEFAULT_AGENT)
+    expect(resolveAgent().name).toBe(DEFAULT_AGENT)
+    expect(resolveAgent("  planner  ").name).toBe("planner")
+  })
+
+  test("모르는 역할은 AgentError 로 거부한다", () => {
+    expect(() => resolveAgent("nope")).toThrow(AgentError)
+    try {
+      resolveAgent("nope")
+    } catch (error) {
+      expect((error as AgentError).code).toBe("agent_unknown")
+      expect((error as Error).message).toContain("orchestrator")
+    }
+  })
+
+  test("읽기 전용 역할은 쓰기·셸·위임을 금지한다", () => {
+    for (const name of ["planner", "explorer", "code-reviewer", "adversarial-reviewer", "designer", "product-planner"]) {
+      const agent = resolveAgent(name)
+      for (const tool of ["write", "edit", "apply_patch", "shell", "task"]) {
+        expect(agentAllows(agent, tool)).toBe(false)
+      }
+      expect(agentAllows(agent, "read")).toBe(true)
+    }
+  })
+
+  test("위임 가능 여부는 역할과 깊이 상한을 함께 본다", () => {
+    const orchestrator = resolveAgent("orchestrator")
+    expect(canDelegate(orchestrator, 0)).toBe(true)
+    expect(canDelegate(orchestrator, MAX_DELEGATION_DEPTH - 1)).toBe(true)
+    expect(canDelegate(orchestrator, MAX_DELEGATION_DEPTH)).toBe(false)
+    expect(canDelegate(resolveAgent("developer-full"), 0)).toBe(false)
+    expect(canDelegate(resolveAgent("explorer"), 0)).toBe(false)
+  })
+
+  test("toolsForAgent 는 역할 제한·깊이·세션 전용 도구를 반영한다", () => {
+    const root = names(toolsForAgent(resolveAgent("orchestrator"), 0))
+    expect(root).toContain("task")
+    expect(root).toContain("ListAgents")
+    expect(root).toContain("SendMessage")
+
+    const deep = names(toolsForAgent(resolveAgent("orchestrator"), MAX_DELEGATION_DEPTH))
+    expect(deep).not.toContain("task")
+
+    const child = names(toolsForAgent(resolveAgent("developer-full"), 1, false))
+    expect(child).toContain("write")
+    expect(child).not.toContain("task")
+    expect(child).not.toContain("ListAgents")
+    expect(child).not.toContain("SendMessage")
+  })
+})

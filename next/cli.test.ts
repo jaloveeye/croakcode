@@ -568,6 +568,44 @@ describe("croakcode-next cli", () => {
     expect(result.stdout).toContain("2개")
   })
 
+  test("session --agent 는 시작 역할을 적용하고 모르는 역할을 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["session", "--agent", "explorer", "--no-tui"], {
+      input: "/agents\n/quit\n",
+    })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("에이전트: explorer")
+    expect(result.stdout).toContain("현재 에이전트: explorer")
+
+    const bad = await runCli(workspace, ["session", "--agent", "nope", "--no-tui"])
+    expect(bad.code).not.toBe(0)
+    expect(bad.stderr).toContain("알 수 없는 에이전트 역할")
+  })
+
+  test("resume --agent 는 역할을 저장하고 다음 재개에 이어간다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+    const first = await runCli(workspace, ["resume", "--session", id, "--agent", "planner", "--no-tui"], {
+      input: "/agents\n/quit\n",
+    })
+    expect(first.code).toBe(0)
+    expect(first.stdout).toContain("현재 에이전트: planner")
+
+    const db = openSessions(workspace)
+    try {
+      const row = db.query("SELECT agent FROM sessions WHERE id = ?").get(id) as { agent: string }
+      expect(row.agent).toBe("planner")
+    } finally {
+      db.close()
+    }
+
+    const second = await runCli(workspace, ["resume", "--session", id, "--no-tui"], {
+      input: "/agents\n/quit\n",
+    })
+    expect(second.code).toBe(0)
+    expect(second.stdout).toContain("현재 에이전트: planner")
+  })
+
   test("저장된 세션이 없으면 resume --last 는 실패한다", async () => {
     const workspace = makeWorkspace()
     const result = await runCli(workspace, ["resume", "--last"])
