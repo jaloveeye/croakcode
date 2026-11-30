@@ -207,6 +207,28 @@ export function validateFilename(raw: string): string {
   return raw
 }
 
+/** 읽기 대상 경로를 검증한다. cwd 안 상대 경로만 허용하고 실제 경로도 cwd 안이어야 한다. */
+export function validateReadTarget(cwd: string, rawPath: string): string {
+  const value = (rawPath ?? "").trim()
+  if (!value) fail("path_invalid", "filePath가 비어 있다")
+  const abs = resolveInside(cwd, value)
+  let real: string
+  let realCwd: string
+  try {
+    real = realpathSync(abs)
+    realCwd = realpathSync(cwd)
+  } catch {
+    fail("read_failed", "파일을 찾을 수 없다")
+  }
+  const fromCwd = relative(realCwd, real)
+  if (fromCwd === ".." || fromCwd.startsWith(`..${sep}`) || isAbsolute(fromCwd)) {
+    fail("path_invalid", "현재 디렉터리 밖은 허용되지 않는다")
+  }
+  const denied = deniedPath(toPosix(fromCwd))
+  if (denied) fail("path_denied", `비밀 경로는 허용되지 않는다 (${denied})`)
+  return real
+}
+
 export function readFileBounded(filename: string): string {
   let fd: number
   try {

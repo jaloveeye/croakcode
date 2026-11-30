@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
-import { randomUUID } from "node:crypto"
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startSession, type Session } from "./session"
 import type { Gate } from "./gate"
 import type { Message } from "./chat"
+import { loadTodos } from "./todo"
 
 let root = ""
 const opened: Session[] = []
@@ -38,6 +39,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "croak-session-"))
   process.env.XDG_DATA_HOME = join(root, "data")
   process.env.XDG_RUNTIME_DIR = join(root, "run")
+  process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS = "1"
 })
 
 afterEach(async () => {
@@ -48,6 +50,7 @@ afterEach(async () => {
       // 정리 실패는 무시한다
     }
   }
+  delete process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -227,6 +230,240 @@ function textGate(reply: string): Gate {
   }
 }
 
+describe("todowrite", () => {
+  test("목록을 저장하고 /todos 로 보여주며 다음 호출에서 대체한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) {
+        return tool("todowrite", {
+          todos: [
+            { content: "조사", status: "completed" },
+            { content: "구현", status: "in_progress", priority: "high" },
+          ],
+        })
+      }
+      if (index === 2) {
+        return tool("todowrite", {
+          todos: [
+            { content: "조사", status: "completed" },
+            { content: "구현", status: "completed" },
+            { content: "검증", status: "pending" },
+          ],
+        })
+      }
+      return textEvents("계획을 저장했다")
+    })
+    const session = await openWith("todos", out, { gate })
+
+    await session.handleLine("계획을 세워")
+
+    expect(out.join("")).toContain("(할 일 1/2 완료, 진행 1)")
+    const firstResult = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(firstResult?.content).toContain("할 일 2개를 저장했다")
+    expect(loadTodos(session.id).map((todo) => todo.status)).toEqual(["completed", "in_progress"])
+
+    out.length = 0
+    await session.handleLine("/todos")
+    expect(out.join("")).toContain("할 일: 1/2 완료, 진행 1")
+    expect(out.join("")).toContain("[>] 구현 (high)")
+
+    await session.handleLine("검증도 추가해")
+    expect(out.join("")).toContain("(할 일 2/3 완료)")
+    expect(loadTodos(session.id)).toHaveLength(3)
+  })
+
+  test("잘못된 목록은 저장하지 않고 도구 오류로 돌려준다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("todowrite", { todos: [{ content: "", status: "pending" }] })
+      return textEvents("다시 시도")
+    })
+    const session = await openWith("todos-invalid", out, { gate })
+
+    await session.handleLine("목록을 만들어")
+
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(result?.content).toContain("오류:")
+    expect(out.join("")).not.toContain("(할 일")
+    expect(loadTodos(session.id)).toEqual([])
+  })
+})
+
+describe("webfetch", () => {
+  test("URL 내용을 가져와 도구 결과로 돌려준다", async () => {
+    process.env.CROAKCODE_ALLOW_PRIVATE_FETCH = "1"
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        return new Response("<h1>가져온 문서</h1><p>본문</p>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        })
+      },
+    })
+    try {
+      const bodies: CapturedBody[] = []
+      const gate = scriptGate(bodies, (body, index) => {
+        if (index === 0) return tool("webfetch", { url: `http://127.0.0.1:${server.port}/doc` })
+        return textEvents("문서를 읽었다")
+      })
+      const session = await openWith("webfetch", [], { gate })
+
+      await session.handleLine("문서를 가져와")
+
+      const result = bodies[1]?.messages.find((message) => message.role === "tool")
+      expect(result?.content).toContain("외부 콘텐츠")
+      expect(result?.content).toContain("# 가져온 문서")
+      expect(result?.content).toContain("본문")
+      expect(session.transcript().join("\n")).toContain("(나) 문서를 읽었다")
+    } finally {
+      server.stop(true)
+      delete process.env.CROAKCODE_ALLOW_PRIVATE_FETCH
+    }
+  })
+})
+
+describe("skill", () => {
+  test("시스템 프롬프트에 스킬을 알리고 skill 도구로 지침을 돌려준다", async () => {
+    const dir = join(root, ".croakcode", "skills", "review")
+    mkdirSync(join(dir, "scripts"), { recursive: true })
+    writeFileSync(
+      join(dir, "SKILL.md"),
+      "---\nname: review\ndescription: Review code\n---\nReview the diff carefully.\n",
+    )
+    writeFileSync(join(dir, "scripts", "check.sh"), "echo ok")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("skill", { name: "review" })
+      return textEvents("스킬을 따랐다")
+    })
+    const session = await openWith("skill", [], { gate })
+
+    await session.handleLine("리뷰해줘")
+
+    const system = bodies[0]?.messages.find((message) => message.role === "system")
+    expect(system?.content).toContain("[사용 가능한 스킬]")
+    expect(system?.content).toContain("- review: Review code")
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(result?.content).toContain('<skill_content name="review">')
+    expect(result?.content).toContain("Review the diff carefully.")
+    expect(result?.content).toContain(join(dir, "scripts", "check.sh"))
+  })
+
+  test("/skills 는 목록과 선택한 스킬 지침을 보여준다", async () => {
+    const dir = join(root, ".croakcode", "skills", "review")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nDiff only.\n")
+    const out: string[] = []
+    const session = await open("skills-command", out)
+    await session.handleLine("/skills")
+    expect(out.join("")).toContain("review — Review code")
+    out.length = 0
+    await session.handleLine("/skills review")
+    expect(out.join("")).toContain("Diff only.")
+  })
+
+  test("없는 스킬은 사용 가능한 이름과 함께 오류로 돌려준다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("skill", { name: "missing" })
+      return textEvents("없구나")
+    })
+    const session = await openWith("skill-missing", [], { gate })
+    await session.handleLine("없는 스킬 불러와")
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(result?.content).toContain("스킬을 찾을 수 없다: missing")
+  })
+})
+
+describe("read", () => {
+  test("중첩 경로를 읽고 offset/limit 으로 줄 범위를 돌려준다", async () => {
+    mkdirSync(join(root, "src"), { recursive: true })
+    writeFileSync(join(root, "src", "lines.txt"), "one\ntwo\nthree\nfour\n")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("read", { filePath: "src/lines.txt", offset: 2, limit: 2 })
+      if (index === 1) return tool("read", { filePath: "src/lines.txt" })
+      return textEvents("읽었다")
+    })
+    const session = await openWith("read", [], { gate })
+
+    await session.handleLine("일부만 읽어")
+    const sliced = bodies[1]?.messages.find((message) => message.role === "tool")?.content
+    expect(sliced).toContain("[2-3/5]")
+    expect(sliced).toContain("2: two")
+    expect(sliced).toContain("3: three")
+    expect(sliced).toContain("2줄 더 있음")
+
+    await session.handleLine("전체를 읽어")
+    const whole = bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content
+    expect(whole).toBe("one\ntwo\nthree\nfour\n")
+  })
+
+  test("잘못된 offset/limit 과 cwd 밖 경로를 오류로 돌려준다", async () => {
+    writeFileSync(join(root, "note.txt"), "x")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("read", { filePath: "note.txt", offset: 0 })
+      if (index === 1) return tool("read", { filePath: "../outside.txt" })
+      return textEvents("확인")
+    })
+    const session = await openWith("read-invalid", [], { gate })
+    await session.handleLine("읽어")
+    expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content).toContain("offset은 1 이상")
+    await session.handleLine("밖을 읽어")
+    expect(bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content).toContain("현재 디렉터리 밖")
+  })
+})
+
+describe("repo_overview", () => {
+  test("로컬 디렉터리 요약을 도구와 /overview 로 돌려준다", async () => {
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ main: "src/index.ts", scripts: { test: "bun test" } }),
+    )
+    mkdirSync(join(root, "src"), { recursive: true })
+    writeFileSync(join(root, "src", "index.ts"), "export {}")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("repo_overview", { depth: 2 })
+      return textEvents("구조를 파악했다")
+    })
+    const session = await openWith("overview", [], { gate })
+
+    await session.handleLine("구조를 봐줘")
+
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(result?.content).toContain("저장소 개요: . (깊이 2)")
+    expect(result?.content).toContain("패키지 매니저: 감지되지 않음")
+    expect(result?.content).toContain("main: src/index.ts")
+    expect(result?.content).toContain("src/")
+
+    const out: string[] = []
+    const viewer = await open("overview-command", out)
+    await viewer.handleLine("/overview")
+    expect(out.join("")).toContain("저장소 개요: .")
+    expect(out.join("")).toContain("스크립트: test")
+  })
+
+  test("경로 탈출과 파일 경로는 오류로 돌려준다", async () => {
+    writeFileSync(join(root, "note.txt"), "x")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("repo_overview", { path: "../outside" })
+      if (index === 1) return tool("repo_overview", { path: "note.txt" })
+      return textEvents("확인")
+    })
+    const session = await openWith("overview-invalid", [], { gate })
+    await session.handleLine("밖을 봐")
+    expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content).toContain("현재 디렉터리 밖")
+    await session.handleLine("파일을 봐")
+    expect(bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content).toContain("디렉터리만")
+  })
+})
+
 describe("session history", () => {
   test("이전 이력을 이어가고 새 메시지만 onAppend 로 넘긴다", async () => {
     const out: string[] = []
@@ -278,6 +515,42 @@ function scriptGate(bodies: CapturedBody[], handler: (body: CapturedBody, index:
       const body = raw as CapturedBody
       bodies.push(body)
       return sse(handler(body, index++))
+    },
+  }
+}
+
+function permitScriptGate(
+  bodies: CapturedBody[],
+  handler: (body: CapturedBody, index: number) => unknown[],
+): Gate {
+  const chat = scriptGate(bodies, handler)
+  const keys = generateKeyPairSync("ed25519")
+  return {
+    publicKey: keys.publicKey,
+    async post(route, raw, identity, timeoutMs) {
+      if (route === "/v1/execution-permits") {
+        const body = raw as { sid: string; rid: string; pid: string; tool: string; args: string }
+        const now = Date.now()
+        const segment = Buffer.from(
+          JSON.stringify({
+            aud: "croakcode",
+            sid: body.sid,
+            pid: body.pid,
+            rid: body.rid,
+            tool: body.tool,
+            args: body.args,
+            nonce: randomUUID(),
+            iat: now,
+            exp: now + 60_000,
+            rev: 0,
+          }),
+        ).toString("base64url")
+        const signature = sign(null, Buffer.from(segment, "ascii"), keys.privateKey).toString("base64url")
+        return new Response(JSON.stringify({ token: `${segment}.${signature}` }), {
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return chat.post(route, raw, identity, timeoutMs)
     },
   }
 }

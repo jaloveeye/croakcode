@@ -7,6 +7,11 @@ export function dataDir(): string {
   return join(base, "croakcode-next")
 }
 
+/** next/ 세션 DB 파일. */
+export function dbFile(): string {
+  return join(dataDir(), "sessions.db")
+}
+
 /** 기존 croakcode(upstream)가 쓰던 세션 DB. next/는 읽기 전용으로 호환한다. */
 export function legacyDbFiles(): string[] {
   const base = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")

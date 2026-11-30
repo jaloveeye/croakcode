@@ -6,7 +6,10 @@ import { Database } from "bun:sqlite"
 import {
   createHistoryStore,
   createStore,
+  deleteHistory,
+  exportHistory,
   forkHistory,
+  importHistory,
   importLegacyHistory,
   latestHistory,
   listHistory,
@@ -100,6 +103,8 @@ afterEach(() => {
   else process.env.XDG_DATA_HOME = prev
   rmSync(root, { recursive: true, force: true })
 })
+
+const loadedMessages = (id: string): Message[] => loadHistory(id)?.messages ?? []
 
 describe("history store", () => {
   test("대화 이력을 저장하고 다시 불러온다", () => {
@@ -263,6 +268,70 @@ describe("history store", () => {
 
   test("없는 id 로 재개하면 거부한다", () => {
     expect(() => createHistoryStore(root, "ses_missing")).toThrow("history_not_found")
+  })
+
+  test("export/import 는 메시지를 왕복 보존한다", () => {
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist(msg("user", "안녕"))
+    store.persist({ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }] } as Message)
+    store.setStatus("closed")
+    store.close()
+
+    const data = exportHistory(id)
+    expect(data?.version).toBe(1)
+    expect(data?.info.id).toBe(id)
+    expect(data?.messages).toHaveLength(2)
+
+    const imported = importHistory({ ...data, info: { ...data?.info, id: "ses_imported" } }, root)
+    expect(imported.id).toBe("ses_imported")
+    expect(loadedMessages(imported.id)).toEqual(data?.messages)
+  })
+
+  test("export --sanitize 는 본문과 도구 인자를 가린다", () => {
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist(msg("user", "비밀 본문"))
+    store.persist({
+      role: "assistant",
+      content: "비밀 답",
+      tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: JSON.stringify({ filePath: "secret.txt" }) } }],
+    } as Message)
+    store.setStatus("closed")
+    store.close()
+
+    const data = exportHistory(id, true)
+    expect(data?.messages[0]?.content).toBe("[redacted:user]")
+    expect(data?.messages[1]?.content).toBe("[redacted:assistant]")
+    expect(data?.messages[1]?.tool_calls?.[0]?.function.arguments).toBe("{}")
+  })
+
+  test("import 는 같은 id 와 잘못된 형식을 거부한다", () => {
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist(msg("user", "하나"))
+    store.close()
+    const data = exportHistory(id)
+
+    expect(() => importHistory(data, root)).toThrow("history_exists")
+    expect(() => importHistory({ version: 2, messages: [] }, root)).toThrow("import_unsupported_version")
+    expect(() => importHistory({ version: 1, messages: [{ role: "nope", content: "x" }] }, root)).toThrow("import_invalid")
+  })
+
+  test("deleteHistory 는 next DB 세션만 지운다", () => {
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist(msg("user", "지울 것"))
+    store.setStatus("closed")
+    store.close()
+
+    expect(deleteHistory(id)).toBe(true)
+    expect(loadHistory(id)).toBeNull()
+    expect(deleteHistory(id)).toBe(false)
+
+    seedLegacy(root)
+    expect(deleteHistory("ses_legacy")).toBe(false)
+    expect(loadHistory("ses_legacy")?.source).toBe("legacy")
   })
 
   test("구버전 DB 는 컬럼을 추가해 마이그레이션한다", () => {

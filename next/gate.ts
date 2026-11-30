@@ -337,12 +337,20 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
     ...STRING_ARGS[tool],
     ...(tool === "edit" ? ["replaceAll"] : []),
     ...(tool === "shell" ? ["args"] : []),
+    ...(tool === "read" ? ["offset", "limit"] : []),
   ])
   for (const key of Object.keys(args)) if (!allowed.has(key)) permitArgsError()
   for (const key of STRING_ARGS[tool]) {
     if (typeof args[key] !== "string") permitArgsError()
   }
-  if (tool === "read" && (args.filePath as string).length === 0) permitArgsError()
+  if (tool === "read") {
+    if ((args.filePath as string).length === 0) permitArgsError()
+    for (const key of ["offset", "limit"]) {
+      const value = args[key]
+      if (value === undefined) continue
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 2000) permitArgsError()
+    }
+  }
   if (tool === "write") {
     if ((args.filePath as string).length === 0) permitArgsError()
   }

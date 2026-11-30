@@ -6,7 +6,14 @@ import { authorizeTool, openGate, type Gate } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { chatTurn, type Call, type Message } from "./chat"
-import { editFileBounded, readFileBounded, SafeError, validateFilename, validateWriteTarget, writeFileBounded } from "./fsafe"
+import {
+  editFileBounded,
+  readFileBounded,
+  SafeError,
+  validateReadTarget,
+  validateWriteTarget,
+  writeFileBounded,
+} from "./fsafe"
 import {
   clampOutput,
   findFiles,
@@ -27,7 +34,11 @@ import {
   type PeerInfo,
 } from "./peers"
 import { addSub, loadHeld, loadSettings, loadSubs, saveHeld, saveSettings } from "./settings"
+import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { runShell, validateShell } from "./shell"
+import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
+import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
+import { buildOverview, renderOverview } from "./overview"
 import { applyPatch, parsePatch } from "./patch"
 import {
   agentAllows,
@@ -45,7 +56,20 @@ const MAX_NAME_LEN = 64
 const CHILD_MAX_ROUNDS = 6
 
 /** `/agent-perm`으로 세션별로 켜고 끌 수 있는 도구. */
-const PERMISSION_TOOLS = ["read", "write", "edit", "glob", "grep", "shell", "apply_patch", "task"]
+const PERMISSION_TOOLS = [
+  "read",
+  "write",
+  "edit",
+  "glob",
+  "grep",
+  "shell",
+  "apply_patch",
+  "task",
+  "todowrite",
+  "webfetch",
+  "skill",
+  "repo_overview",
+]
 
 /** 로그인 주소를 기본 브라우저로 연다. 실패해도 주소는 따로 출력한다. */
 function openBrowser(url: string): boolean {
@@ -129,10 +153,15 @@ export const SESSION_TOOLS: unknown[] = [
     type: "function",
     function: {
       name: "read",
-      description: "현재 디렉터리의 최상위 짧은 텍스트 파일 하나를 읽는다(허가 필요).",
+      description:
+        "cwd 안의 짧은 텍스트 파일을 읽는다(허가 필요, 16KB 이하). offset/limit으로 줄 범위를 지정할 수 있다.",
       parameters: {
         type: "object",
-        properties: { filePath: { type: "string", description: "최상위 파일 이름(경로 구분자 불가)" } },
+        properties: {
+          filePath: { type: "string", description: "읽을 파일 경로(cwd 기준 상대 경로)" },
+          offset: { type: "number", description: "선택: 시작 줄 번호(1부터, 기본 1)" },
+          limit: { type: "number", description: "선택: 읽을 줄 수(최대 2000)" },
+        },
         required: ["filePath"],
         additionalProperties: false,
       },
@@ -246,6 +275,103 @@ export const SESSION_TOOLS: unknown[] = [
   {
     type: "function",
     function: {
+      name: "webfetch",
+      description:
+        "http(s) URL의 텍스트 내용을 가져온다(허가 필요). HTML은 기본적으로 읽기 쉬운 마크다운으로 바꾸며, 응답은 5MiB·120초로 제한된다. 로컬·사설 네트워크는 기본적으로 거부한다.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "가져올 http:// 또는 https:// URL" },
+          format: {
+            type: "string",
+            enum: ["text", "markdown", "html"],
+            description: "선택: 반환 형식(기본 markdown)",
+          },
+          timeout: { type: "number", description: "선택: 시간 제한(초, 최대 120)" },
+        },
+        required: ["url"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "skill",
+      description:
+        "설치된 스킬(SKILL.md)을 이름으로 불러와 지침과 파일 목록을 얻는다. skill/프로젝트 .croakcode·.claude·.agents 디렉터리에서 찾는다.",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "불러올 스킬 이름" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "repo_overview",
+      description:
+        "cwd 안 디렉터리의 생태계·의존성 파일·패키지 매니저·진입점·스크립트·구조를 요약한다. repo_clone 없이 로컬 경로만 지원한다.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "선택: cwd 기준 상대 디렉터리(기본 .)" },
+          depth: { type: "number", description: "선택: 구조 깊이 1~6(기본 3)" },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "todowrite",
+      description:
+        "세션의 할 일 목록을 갱신한다. 전체 목록을 넘기면 이전 목록을 대체한다. 진행 중인 항목은 in_progress로 표시하고, 끝난 항목은 completed 또는 cancelled로 바꾼다.",
+      parameters: {
+        type: "object",
+        properties: {
+          todos: {
+            type: "array",
+            description: "갱신된 전체 할 일 목록",
+            items: {
+              type: "object",
+              properties: {
+                content: { type: "string", description: "할 일을 짧게 설명한다" },
+                status: {
+                  type: "string",
+                  enum: ["pending", "in_progress", "completed", "cancelled"],
+                  description: "현재 상태",
+                },
+                priority: { type: "string", description: "선택: high, medium, low" },
+                linkedToolCalls: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "선택: 이 할 일을 뒷받침하는 도구 호출 id",
+                },
+                evidence: {
+                  type: "string",
+                  enum: ["tool", "none"],
+                  description: "선택: tool이면 linkedToolCalls가 필요하고, none은 면제한다",
+                },
+              },
+              required: ["content", "status"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["todos"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "task",
       description: `하위 에이전트에게 작업을 위임하고 최종 텍스트만 돌려받는다(역할이 허용할 때, 최대 ${MAX_DELEGATION_DEPTH}단계). 하위 에이전트는 부모와 자기 역할의 공통 도구만 쓰고, 게이트·정책을 다시 통과한다.`,
       parameters: {
@@ -329,6 +455,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const lines: string[] = []
   let history: Message[] = options.history ? [...options.history] : []
   let current: InboundMessage | null = null
+  let todos: Todo[] = []
+  let skills: Skill[] | null = null
 
   const emit = (line: string) => {
     lines.push(line)
@@ -349,7 +477,25 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       inbound,
       activity: activity ?? (inbox.info.status === "busy" ? "busy" : "idle"),
       peers,
+      todos: todoSummary(todos),
     })
+  }
+
+  const getSkills = (): Skill[] => {
+    if (!skills) skills = discoverSkills(cwd)
+    return skills
+  }
+
+  const skillPrompt = (): string => {
+    const list = getSkills()
+    if (list.length === 0) return ""
+    return [
+      "",
+      "",
+      "[사용 가능한 스킬]",
+      ...list.map((skill) => `- ${skill.name}: ${skill.description || "설명 없음"}`),
+      "작업에 맞는 스킬이 있으면 skill 도구로 불러와 지침을 따르라.",
+    ].join("\n")
   }
 
   const getGate = (): Gate => {
@@ -362,6 +508,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     throw new SessionError("name_taken", `이미 사용 중인 세션 이름이다: ${heldName}`)
   }
   const inbox: Inbox = await openInbox({ name: heldName, cwd, token })
+  todos = loadTodos(inbox.info.id)
   let held = loadHeld(heldName)
   if (history.length > 0) emit(`이전 대화 ${history.length}개 메시지를 이어간다.`)
 
@@ -420,6 +567,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     } catch {
       return "오류: 도구 인자가 JSON이 아니다"
     }
+    if (name === "todowrite") {
+      return await todoTool(args.todos)
+    }
+    if (name === "webfetch") {
+      return await webfetchTool(args.url, args.format, args.timeout)
+    }
+    if (name === "skill") {
+      return skillTool(args.name)
+    }
+    if (name === "repo_overview") {
+      return overviewTool(args.path, args.depth)
+    }
     if (name === "task") {
       return await taskTool(args, agent, depth)
     }
@@ -436,7 +595,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await sendTo(String(args.to ?? ""), String(args.text ?? ""))
     }
     if (name === "read") {
-      return await readTool(String(args.filePath ?? ""))
+      return await readTool(args.filePath, args.offset, args.limit)
     }
     if (name === "write") {
       return await writeTool(args.filePath, args.content)
@@ -479,22 +638,51 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return `보냄: ${target.name}`
   }
 
-  const readTool = async (filePath: string): Promise<string> => {
+  const readTool = async (rawPath: unknown, rawOffset: unknown, rawLimit: unknown): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "read")) return "오류: 로컬 정책이 read 도구를 금지한다"
+    const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
+    if (!filePath) return "오류: filePath가 비어 있거나 문자열이 아니다"
+    let offset: number | undefined
+    let limit: number | undefined
+    if (rawOffset !== undefined) {
+      if (typeof rawOffset !== "number" || !Number.isInteger(rawOffset) || rawOffset < 1) {
+        return "오류: offset은 1 이상의 정수다"
+      }
+      offset = rawOffset
+    }
+    if (rawLimit !== undefined) {
+      if (typeof rawLimit !== "number" || !Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 2000) {
+        return "오류: limit은 1~2000 사이의 정수다"
+      }
+      limit = rawLimit
+    }
+    let abs: string
     try {
-      validateFilename(filePath)
+      abs = validateReadTarget(cwd, filePath)
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
+    const permitArgs: Record<string, unknown> = { filePath }
+    if (offset !== undefined) permitArgs.offset = offset
+    if (limit !== undefined) permitArgs.limit = limit
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", { filePath }, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", permitArgs, () => true)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
-      return readFileBounded(filePath)
+      const text = readFileBounded(abs)
+      if (offset === undefined && limit === undefined) return text
+      const lines = text.split("\n")
+      const start = (offset ?? 1) - 1
+      if (start >= lines.length) return `파일 끝: ${lines.length}줄까지만 있다 (offset ${start + 1})`
+      const selected = lines.slice(start, start + (limit ?? 2000))
+      const end = start + selected.length
+      const numbered = selected.map((line, index) => `${start + index + 1}: ${line}`).join("\n")
+      const more = end < lines.length ? `\n... (${lines.length - end}줄 더 있음)` : ""
+      return `[${start + 1}-${end}/${lines.length}]\n${numbered}${more}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -607,6 +795,61 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
+  const webfetchTool = async (rawUrl: unknown, rawFormat: unknown, rawTimeout: unknown): Promise<string> => {
+    if (hasPolicyDeny(inbox.info.id, "webfetch")) return "오류: 로컬 정책이 webfetch 도구를 금지한다"
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) return "오류: url이 비어 있거나 문자열이 아니다"
+    let format: FetchFormat = "markdown"
+    if (rawFormat !== undefined) {
+      if (rawFormat !== "text" && rawFormat !== "markdown" && rawFormat !== "html") {
+        return "오류: format은 text, markdown, html 중 하나다"
+      }
+      format = rawFormat
+    }
+    let timeout: number | undefined
+    if (rawTimeout !== undefined) {
+      if (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout) || rawTimeout <= 0 || rawTimeout > 120) {
+        return "오류: timeout은 0보다 크고 120 이하인 숫자다"
+      }
+      timeout = rawTimeout
+    }
+    try {
+      const result = await fetchWeb(rawUrl, { format, timeout })
+      const clamped = clampOutput(result.text)
+      return (
+        clamped.text +
+        (clamped.truncated ? "\n... (출력이 길어 잘렸다)" : "") +
+        `\n\n(출처: ${result.url}, ${result.bytes} bytes)`
+      )
+    } catch (error) {
+      const message = error instanceof WebFetchError ? error.message : "요청을 처리할 수 없다"
+      return `오류: ${message}`
+    }
+  }
+
+  const skillTool = (rawName: unknown): string => {
+    if (hasPolicyDeny(inbox.info.id, "skill")) return "오류: 로컬 정책이 skill 도구를 금지한다"
+    try {
+      const skill = requireSkill(cwd, rawName)
+      return renderSkill(skill)
+    } catch (error) {
+      if (error instanceof SkillError) return `오류: ${error.message}`
+      return "오류: 스킬을 불러올 수 없다"
+    }
+  }
+
+  const overviewTool = (rawPath: unknown, rawDepth: unknown): string => {
+    if (hasPolicyDeny(inbox.info.id, "repo_overview")) return "오류: 로컬 정책이 repo_overview 도구를 금지한다"
+    if (rawPath !== undefined && typeof rawPath !== "string") return "오류: path는 문자열이어야 한다"
+    if (rawDepth !== undefined && (typeof rawDepth !== "number" || !Number.isFinite(rawDepth))) {
+      return "오류: depth는 숫자여야 한다"
+    }
+    try {
+      return renderOverview(buildOverview(cwd, { path: rawPath, depth: rawDepth }))
+    } catch (error) {
+      return `오류: ${(error as Error).message}`
+    }
+  }
+
   const shellTool = async (rawCommand: unknown, rawArgs: unknown): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "shell")) return "오류: 로컬 정책이 shell 도구를 금지한다"
     let argv: string[]
@@ -661,6 +904,27 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
+  const todoTool = async (raw: unknown): Promise<string> => {
+    if (hasPolicyDeny(inbox.info.id, "todowrite")) return "오류: 로컬 정책이 todowrite 도구를 금지한다"
+    let next: Todo[]
+    try {
+      next = parseTodos(raw)
+    } catch (error) {
+      return `오류: ${(error as Error).message}`
+    }
+    try {
+      saveTodos(inbox.info.id, next)
+    } catch (error) {
+      return `오류: ${(error as Error).message}`
+    }
+    todos = next
+    const summary = todoSummary(next)
+    const progress = summary.active > 0 ? `, 진행 ${summary.active}` : ""
+    emit(`(할 일 ${summary.done}/${summary.total} 완료${progress})`)
+    if (next.length > 0) emitBlock(renderTodos(next).join("\n"))
+    return `할 일 ${next.length}개를 저장했다. 완료 ${summary.done}개, 진행 중 ${summary.active}개.\n${JSON.stringify(next, null, 2)}`
+  }
+
   const taskTool = async (args: Record<string, unknown>, parent: AgentDefinition, depth: number): Promise<string> => {
     if (!canDelegate(parent, depth)) {
       return `오류: '${parent.name}' 역할은 이 깊이(${depth})에서 task를 쓸 수 없다(최대 ${MAX_DELEGATION_DEPTH}단계)`
@@ -689,6 +953,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       "",
       `[위임 컨텍스트] 상위 에이전트 '${parent.name}'가 이 작업을 위임했다. 깊이 ${depth + 1}/${MAX_DELEGATION_DEPTH}.`,
       "사용 가능한 도구만 쓰고, 게이트 승인과 사용자 정책을 우회하지 마라. 최종 결과 텍스트만 돌려줘라.",
+      skillPrompt(),
     ].join("\n")
 
     emit(`(위임) ${child.name}: ${description}`)
@@ -726,7 +991,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
-        [{ role: "system", content: activeAgent.prompt }, ...conversation, user],
+        [{ role: "system", content: activeAgent.prompt + skillPrompt() }, ...conversation, user],
         toolsForAgent(activeAgent, 0),
         runTool(activeAgent, 0),
       )
@@ -1077,6 +1342,38 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     resolveClosed()
   }
 
+  const todosCommand = (): void => {
+    if (todos.length === 0) {
+      emit("할 일이 없다. 모델이 todowrite 도구로 목록을 만들 수 있다.")
+      return
+    }
+    const summary = todoSummary(todos)
+    emit(`할 일: ${summary.done}/${summary.total} 완료${summary.active > 0 ? `, 진행 ${summary.active}` : ""}`)
+    emitBlock(renderTodos(todos).join("\n"))
+  }
+
+  const skillsCommand = (name: string): void => {
+    if (!name) {
+      const list = getSkills()
+      if (list.length === 0) {
+        emit("설치된 스킬이 없다. .croakcode/skills/ 또는 .claude/skills/ 아래에 SKILL.md를 두면 된다.")
+        return
+      }
+      for (const skill of list) emit(`${skill.name} — ${skill.description || "설명 없음"} (${skill.location})`)
+      emit("`/skills <이름>`으로 스킬 지침을 본다.")
+      return
+    }
+    emitBlock(skillTool(name))
+  }
+
+  const overviewCommand = (path: string): void => {
+    try {
+      emitBlock(renderOverview(buildOverview(cwd, { path: path || "." })))
+    } catch (error) {
+      emit(`오류: ${(error as Error).message}`)
+    }
+  }
+
   const handleLine = async (raw: string): Promise<void> => {
     const line = raw.replace(/\r$/, "")
     const trimmed = line.trim()
@@ -1095,9 +1392,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "help":
         emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
-        emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob]")
+        emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리]")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
+        emit("할 일: /todos — 세션의 할 일 목록 보기")
+        emit("스킬: /skills [이름] — 설치된 스킬 보기")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
         return
       case "agents":
@@ -1115,6 +1414,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       case "agent-perm":
         await agentPermCommand(rest[0] ?? "")
         return
+      case "todos":
+        todosCommand()
+        return
+      case "skills":
+        skillsCommand(argText)
+        return
       case "peers":
         showPeers()
         return
@@ -1123,6 +1428,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "find":
         findCommand(argText)
+        return
+      case "overview":
+        overviewCommand(argText)
         return
       case "grep":
         grepCommand(argText)
