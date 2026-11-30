@@ -1,13 +1,57 @@
 import { constants as fsConstants, closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { repoCacheDir } from "./paths"
 
 export const MAX_FILE_BYTES = 16 * 1024
 export const MAX_WRITE_BYTES = 64 * 1024
 const READ_LIMIT = MAX_FILE_BYTES + 1
 const WRITE_DENY_DIRS = [".git", ".hg", ".svn"]
 
-const DENY_DIRS = [".ssh", ".aws", ".gnupg", ".config/croak"]
-const DENY_FILES = [".env", "*.env", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*"]
+const DENY_DIRS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".docker",
+  ".azure",
+  ".config/croak",
+  ".config/gcloud",
+  ".config/gh",
+  ".password-store",
+  ".terraform",
+  ".git",
+  ".hg",
+  ".svn",
+]
+const DENY_FILES = [
+  ".env",
+  ".env.*",
+  ".envrc",
+  "*.env",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*.jks",
+  "*.keystore",
+  "*.ppk",
+  "*.kdbx",
+  "id_rsa*",
+  "id_dsa*",
+  "id_ed25519*",
+  "id_ecdsa*",
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  ".netrc",
+  ".pypirc",
+  ".git-credentials",
+  ".authinfo",
+  ".htpasswd",
+  "credentials",
+  "credentials.json",
+  "service-account*.json",
+]
 
 export class SafeError extends Error {
   code: string
@@ -30,13 +74,14 @@ const FILE_RES = DENY_FILES.map((glob) => [glob, globToRegex(glob)] as const)
 
 export function deniedPath(value: string): string | null {
   const segs = value.trim().replace(/\\/g, "/").split("/").filter(Boolean)
+  const lowered = segs.map((segment) => segment.toLowerCase())
   for (const dir of DENY_DIRS) {
-    const parts = dir.split("/")
-    for (let i = 0; i + parts.length <= segs.length; i++) {
-      if (parts.every((p, j) => segs[i + j] === p)) return dir
+    const parts = dir.toLowerCase().split("/")
+    for (let i = 0; i + parts.length <= lowered.length; i++) {
+      if (parts.every((p, j) => lowered[i + j] === p)) return dir
     }
   }
-  const base = segs.at(-1) ?? ""
+  const base = lowered.at(-1) ?? ""
   for (const [glob, re] of FILE_RES) if (re.test(base)) return glob
   return null
 }
@@ -205,6 +250,54 @@ export function validateFilename(raw: string): string {
   const cwdDenied = deniedPath(join(process.cwd(), raw))
   if (cwdDenied) fail("filename_denied", `비밀 경로 세그먼트는 허용되지 않는다 (${cwdDenied})`)
   return raw
+}
+
+/**
+ * repo_clone 관리 캐시의 절대 경로만 읽기 허용한다.
+ * 캐시 밖 절대 경로와 비밀 파일은 거부한다.
+ */
+function validateRepoCacheRead(value: string): string {
+  let real: string
+  let root: string
+  try {
+    root = realpathSync(repoCacheDir())
+    real = realpathSync(value)
+  } catch {
+    fail("read_failed", "파일을 찾을 수 없다")
+  }
+  const fromRoot = relative(root, real)
+  if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    fail("path_invalid", "repo_clone 캐시 밖 절대 경로는 허용되지 않는다")
+  }
+  const denied = deniedPath(toPosix(fromRoot))
+  if (denied) fail("path_denied", `비밀 경로는 허용되지 않는다 (${denied})`)
+  return real
+}
+
+/**
+ * 읽기 대상 경로를 검증한다. cwd 안 상대 경로와 repo_clone 관리 캐시의 절대 경로만 허용한다.
+ * 실제 경로도 해당 루트 안이어야 한다.
+ */
+export function validateReadTarget(cwd: string, rawPath: string): string {
+  const value = (rawPath ?? "").trim()
+  if (!value) fail("path_invalid", "filePath가 비어 있다")
+  if (isAbsolute(value)) return validateRepoCacheRead(value)
+  const abs = resolveInside(cwd, value)
+  let real: string
+  let realCwd: string
+  try {
+    real = realpathSync(abs)
+    realCwd = realpathSync(cwd)
+  } catch {
+    fail("read_failed", "파일을 찾을 수 없다")
+  }
+  const fromCwd = relative(realCwd, real)
+  if (fromCwd === ".." || fromCwd.startsWith(`..${sep}`) || isAbsolute(fromCwd)) {
+    fail("path_invalid", "현재 디렉터리 밖은 허용되지 않는다")
+  }
+  const denied = deniedPath(toPosix(fromCwd))
+  if (denied) fail("path_denied", `비밀 경로는 허용되지 않는다 (${denied})`)
+  return real
 }
 
 export function readFileBounded(filename: string): string {

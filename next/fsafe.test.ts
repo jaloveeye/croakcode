@@ -6,6 +6,7 @@ import {
   editFileBounded,
   MAX_WRITE_BYTES,
   SafeError,
+  validateReadTarget,
   validateWriteTarget,
   writeFileBounded,
 } from "./fsafe"
@@ -78,6 +79,16 @@ describe("writeFileBounded", () => {
     symlinkSync(outside, join(cwd, "out"))
     expect(codeOf(() => writeFileBounded(cwd, "out/escape.txt", "x"))).toBe("path_invalid")
     expect(existsSync(join(outside, "escape.txt"))).toBe(false)
+  })
+
+  test("읽기에서 env 변형과 VCS 내부를 거부한다", () => {
+    writeFileSync(join(cwd, ".env.local"), "SECRET=1")
+    writeFileSync(join(cwd, "app.env"), "SECRET=1")
+    mkdirSync(join(cwd, ".git"), { recursive: true })
+    writeFileSync(join(cwd, ".git", "config"), "[remote]")
+    expect(codeOf(() => validateReadTarget(cwd, ".env.local"))).toBe("path_denied")
+    expect(codeOf(() => validateReadTarget(cwd, "app.env"))).toBe("path_denied")
+    expect(codeOf(() => validateReadTarget(cwd, ".git/config"))).toBe("path_denied")
   })
 
   test("크기 상한과 NUL 문자를 거부한다", () => {

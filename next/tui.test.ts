@@ -168,12 +168,13 @@ describe("tui 입력 편집", () => {
 describe("tui 상태/뷰어", () => {
   test("setStatus 가 상태줄에 반영된다", async () => {
     open = harness()
-    open.tui.setStatus({ activity: "busy", peers: 3, inbound: "accept" })
+    open.tui.setStatus({ activity: "busy", peers: 3, inbound: "accept", todos: { done: 1, total: 3 } })
     await sleep(30)
     const screen = open.screen()
     expect(screen).toContain("busy")
     expect(screen).toContain("3 peers")
     expect(screen).toContain("accept")
+    expect(screen).toContain("1/3 todos")
   })
 
   test("openViewer 로 전체화면 뷰어를 열고 q 로 닫는다", async () => {

@@ -15,8 +15,9 @@
 이번 PR이 실제로 보장하는 것:
 
 - `next/` 시제품의 기존 `run` 동작에 **회귀 없음**(테스트로 검증).
-- `next/` 시제품에 **세션 간 메시징**과 **전체화면 TUI**를 추가.
-- 위 두 사실 외의 "기존 croakcode 동등성"은 **보장하지 않음**.
+- `next/` 시제품에 **세션 간 메시징**, **전체화면 TUI**, **에이전트 역할 선택(`/agents`)**과
+  **경량 `task` 위임**을 추가.
+- 위 사실 외의 "기존 croakcode 동등성"은 **보장하지 않음**.
 
 ## 근거 출처
 
@@ -27,57 +28,124 @@
 | 기존 슬래시 명령 | `upstream/packages/opencode/src/command/index.ts` (`init`, `review` + `.croakcode/command/*.md`) |
 | 기존 TUI 기능 | `upstream/packages/opencode/src/cli/cmd/tui/routes/session/index.tsx`, `.../component/prompt/index.tsx` |
 | 기존 resume/run 옵션 | `upstream/packages/opencode/src/cli/cmd/resume.ts`, `.../run.ts` |
-| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/chat.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
+| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/agents.ts`, `next/chat.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
 
 ## 1. CLI 명령
 
 | 기존 croakcode | `next/` | 상태 |
 |---|---|---|
-| (기본 TUI 실행) | `session [--name] [--tui\|--no-tui]` (자체 TUI) | △ 다른 TUI |
+| (기본 TUI 실행) | `session [--name] [--agent <역할>] [--tui\|--no-tui]` (자체 TUI) | △ 다른 TUI |
 | `run` | `run <filename> [prompt]` | △ read 전용 |
-| `resume`(`--last/--session/--list/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork]` (run·기존 croakcode DB 이력 포함, 모델/에이전트 없음) | △ |
+| `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--max-count <n>] [--agent <역할>]` (run·기존 croakcode DB 이력 포함, 모델 선택 없음) | △ |
+| `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB는 읽기 전용) | ✅ |
 | `serve`, `web`, `attach` | 없음 | ✗ |
-| `export`, `import` | 없음 | ✗ |
+| `export`, `import` | `export [id] [--sanitize]`, `import <file>` (next/ JSON 형식, URL 가져오기 없음) | △ |
 | `models`, `providers` | 없음 | ✗ |
-| `agent`, `mcp`, `plugin`, `db` | 없음 | ✗ |
+| `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>` (MCP·plugin 없음) | △ |
 | `github`, `pr` | 없음 | ✗ |
-| `upgrade`, `uninstall`, `stats`, `generate`, `debug`, `console`, `acp` | 없음 | ✗ |
-| (completion) | 없음 | ✗ |
+| `upgrade`, `uninstall`, `generate`, `debug`, `console`, `acp` | 없음 | ✗ |
+| `stats` | `stats [--days <n>] [--json]` (세션/메시지 집계, 토큰·비용 없음) | △ |
+| (completion) | `completion [bash\|zsh\|fish]` (정적 명령 목록) | △ |
 | — | `sessions`(세션 목록), 세션 내부 `/send`(신규) | ＋ 신규 |
 | — | (참고) standalone `send` 명령은 의도적 비활성(안내만 출력) | ✗ |
 
 `resume`은 `session`과 `run`에서 저장된 대화 이력을 모두 이어간다. `--fork`는 원본을 바꾸지 않고 새 세션에
 메시지를 복제하며, `parent_id`로 원본을 기록한다. 기존 croakcode의 `croakcode.db`(설치본) 또는 `croakcode-local.db`(소스 실행)의
-`session`/`message`/`part`도 목록에 합쳐 읽고, 재개할 때 next DB로 가져온 뒤 원본은 그대로 둔다. `--list`는 인증 없이 동작하고,
+`session`/`message`/`part`도 목록에 합쳐 읽고, 재개할 때 next DB로 가져온 뒤 원본은 그대로 둔다. 새 `session`도 시작과 동시에
+`sessions.db`에 기록하고 종료 상태·에이전트·undo/compact 이력을 남긴다. `--list`는 인증 없이 동작하고,
 재개 시 원래 작업 디렉터리와 메시지 순서를 복원한다.
 
 ## 2. 도구(tool)
 
 | 기존 croakcode | `next/ run` | `next/ session` | 상태 |
 |---|---|---|---|
-| `read` | ✅ | ✅ | ✅ |
+| `read` | ✅ | ✅ cwd 내 중첩 경로·offset/limit | ✅ |
 | `write`, `edit` | ✗ | ✅ cwd 내 상대 경로·64KB·permit | △ |
 | `apply_patch` | ✗ | ✅ upstream `*** Begin Patch` 형식·다중 파일·permit | △ |
-| `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep` | △ |
+| `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep`·repo 캐시 경로 | △ |
 | `shell` | ✗ | ✅ argv 허용목록·60초·출력 16KB·permit | △ |
-| `task`(위임), `plan`, `question` | ✗ | ✗ | ✗ |
-| `todo`, `lsp`, `skill` | ✗ | ✗ | ✗ |
-| `webfetch`, `websearch`, `mcp-websearch` | ✗ | ✗ | ✗ |
-| `repo_clone`, `repo_overview` | ✗ | ✗ | ✗ |
+| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책) | △ |
+| `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
+| `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
+| `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
+| `skill` | ✗ | △ 프로젝트·전역 `SKILL.md` 탐색·`/skills`·시스템 프롬프트 | △ |
+| `lsp` | ✗ | △ 고정 서버 표·정의/참조/hover/심볼/구현/호출 계층 | △ |
+| `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
+| `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
+| `repo_overview` | ✗ | △ cwd 내 로컬 디렉터리 요약·`/overview` | △ |
+| `repo_clone` | ✗ | △ 원격 git 관리 캐시·read/glob/grep 절대 경로 | △ |
 | — | — | `ListAgents`, `SendMessage`(신규) | ＋ 신규 |
+
+`read`는 `run`에서 최상위 16KB 파일 하나를 읽고, `session`에서는 `cwd` 안의 중첩 상대 경로와 `offset`/`limit`
+줄 범위를 지원한다. `repo_clone`이 만든 관리 캐시(`dataDir/repos`)의 절대 경로도 읽을 수 있지만, 그 밖의 절대
+경로와 비밀 경로는 거부하며 심볼릭 링크는 실제 경로 기준으로 다시 검사한다.
 
 `write`/`edit`은 `session`에서만 제공한다. `cwd` 밖 탈출·절대 경로·비밀 경로·`.git` 등 VCS 내부·심볼릭 링크를
 거부하고, 쓰기는 64KB, 편집은 기존 `read` 상한(16KB) 파일만 다룬다. `edit`은 일치가 여러 곳이면 `replaceAll=true`가
 필요하다. 두 도구 모두 서명된 execution permit을 먼저 통과해야 실제 파일을 건드린다.
 
 `glob`/`grep`도 `session`에서만 모델 도구로 노출한다. 기존 탐색기와 같은 cwd 한정·비밀 경로/심볼릭 링크 제외·결과 수
-상한을 그대로 따르고, permit의 `pattern`(및 `grep`의 `include`)으로 서명 검증한다. `grep`은 대소문자를 구분하지 않는
+상한을 그대로 따르고, permit의 `pattern`(및 `grep`의 `include`, 선택 `path`)으로 서명 검증한다. 선택 `path`는
+`repo_clone` 캐시의 절대 경로를 받아 복제한 저장소를 탐색할 수 있다. `grep`은 대소문자를 구분하지 않는
 부분 문자열 검색이며 파일당 16KB까지만 읽는다.
 
 `shell`도 `session`에서만 제공한다. 셸을 거치지 않고 argv로 실행하며, `bun --version`, `bun test`,
 `bun run test`, `bun run test:next`, `bun run test:e2e-tui`, `bun run build:next`, `npm test`와 **정확히 일치**하는
 명령만 허용한다. cwd는 세션 디렉터리로 고정하고 60초 후 종료, stdout/stderr 각각 16KB 상한, `PATH`·`HOME`·`TMPDIR`·
 `LANG`·`LC_ALL`만 자식에게 전달한다. 실행 전 서명된 permit을 받고, 허용목록 밖 명령은 permit 요청조차 하지 않는다.
+
+`todowrite`는 모델이 세션의 할 일 목록을 갱신하게 한다. 목록은 `~/.local/share/croakcode-next/todos/<세션 id>.json`
+(mode 600)에 원자적으로 저장하고, `/todos`와 TUI 상태줄(`1/3 todos`)에 반영한다. 항목 수 100, 본문 500자,
+`pending`·`in_progress`·`completed`·`cancelled` 상태만 허용하며, 잘못된 입력은 저장하지 않고 도구 오류로 돌려준다.
+
+`webfetch`는 http(s) URL만 받아 5MiB·120초 상한으로 가져온다. HTML은 기본적으로 제목·목록·링크를 남기는
+마크다운으로 바꾸고, `text`/`html` 형식도 지원한다. 외부 내용에는 데이터로만 취급하라는 머리말을 붙이고,
+로컬·사설 IP와 그렇게 해석되는 호스트 이름은 기본적으로 거부한다(테스트/개발은 `CROAKCODE_ALLOW_PRIVATE_FETCH=1`).
+리다이렉트도 매 단계 같은 URL 검사를 거치며 최대 5회다. 인증서·프록시 설정은 Bun 기본 동작을 따른다.
+
+`websearch`는 Exa(`mcp.exa.ai`) 또는 Parallel(`search.parallel.ai`) MCP에 JSON-RPC `tools/call`을 보낸다.
+`CROAKCODE_WEBSEARCH_PROVIDER`/`PARALLEL_API_KEY`로 제공자를 고르며, Exa 키는 URL이 아니라 `x-api-key` 헤더로
+보낸다. 결과는 JSON과 SSE를 모두 읽고, SSE 이벤트 블록의 여러 `data:` 줄도 개행으로 이어서 해석한다.
+질의 1000자·결과 1~20·컨텍스트 1000~50000·25초 상한을 적용하고, 결과가 없으면 안내 문구를 돌려준다.
+MCP 결과에 `isError: true`가 있으면 본문을 검색 결과로 쓰지 않고 검색 오류로 처리한다.
+
+`repo_clone`은 GitHub `owner/repo`, `host/path`, git URL을 `dataDir/repos/<host>/<path>`에 깊이 100으로 복제한다.
+로컬 경로·`file://`·IP/localhost·사설 DNS로 해석되는 호스트·자격 증명 포함 URL은 거부하고, 브랜치는 보수적으로
+검증한다(내부 저장소는 `CROAKCODE_ALLOW_PRIVATE_REPO_CLONE=1`로 허용). DNS 확인에 실패하면 기본적으로
+거부하며, SSH config 별칭처럼 의도적으로 해석되지 않는 호스트만 `CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE=1`로
+허용한다. HTTPS 원격은 확인한 공인 IP를 `http.curloptResolve`로 고정하고 리다이렉트를 끄므로, 확인 후 다시
+DNS를 조회하는 rebinding을 막는다. SSH/git 프로토콜과 명시적 프록시 설정에는 이 고정이 적용되지 않아 잔여 위험이
+남는다. 캐시는 같은 경로 동시 호출을 프로세스 간 디렉터리 잠금으로 직렬화하며, 오래된 잠금은 회수한다.
+캐시 루트와 하위 디렉터리 권한은 기존 디렉터리까지 0700으로 낮춘다. `refresh=true` 또는 브랜치 불일치 때
+fetch/checkout/reset으로 갱신한다. 복제한 파일은 `read`/`glob`/`grep`에서 절대 경로로 읽을 수 있지만
+`.git` 내부와 `.env`·자격 증명·클라우드 설정 계열 비밀 경로는 거부한다.
+
+`lsp`는 파일 확장자에 맞는 고정 서버(typescript-language-server, pyright-langserver, gopls, rust-analyzer,
+clangd, lua-language-server, vscode-*-language-server, yaml-language-server)를 띄워 정의/참조/hover/문서·워크스페이스
+심볼/구현/호출 계층을 조회한다. 요청마다 initialize→didOpen→요청→shutdown→exit를 수행하고, 응답이 없으면
+1초 뒤 강제 종료하며 10초 후 요청을 중단한다. rust-analyzer는 프로젝트 로드 전 위치 기반 요청이 빈 결과나
+`ContentModified`를 돌려줄 수 있어 1.5초·3초 간격으로 재시도한다. gopls와 rust-analyzer의 전체 기능은 각각
+Go/Cargo 툴체인이 PATH에 있어야 한다. 서버가 없으면 오류를 돌려준다. 셸을 거치지 않고 확장자별 명령만 실행한다. 복제 캐시 파일은 절대 경로로 열 수 있지만 서버
+workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP 설정이 실행되지 않게 한다.
+
+`skill`은 `cwd`의 `.croakcode/skills`(또는 `skill`), `.claude/skills`, `.agents/skills`와 전역
+`~/.claude/skills`, `~/.agents/skills`, `~/.config/croakcode/skills`, `CROAKCODE_SKILL_PATH`에서 `SKILL.md`를 찾는다.
+프런트매터의 `name`·`description`을 읽고(없으면 디렉터리 이름), 64KB·심볼릭 링크·NUL·잘못된 이름은 건너뛴다.
+세션 시작 시 사용 가능한 스킬을 시스템 프롬프트에 요약하고, `skill` 도구는 본문·기준 디렉터리·파일 목록(최대 10개)을
+돌려준다. `/skills [이름]`으로 사용자가 직접 확인할 수도 있다. 전역 탐색은 `CROAKCODE_DISABLE_GLOBAL_SKILLS=1`로 끈다.
+
+`repo_overview`는 `cwd` 안의 로컬 디렉터리만 요약한다. 생태계·의존성 파일·패키지 매니저·진입점·package.json
+스크립트와 깊이 1~6(기본 3)의 구조 트리를 최대 200줄까지 보여준다. 절대 경로·상위 경로·비밀 경로·심볼릭 링크
+디렉터리를 거부하며, `node_modules`/`dist`/`.git` 등은 건너뛴다. `/overview [디렉터리]`로 사용자가 직접 실행할 수 있다.
+`repo_overview` 자체는 cwd 안 로컬 디렉터리만 요약한다. 원격 저장소는 `repo_clone`으로 캐시한 뒤
+`read`/`glob`/`grep`의 절대 경로로 탐색한다.
+
+`plan`은 `planner` 역할에서만 노출된다. 계획을 마친 뒤 구현 에이전트(`orchestrator`)로 전환할지
+선택지를 물어 승인하면 역할을 바꾸고 `onAgent`로 이력에 저장한다. 이후 턴부터 파일 편집·셸 도구가 열린다.
+
+`question`은 모델이 사용자에게 직접 묻고 응답을 도구 결과로 받는다. 질문은 1~5개, 선택지는 8개까지이며
+번호·라벨·직접 입력과 복수 선택(`multiple`)을 지원한다. REPL은 입력 큐에서 다음 줄을, TUI는 다음 제출 줄을 답으로
+넘겨 대화를 멈추지 않고 이어간다. 관리 정책이 `question`을 금지하면 실행하지 않는다.
 
 `apply_patch`는 upstream과 같은 `*** Begin Patch` … `*** End Patch` 형식만 받는다. `*** Add File:`,
 `*** Update File:`(+`*** Move to:`), `*** Delete File:`를 지원하고, 수정 hunk는 `@@` 컨텍스트와 `+`/`-`/공백
@@ -92,11 +160,12 @@
 |---|---|---|
 | SQLite/WAL 다중 세션, 마이그레이션 | `sessions.db`(WAL, 컬럼 마이그레이션, 기존 `croakcode.db` 읽기·가져오기) | △ 부분 |
 | `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork`(run 이력 포함) | △ |
-| 세션 이력 영속 | `sessions.db`에 `kind=session/run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록 | △ 최소 |
-| 타임라인, 트리 분기 | 없음 | ✗ |
-| 압축(compact)/요약 | 없음 | ✗ |
-| undo/redo, revert | 없음 | ✗ |
-| 세션 공유(share), export/import | 없음 | ✗ |
+| 세션 이력 영속 | `sessions.db`에 새 `session`·`run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록, undo/compact 반영 | △ 최소 |
+| 타임라인, 트리 분기 | `session timeline [id\|--last]`, `--tree`(세션 포크 계보), 세션 내 `/timeline` | △ 메시지 단위 트리 분기는 없음 |
+| 압축(compact)/요약 | 없음 | △ `/compact [초점]` 이전 대화 요약·최근 두 턴 유지(session) |
+| undo/redo, revert | 없음 | △ 최근 턴 `/undo`·`/redo`(session, DB 반영) |
+| 세션 공유(share) | 없음 | ✗ |
+| 세션 export/import | `export [id] [--sanitize]`, `import <file>`(next/ JSON) | △ |
 | 세션 간 메시징, 보류 큐, idle 구독 | `/send`, `/held`, `/notify` | ＋ 신규 |
 
 ## 4. TUI 사용성
@@ -104,7 +173,7 @@
 | 기존 croakcode TUI | `next/` TUI | 상태 |
 |---|---|---|
 | 풀스크린 대화 UI | 자체 풀스크린(상태줄·로그·입력줄) | △ 단순 |
-| 모델/에이전트 전환 | 없음 | ✗ |
+| 모델/에이전트 전환 | `/agents`로 에이전트 전환(모델 전환 없음) | △ |
 | thinking 모드, which-key, 사이드바 | 없음 | ✗ |
 | diff 뷰어, 편집 컨텍스트, stash | 없음 | ✗ |
 | 이미지 첨부/붙여넣기, 클립보드 | 없음 | ✗ |
@@ -112,6 +181,7 @@
 | 플러그인 시스템 | 없음 | ✗ |
 | 입력 편집·히스토리·커서 | ←/→, Home/End, Delete, Ctrl+A/E/K/U, ↑/↓ | ✅ |
 | 메시지 전체화면 뷰어 | `/view` 뷰어(j/k, PgUp/PgDn, q/esc) | ＋ 신규 |
+| 타임라인 | `/timeline` 로그(순번·역할·도구 호출, 모달 아님) | △ |
 
 ## 5. 인증 / 정책 / 거버넌스
 
@@ -122,8 +192,8 @@
 | 게이트 모드 + 서명 permit | permit-gated `read`(gate.ts) | △ 부분 |
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
-| 위임 런타임(Phase 4), 하위 에이전트, 감사 | 없음 | ✗ |
-| 에이전트 역할(`/agents`), task 위임 | 없음 | ✗ |
+| 위임 런타임(Phase 4 전체: 병렬·감사·영속 태스크) | 경량 동기 `task`(깊이 3, 부모∩자식 도구) | △ |
+| 에이전트 역할(`/agents`), task 위임 | `/agents [역할]`, `--agent`, `task`(역할 deny·permit·정책) | ✅ |
 
 범례: ✅ 동등 · △ 부분/다름 · ✗ 미구현 · ＋ 기존에 없는 신규
 
@@ -133,8 +203,8 @@
 |---|---|---|
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | 없음 | ✗ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
-| — | `/send /peers /held /view /rename /inbound /notify /help /quit` | ＋ 신규 |
-| — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
+| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /timeline /compact /undo /redo /help /quit` | ＋ 신규 |
+| — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
 거부하고, 심볼릭 링크를 건너뛰며, 목록/검색 건수와 출력 바이트를 상한으로 자른다(`next/scan.ts`).
@@ -143,7 +213,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **123 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책 단위 |
+| `bun run test:next` | **257 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -152,16 +222,20 @@
 
 우선순위 제안(각 항목은 별도 작업):
 
-1. **도구 세트**: `write`/`edit`/`glob`/`grep`/`shell`/`apply_patch` 완료(session 한정, permit·경로/크기/결과/명령 제한).
-   `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며, 이동/삭제도 지원한다.
-2. **세션 관리**: `resume --last/--list/--session/--fork` 완료. run 이력 재개와 기존 croakcode DB
-   (`session`/`message`/`part`) 읽기·가져오기 포함. 기존 DB로의 쓰기(양방향 호환)와 나머지 테이블은 남음.
+1. **도구 세트**: 1차 완료. `write`/`edit`/`glob`/`grep`/`shell`/`apply_patch`/`todowrite`/`webfetch`/`skill`/
+   `question`/`plan`/`websearch`/`repo_clone`/`lsp`/`repo_overview`를 session에 노출한다(session 한정,
+   permit·경로/크기/결과/명령 제한). `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며 이동/삭제도 지원한다.
+   남음: LSP 서버 설치/설정 자동 감지, MCP 서버 일반화, upstream `repo_clone`의 잠금·캐시 세부 동작 정렬.
+2. **세션 관리**: `resume --last/--list/--session/--fork`, `session timeline [--tree]` 완료. run 이력 재개와 기존 croakcode DB
+   (`session`/`message`/`part`) 읽기·가져오기 포함. 메시지 단위 분기 트리와 기존 DB로의 쓰기(양방향 호환)는 남음.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
-4. **에이전트/위임**: 역할 선택, `task` 위임, (장기) Phase 4 위임 런타임.
-5. **TUI 동등**: 모델/에이전트 전환, 타임라인, 압축, undo/redo, 공유/export.
+4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
+   병렬 위임·감사·영속 태스크 등 Phase 4 전체 런타임은 남음.
+5. **TUI 동등**: 모델/에이전트 전환, 압축, undo/redo, 공유/export. (타임라인은 CLI·`/timeline` 로그로 먼저 구현)
 6. **플러그인/확장**: `.croakcode` 플러그인·커맨드 로딩.
-7. **CLI 명령 전반**: `serve`/`web`/`export`/`import`/`models`/`providers` 등.
+7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON), `agent list`, `stats`, `db`, `completion` 완료.
+   남음: `serve`/`web`/`attach`/`acp`, `models`/`providers`, MCP/plugin, `github`/`pr`, `upgrade`/`uninstall`/`debug`/`console`, export의 upstream v2 형식·URL 가져오기.
 
 대안: `next/`를 `upstream/`에 통합해 세션 메시징·TUI 기능만 기존 코어에 얹는 경로.
 이 경우 "동일 사용성"은 자연히 확보되고, `next/` 신규 기능은 이식 대상이 된다.

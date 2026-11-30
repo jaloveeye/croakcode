@@ -389,6 +389,206 @@ describe("croakcode-next cli", () => {
     expect(result.stdout).toContain("사용법")
   })
 
+  test("--version 은 인증 없이 버전을 출력한다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["--version"])
+    expect(result.code).toBe(0)
+    expect(result.stdout.trim()).toBe("0.1.0-next")
+  })
+
+  test("session list 는 표와 JSON 형식을 지원한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+
+    const table = await runCli(workspace, ["session", "list"])
+    expect(table.code).toBe(0)
+    expect(table.stdout).toContain(id)
+    expect(table.stdout).toContain("STATUS")
+
+    const json = await runCli(workspace, ["session", "list", "--format", "json", "--max-count", "1"])
+    expect(json.code).toBe(0)
+    const rows = JSON.parse(json.stdout) as Array<{ id: string; messages: number; agent: string | null }>
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.id).toBe(id)
+    expect(rows[0]?.messages).toBe(2)
+  })
+
+  test("session timeline 은 표와 JSON 으로 메시지를 조회한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+
+    const table = await runCli(workspace, ["session", "timeline", id])
+    expect(table.code).toBe(0)
+    expect(table.stdout).toContain(`세션: ${id}`)
+    expect(table.stdout).toContain("타임라인: 2개 메시지")
+    expect(table.stdout).toContain("1\tuser\t안녕")
+    expect(table.stdout).toContain("2\tassistant\t반가워")
+
+    const json = await runCli(workspace, ["session", "timeline", "--last", "--format", "json", "--limit", "1"])
+    expect(json.code).toBe(0)
+    const parsed = JSON.parse(json.stdout) as {
+      id: string
+      total: number
+      shown: number
+      entries: Array<{ seq: number; role: string; content: string }>
+    }
+    expect(parsed.id).toBe(id)
+    expect(parsed.total).toBe(2)
+    expect(parsed.shown).toBe(1)
+    expect(parsed.entries).toEqual([{ seq: 2, role: "assistant", content: "반가워", toolCalls: [] }])
+
+    const legacy = seedLegacySession(workspace)
+    const old = await runCli(workspace, ["session", "timeline", legacy])
+    expect(old.code).toBe(0)
+    expect(old.stdout).toContain("출처: legacy")
+    expect(old.stdout).toContain("기존 대화")
+
+    const missing = await runCli(workspace, ["session", "timeline", "ses_missing"])
+    expect(missing.code).not.toBe(0)
+    expect(missing.stderr).toContain("history_not_found")
+  })
+
+  test("session timeline --tree 는 포크 계보를 표시한다", async () => {
+    const workspace = makeWorkspace()
+    const parent = seedHistory(workspace)
+    const child = seedHistory(workspace)
+    const db = openSessions(workspace)
+    try {
+      db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(parent, child)
+    } finally {
+      db.close()
+    }
+
+    const tree = await runCli(workspace, ["session", "timeline", child, "--tree"])
+    expect(tree.code).toBe(0)
+    expect(tree.stdout).toContain("계보:")
+    expect(tree.stdout).toContain(`- ${parent}`)
+    expect(tree.stdout).toContain(`* ${child}`)
+
+    const json = await runCli(workspace, ["session", "timeline", child, "--tree", "--format", "json"])
+    expect(json.code).toBe(0)
+    const parsed = JSON.parse(json.stdout) as { tree: string }
+    expect(parsed.tree).toContain(`* ${child}`)
+  })
+
+  test("새 session 도 이력 DB에 저장되고 종료 상태가 된다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["session", "--no-tui", "--name", "fresh"], { input: "/quit\n" })
+    expect(result.code).toBe(0)
+
+    const listed = await runCli(workspace, ["session", "list", "--format", "json"])
+    expect(listed.code).toBe(0)
+    const rows = JSON.parse(listed.stdout) as Array<{ id: string; status: string; messages: number; directory: string; agent: string | null }>
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.status).toBe("closed")
+    expect(rows[0]?.messages).toBe(0)
+    expect(rows[0]?.directory).toBe(workspace)
+    expect(rows[0]?.agent).toBe("orchestrator")
+  })
+
+  test("session delete 는 next 세션을 지우고 legacy 세션은 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+    const deleted = await runCli(workspace, ["session", "delete", id])
+    expect(deleted.code).toBe(0)
+    expect(deleted.stdout).toContain(id)
+
+    const listed = await runCli(workspace, ["session", "list", "--format", "json"])
+    expect(JSON.parse(listed.stdout)).toEqual([])
+
+    const legacy = seedLegacySession(workspace)
+    const rejected = await runCli(workspace, ["session", "delete", legacy])
+    expect(rejected.code).not.toBe(0)
+    expect(rejected.stderr).toContain("legacy_readonly")
+  })
+
+  test("export 와 import 는 세션 JSON 을 왕복한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+
+    const exported = await runCli(workspace, ["export", id])
+    expect(exported.code).toBe(0)
+    const data = JSON.parse(exported.stdout) as { version: number; info: { id: string }; messages: unknown[] }
+    expect(data.version).toBe(1)
+    expect(data.info.id).toBe(id)
+    expect(data.messages).toHaveLength(2)
+
+    data.info.id = "ses_imported_cli"
+    const file = join(workspace, "session.json")
+    writeFileSync(file, JSON.stringify(data))
+    const imported = await runCli(workspace, ["import", file])
+    expect(imported.code).toBe(0)
+    expect(imported.stdout).toContain("ses_imported_cli")
+
+    const listed = await runCli(workspace, ["session", "list", "--format", "json"])
+    const rows = JSON.parse(listed.stdout) as Array<{ id: string }>
+    expect(rows.map((row) => row.id)).toContain("ses_imported_cli")
+  })
+
+  test("agent list 는 역할을 보여준다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["agent", "list"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("orchestrator")
+    expect(result.stdout).toContain("planner")
+    expect(result.stdout).toContain("product-planner")
+  })
+
+  test("stats 는 세션과 메시지를 집계한다", async () => {
+    const workspace = makeWorkspace()
+    seedHistory(workspace)
+    const result = await runCli(workspace, ["stats", "--json"])
+    expect(result.code).toBe(0)
+    const stats = JSON.parse(result.stdout) as { sessions: number; messages: number; sessionsByStatus: Record<string, number> }
+    expect(stats.sessions).toBe(1)
+    expect(stats.messages).toBe(2)
+    expect(stats.sessionsByStatus.closed).toBe(1)
+  })
+
+  test("db path/query/migrate 가 동작한다", async () => {
+    const workspace = makeWorkspace()
+    seedHistory(workspace)
+
+    const path = await runCli(workspace, ["db", "path"])
+    expect(path.code).toBe(0)
+    expect(path.stdout.trim()).toEndWith("sessions.db")
+
+    const query = await runCli(workspace, ["db", "SELECT COUNT(*) AS n FROM sessions", "--format", "json"])
+    expect(query.code).toBe(0)
+    expect(JSON.parse(query.stdout)).toEqual([{ n: 1 }])
+
+    const migrate = await runCli(workspace, ["db", "migrate"])
+    expect(migrate.code).toBe(0)
+    expect(migrate.stdout).toContain("마이그레이션 완료")
+  })
+
+  test("completion 은 bash/zsh/fish 스크립트를 출력한다", async () => {
+    const workspace = makeWorkspace()
+    const bash = await runCli(workspace, ["completion"])
+    expect(bash.code).toBe(0)
+    expect(bash.stdout).toContain("_croakcode_next_completions")
+    expect(bash.stdout).toContain("complete -F")
+
+    const zsh = await runCli(workspace, ["completion", "zsh"])
+    expect(zsh.code).toBe(0)
+    expect(zsh.stdout).toContain("#compdef croakcode-next")
+
+    const fish = await runCli(workspace, ["completion", "fish"])
+    expect(fish.code).toBe(0)
+    expect(fish.stdout).toContain("complete -c croakcode-next")
+  })
+
+  test("export --sanitize 는 본문을 가린다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+    const exported = await runCli(workspace, ["export", id, "--sanitize"])
+    expect(exported.code).toBe(0)
+    const data = JSON.parse(exported.stdout) as { messages: Array<{ content: string }> }
+    expect(data.messages.map((message) => message.content)).toEqual(["[redacted:user]", "[redacted:assistant]"])
+    expect(exported.stdout).not.toContain("안녕")
+    expect(exported.stdout).not.toContain("반가워")
+  })
+
   test("successful read persists tool message and exits 0", async () => {
     startServer("success")
     try {
@@ -566,6 +766,44 @@ describe("croakcode-next cli", () => {
     expect(result.stdout).toContain(id)
     expect(result.stdout).toContain("closed")
     expect(result.stdout).toContain("2개")
+  })
+
+  test("session --agent 는 시작 역할을 적용하고 모르는 역할을 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["session", "--agent", "explorer", "--no-tui"], {
+      input: "/agents\n/quit\n",
+    })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("에이전트: explorer")
+    expect(result.stdout).toContain("현재 에이전트: explorer")
+
+    const bad = await runCli(workspace, ["session", "--agent", "nope", "--no-tui"])
+    expect(bad.code).not.toBe(0)
+    expect(bad.stderr).toContain("알 수 없는 에이전트 역할")
+  })
+
+  test("resume --agent 는 역할을 저장하고 다음 재개에 이어간다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+    const first = await runCli(workspace, ["resume", "--session", id, "--agent", "planner", "--no-tui"], {
+      input: "/agents\n/quit\n",
+    })
+    expect(first.code).toBe(0)
+    expect(first.stdout).toContain("현재 에이전트: planner")
+
+    const db = openSessions(workspace)
+    try {
+      const row = db.query("SELECT agent FROM sessions WHERE id = ?").get(id) as { agent: string }
+      expect(row.agent).toBe("planner")
+    } finally {
+      db.close()
+    }
+
+    const second = await runCli(workspace, ["resume", "--session", id, "--no-tui"], {
+      input: "/agents\n/quit\n",
+    })
+    expect(second.code).toBe(0)
+    expect(second.stdout).toContain("현재 에이전트: planner")
   })
 
   test("저장된 세션이 없으면 resume --last 는 실패한다", async () => {

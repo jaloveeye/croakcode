@@ -35,7 +35,13 @@ function colorEnabled(stdout: NodeJS.WriteStream): boolean {
   return Boolean(stdout.isTTY)
 }
 
-export type Status = { name: string; inbound: string; activity: "idle" | "busy"; peers: number }
+export type Status = {
+  name: string
+  inbound: string
+  activity: "idle" | "busy"
+  peers: number
+  todos?: { done: number; total: number }
+}
 
 type Viewer = { title: string; lines: string[]; scroll: number }
 
@@ -82,7 +88,8 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     const s = state.status
     const leftRaw = ` ${s.name}`
     const actRaw = s.activity === "busy" ? "● busy" : "○ idle"
-    const restRaw = ` · ${s.peers} peers · ${s.inbound} `
+    const todoRaw = s.todos && s.todos.total > 0 ? ` · ${s.todos.done}/${s.todos.total} todos` : ""
+    const restRaw = ` · ${s.peers} peers · ${s.inbound}${todoRaw} `
     const rightRaw = `${actRaw}${restRaw}`
     const gap = Math.max(0, width - displayWidth(leftRaw) - displayWidth(rightRaw))
     if (state.color) {

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
-import { dataDir, legacyDbFiles } from "./paths"
+import { dataDir, dbFile, legacyDbFiles } from "./paths"
 import type { Call, Message } from "./chat"
 
 const BUSY_TIMEOUT_MS = 5_000
@@ -19,7 +19,7 @@ function ensureColumn(db: Database, table: string, column: string, ddl: string):
 export function openDb(): Database {
   const dir = dataDir()
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const db = new Database(join(dir, "sessions.db"), { create: true })
+  const db = new Database(dbFile(), { create: true })
   db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
   db.exec("PRAGMA journal_mode = WAL")
   db.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, error TEXT)")
@@ -32,6 +32,7 @@ export function openDb(): Database {
   ensureColumn(db, "sessions", "created_at", "created_at INTEGER NOT NULL DEFAULT 0")
   ensureColumn(db, "sessions", "updated_at", "updated_at INTEGER NOT NULL DEFAULT 0")
   ensureColumn(db, "sessions", "parent_id", "parent_id TEXT")
+  ensureColumn(db, "sessions", "agent", "agent TEXT")
   return db
 }
 
@@ -116,12 +117,15 @@ export function createStore(): Store {
 export type HistoryStore = {
   id: string
   persist(body: Message): void
+  /** 이력 전체를 주어진 메시지로 교체한다(/undo·/redo). */
+  replace(messages: Message[]): void
   setStatus(status: SessionStatus): void
+  setAgent(agent: string): void
   close(): void
 }
 
-/** 대화형 세션 이력을 기록한다. id를 주면 기존 세션을 이어 쓴다. */
-export function createHistoryStore(cwd: string, id?: string): HistoryStore {
+/** 대화형 세션 이력을 기록한다. id를 주면 기존 세션을 이어 쓰고, agent를 주면 역할을 저장한다. */
+export function createHistoryStore(cwd: string, id?: string, agent?: string): HistoryStore {
   const db = openDb()
   const now = Date.now()
   let sessionId = id
@@ -136,23 +140,40 @@ export function createHistoryStore(cwd: string, id?: string): HistoryStore {
       m: number
     }
     seq = max.m + 1
-    db.query("UPDATE sessions SET status = 'running', error = NULL, updated_at = ? WHERE id = ?").run(now, sessionId)
+    db.query("UPDATE sessions SET status = 'running', error = NULL, updated_at = ?, agent = COALESCE(?, agent) WHERE id = ?").run(
+      now,
+      agent ?? null,
+      sessionId,
+    )
   } else {
     sessionId = `ses_${randomUUID()}`
     db.query(
-      "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at) VALUES (?, 'running', NULL, 'session', ?, ?, ?)",
-    ).run(sessionId, cwd, now, now)
+      "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, agent) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?)",
+    ).run(sessionId, cwd, now, now, agent ?? null)
   }
   const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
+  const clear = db.query("DELETE FROM messages WHERE session_id = ?")
   const status = db.query("UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?")
+  const role = db.query("UPDATE sessions SET agent = ?, updated_at = ? WHERE id = ?")
   return {
     id: sessionId,
     persist(body: Message) {
       insert.run(sessionId, seq, JSON.stringify(body))
       seq += 1
     },
+    replace(messages) {
+      db.transaction(() => {
+        clear.run(sessionId)
+        for (const [index, body] of messages.entries()) insert.run(sessionId, index, JSON.stringify(body))
+        status.run("running", Date.now(), sessionId)
+      })()
+      seq = messages.length
+    },
     setStatus(next) {
       status.run(next, Date.now(), sessionId)
+    },
+    setAgent(next) {
+      role.run(next, Date.now(), sessionId)
     },
     close() {
       try {
@@ -176,6 +197,7 @@ export type HistoryMeta = {
   messages: number
   kind: HistoryKind
   parentId: string | null
+  agent: string | null
   source: HistorySource
 }
 
@@ -186,6 +208,7 @@ export type LoadedHistory = {
   messages: Message[]
   kind: HistoryKind
   parentId: string | null
+  agent: string | null
   source: HistorySource
 }
 
@@ -196,7 +219,7 @@ function listNextHistory(limit: number): HistoryMeta[] {
       .query(
         `SELECT s.id, s.status, COALESCE(s.cwd, '') AS cwd, s.created_at AS createdAt, s.updated_at AS updatedAt,
                 (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS messages,
-                s.kind AS kind, s.parent_id AS parentId
+                s.kind AS kind, s.parent_id AS parentId, s.agent AS agent
            FROM sessions s
           WHERE s.kind IN ('session', 'run')
           ORDER BY s.updated_at DESC, s.rowid DESC
@@ -221,12 +244,13 @@ function listLegacyHistory(limit: number): HistoryMeta[] {
           ORDER BY s.time_updated DESC
           LIMIT ?`,
       )
-      .all(limit) as Array<Omit<HistoryMeta, "status" | "kind" | "parentId" | "source">>
+      .all(limit) as Array<Omit<HistoryMeta, "status" | "kind" | "parentId" | "agent" | "source">>
     return rows.map((row) => ({
       ...row,
       status: "closed",
       kind: "session",
       parentId: null,
+      agent: null,
       source: "legacy",
     }))
   } catch {
@@ -253,10 +277,17 @@ function loadNextHistory(id: string): LoadedHistory | null {
   try {
     const row = db
       .query(
-        `SELECT id, status, COALESCE(cwd, '') AS cwd, kind, parent_id AS parentId
+        `SELECT id, status, COALESCE(cwd, '') AS cwd, kind, parent_id AS parentId, agent
            FROM sessions WHERE id = ? AND kind IN ('session', 'run')`,
       )
-      .get(id) as { id: string; status: string; cwd: string; kind: HistoryKind; parentId: string | null } | null
+      .get(id) as {
+      id: string
+      status: string
+      cwd: string
+      kind: HistoryKind
+      parentId: string | null
+      agent: string | null
+    } | null
     if (!row) return null
     const rows = db.query("SELECT body FROM messages WHERE session_id = ? ORDER BY seq").all(id) as Array<{
       body: string
@@ -404,6 +435,7 @@ function loadLegacyHistory(id: string): LoadedHistory | null {
       messages: legacyMessages(db, id),
       kind: "session",
       parentId: null,
+      agent: null,
       source: "legacy",
     }
   } catch {
@@ -454,18 +486,19 @@ export function importLegacyHistory(id: string, cwd?: string): LoadedHistory | n
  * 세션을 새 id로 복제한다(포크). 원본 세션과 메시지는 변경하지 않는다.
  * 기존 croakcode DB의 세션도 복제할 수 있다.
  */
-export function forkHistory(id: string, cwd?: string): LoadedHistory {
+export function forkHistory(id: string, cwd?: string, agent?: string): LoadedHistory {
   const source = loadHistory(id)
   if (!source) throw new Error("history_not_found")
   const db = openDb()
   const forkedId = `ses_${randomUUID()}`
   const now = Date.now()
   const targetCwd = cwd ?? source.cwd
+  const targetAgent = agent ?? source.agent
   try {
     db.transaction(() => {
       db.query(
-        "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?)",
-      ).run(forkedId, targetCwd, now, now, source.id)
+        "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, agent) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?, ?)",
+      ).run(forkedId, targetCwd, now, now, source.id, targetAgent)
       const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
       for (const [seq, message] of source.messages.entries()) insert.run(forkedId, seq, JSON.stringify(message))
     })()
@@ -479,6 +512,241 @@ export function forkHistory(id: string, cwd?: string): LoadedHistory {
     messages: source.messages,
     kind: "session",
     parentId: source.id,
+    agent: targetAgent,
     source: "next",
+  }
+}
+
+const MAX_IMPORT_MESSAGES = 10_000
+
+export type ExportData = {
+  version: 1
+  info: {
+    id: string
+    status: string
+    cwd: string
+    kind: HistoryKind
+    parentId: string | null
+    agent: string | null
+  }
+  messages: Message[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function redactExportMessage(message: Message): Message {
+  const content = typeof message.content === "string" && message.content.length > 0 ? `[redacted:${message.role}]` : message.content
+  const toolCalls = message.tool_calls?.map((call) => ({
+    ...call,
+    function: { ...call.function, arguments: "{}" },
+  }))
+  return {
+    ...message,
+    content,
+    ...(toolCalls ? { tool_calls: toolCalls } : {}),
+  }
+}
+
+/** 세션을 내보낼 수 있는 JSON 구조로 만든다. 없으면 null. */
+export function exportHistory(id: string, sanitize = false): ExportData | null {
+  const loaded = loadHistory(id)
+  if (!loaded) return null
+  return {
+    version: 1,
+    info: {
+      id: loaded.id,
+      status: loaded.status,
+      cwd: loaded.cwd,
+      kind: loaded.kind,
+      parentId: loaded.parentId,
+      agent: loaded.agent,
+    },
+    messages: sanitize ? loaded.messages.map(redactExportMessage) : loaded.messages,
+  }
+}
+
+function normalizeImportMessage(raw: unknown, index: number): Message {
+  if (!isRecord(raw)) throw new Error(`import_invalid_message:${index}`)
+  const role = raw.role
+  if (role !== "system" && role !== "user" && role !== "assistant" && role !== "tool") {
+    throw new Error(`import_invalid_message:${index}`)
+  }
+  const content = raw.content
+  if (content !== null && typeof content !== "string") throw new Error(`import_invalid_message:${index}`)
+  let toolCalls: Call[] | undefined
+  if (raw.tool_calls !== undefined) {
+    if (!Array.isArray(raw.tool_calls)) throw new Error(`import_invalid_message:${index}`)
+    toolCalls = raw.tool_calls.map((item, callIndex) => {
+      if (!isRecord(item) || typeof item.id !== "string" || item.type !== "function") {
+        throw new Error(`import_invalid_message:${index}:${callIndex}`)
+      }
+      const fn = item.function
+      if (!isRecord(fn) || typeof fn.name !== "string" || typeof fn.arguments !== "string") {
+        throw new Error(`import_invalid_message:${index}:${callIndex}`)
+      }
+      return { id: item.id, type: "function" as const, function: { name: fn.name, arguments: fn.arguments } }
+    })
+  }
+  const toolCallId = raw.tool_call_id
+  if (toolCallId !== undefined && typeof toolCallId !== "string") throw new Error(`import_invalid_message:${index}`)
+  return {
+    role,
+    content,
+    ...(toolCalls ? { tool_calls: toolCalls } : {}),
+    ...(toolCallId !== undefined ? { tool_call_id: toolCallId } : {}),
+  }
+}
+
+/** next/ export JSON을 새 세션으로 가져온다. 같은 id가 이미 있으면 거부한다. */
+export function importHistory(data: unknown, cwdFallback?: string): LoadedHistory {
+  if (!isRecord(data)) throw new Error("import_invalid")
+  if (data.version !== undefined && data.version !== 1) throw new Error("import_unsupported_version")
+  const rawMessages = data.messages
+  if (!Array.isArray(rawMessages) || rawMessages.length > MAX_IMPORT_MESSAGES) throw new Error("import_invalid_messages")
+  const messages = rawMessages.map((message, index) => normalizeImportMessage(message, index))
+  const info = isRecord(data.info) ? data.info : {}
+  const id = typeof info.id === "string" && info.id.length > 0 ? info.id : `ses_${randomUUID()}`
+  if (loadHistory(id)) throw new Error("history_exists")
+  const kind: HistoryKind = info.kind === "run" ? "run" : "session"
+  const cwd = typeof info.cwd === "string" ? info.cwd : (cwdFallback ?? process.cwd())
+  const parentId = typeof info.parentId === "string" ? info.parentId : null
+  const agent = typeof info.agent === "string" ? info.agent : null
+  const db = openDb()
+  try {
+    const now = Date.now()
+    db.transaction(() => {
+      db.query(
+        "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, agent) VALUES (?, 'closed', NULL, ?, ?, ?, ?, ?, ?)",
+      ).run(id, kind, cwd, now, now, parentId, agent)
+      const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
+      for (const [seq, message] of messages.entries()) insert.run(id, seq, JSON.stringify(message))
+    })()
+  } finally {
+    db.close()
+  }
+  const loaded = loadHistory(id)
+  if (!loaded) throw new Error("import_failed")
+  return loaded
+}
+
+/** next/ DB에서 세션과 메시지를 지운다. 기존 croakcode DB는 읽기 전용이라 지우지 않는다. */
+export function deleteHistory(id: string): boolean {
+  const db = openDb()
+  try {
+    const row = db.query("SELECT id FROM sessions WHERE id = ? AND kind IN ('session', 'run')").get(id)
+    if (!row) return false
+    db.transaction(() => {
+      db.query("DELETE FROM messages WHERE session_id = ?").run(id)
+      db.query("DELETE FROM sessions WHERE id = ?").run(id)
+    })()
+    return true
+  } finally {
+    db.close()
+  }
+}
+
+/** next/ DB 파일 경로. */
+export function databasePath(): string {
+  return dbFile()
+}
+
+/** 스키마를 만들거나 구버전 컬럼을 보강한다. */
+export function migrateDb(): void {
+  openDb().close()
+}
+
+/** 읽기 전용 SQL을 실행해 JSON 또는 TSV 문자열로 돌려준다. */
+export function queryDb(sql: string, format: "json" | "tsv" = "tsv"): string {
+  openDb().close()
+  const db = new Database(dbFile(), { readonly: true })
+  try {
+    const rows = db.query(sql).all() as Array<Record<string, unknown>>
+    if (format === "json") return JSON.stringify(rows, (_key, value) => (typeof value === "bigint" ? value.toString() : value), 2)
+    if (rows.length === 0) return ""
+    const keys = Object.keys(rows[0] as Record<string, unknown>)
+    const lines = [keys.join("\t")]
+    for (const row of rows) {
+      lines.push(keys.map((key) => (row[key] === null || row[key] === undefined ? "" : String(row[key]))).join("\t"))
+    }
+    return lines.join("\n")
+  } finally {
+    db.close()
+  }
+}
+
+export type HistoryStats = {
+  sessions: number
+  messages: number
+  runs: number
+  sessionsByStatus: Record<string, number>
+  sessionsByAgent: Record<string, number>
+  earliest: number | null
+  latest: number | null
+  days: number | null
+}
+
+/** next/ DB의 세션/메시지 집계. days를 주면 최근 N일만 센다. */
+export function statsHistory(days?: number): HistoryStats {
+  const db = openDb()
+  try {
+    const cutoff = (() => {
+      if (days === undefined) return 0
+      if (days === 0) {
+        const start = new Date()
+        start.setHours(0, 0, 0, 0)
+        return start.getTime()
+      }
+      return Date.now() - days * 24 * 60 * 60 * 1000
+    })()
+    const rows = db
+      .query(
+        `SELECT id, status, kind, agent, created_at AS createdAt, updated_at AS updatedAt
+           FROM sessions
+          WHERE kind IN ('session', 'run') AND updated_at >= ?`,
+      )
+      .all(cutoff) as Array<{
+      id: string
+      status: string
+      kind: HistoryKind
+      agent: string | null
+      createdAt: number
+      updatedAt: number
+    }>
+    const messages = (
+      db
+        .query(
+          `SELECT COUNT(*) AS n FROM messages m
+             JOIN sessions s ON s.id = m.session_id
+            WHERE s.kind IN ('session', 'run') AND s.updated_at >= ?`,
+        )
+        .get(cutoff) as { n: number }
+    ).n
+    const statuses: Record<string, number> = {}
+    const agents: Record<string, number> = {}
+    let runs = 0
+    let earliest: number | null = null
+    let latest: number | null = null
+    for (const row of rows) {
+      statuses[row.status] = (statuses[row.status] ?? 0) + 1
+      const agent = row.agent ?? "orchestrator"
+      agents[agent] = (agents[agent] ?? 0) + 1
+      if (row.kind === "run") runs += 1
+      if (earliest === null || row.createdAt < earliest) earliest = row.createdAt
+      if (latest === null || row.updatedAt > latest) latest = row.updatedAt
+    }
+    return {
+      sessions: rows.length,
+      messages,
+      runs,
+      sessionsByStatus: statuses,
+      sessionsByAgent: agents,
+      earliest,
+      latest,
+      days: days ?? null,
+    }
+  } finally {
+    db.close()
   }
 }

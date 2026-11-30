@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { randomUUID } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
@@ -9,38 +9,70 @@ import { readFileBounded, SafeError, validateFilename } from "./fsafe"
 import {
   createHistoryStore,
   createStore,
+  databasePath,
+  deleteHistory,
+  exportHistory,
   forkHistory,
+  importHistory,
   importLegacyHistory,
   latestHistory,
   listHistory,
   loadHistory,
+  migrateDb,
+  queryDb,
+  statsHistory,
 } from "./store"
 import { startSession, SessionError } from "./session"
+import { listAgents, resolveAgent } from "./agents"
 import { createTui } from "./tui"
 import { listPeers, PeerError } from "./peers"
+import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
   run <filename> [prompt]   파일을 읽어 요약한다 (경로 구분자 불가)
-  session [--name <이름>]    대화형 세션을 연다(다른 세션과 메시지 교환)
+  session [--name <이름>] [--agent <역할>]
+                            대화형 세션을 연다(다른 세션과 메시지 교환)
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
+  session list [--max-count <n>] [--format table|json]
+                            저장된 세션 목록(run 이력·기존 croakcode DB 포함)
+  session timeline [id] [--last] [--limit <n>] [--tree] [--format table|json]
+                            저장된 세션의 메시지 타임라인을 조회한다 (기본: 최근 50개, 0=전체)
+  session delete <id>       next/ DB의 세션을 지운다(기존 croakcode DB는 읽기 전용)
   resume                    저장된 세션을 이어간다(기본: --last)
     --last                   가장 최근 세션
     --session <id>           지정한 세션
-    --list                   저장된 세션 목록(run 이력·기존 croakcode DB 포함)
+    --list                   저장된 세션 목록
+    --max-count <n>          목록 개수 제한 (기본: 20)
     --fork                   새 세션으로 복제해 이어간다(원본 보존)
     --name <이름>            세션 이름 (기본: resume-<pid>)
+    --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
   sessions                  실행 중인 세션 목록을 보여준다
+  export [id] [--sanitize]  세션을 JSON으로 내보낸다(기본: 가장 최근 세션)
+  import <file>             export JSON을 새 세션으로 가져온다
+  agent list                사용 가능한 에이전트 역할을 보여준다
+  stats [--days <n>] [--json]
+                            세션/메시지 사용량을 집계한다
+  db path                   next/ DB 파일 경로를 출력한다
+  db migrate                스키마를 만들거나 보강한다
+  db <query> [--format json|tsv]
+                            읽기 전용 SQL을 실행한다
+  completion [bash|zsh|fish]
+                            셸 자동완성 스크립트를 출력한다
 
-  --help, -h  이 도움말을 출력한다 (인증 불필요)
+  --version, -v             버전을 출력한다
+  --help, -h                이 도움말을 출력한다 (인증 불필요)
 
 세션 안에서는 /help 로 명령 목록을 볼 수 있다.
+에이전트 역할: /agents [역할]
 
 Linux 전용 프로토타입이다.`
 
+const VERSION = "0.1.0-next"
 const DEFAULT_PROMPT = "이 파일의 내용을 한국어로 요약해 주세요."
 const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
 const MAX_PROMPT_BYTES = 8 * 1024
+const MAX_IMPORT_BYTES = 8 * 1024 * 1024
 
 class CliError extends Error {
   code: string
@@ -240,8 +272,12 @@ async function run(filename: string, prompt: string): Promise<void> {
 }
 
 async function commandSession(argv: string[]): Promise<void> {
+  if (argv[0] === "list") return commandSessionList(argv.slice(1))
+  if (argv[0] === "timeline") return commandSessionTimeline(argv.slice(1))
+  if (argv[0] === "delete") return commandSessionDelete(argv.slice(1))
   if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
   let name = `session-${process.pid}`
+  let agent: string | undefined
   let forceTui = false
   let forceNoTui = false
   for (let i = 0; i < argv.length; i++) {
@@ -249,6 +285,10 @@ async function commandSession(argv: string[]): Promise<void> {
     if (arg === "--name") {
       name = argv[i + 1] ?? ""
       if (!name) fail("usage", "--name 뒤에 이름이 필요하다")
+      i++
+    } else if (arg === "--agent") {
+      agent = argv[i + 1] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
       i++
     } else if (arg === "--tui") {
       forceTui = true
@@ -259,14 +299,372 @@ async function commandSession(argv: string[]): Promise<void> {
     }
   }
 
-  await launchSession({ name, forceTui, forceNoTui })
+  let chosenAgent: string
+  try {
+    chosenAgent = resolveAgent(agent).name
+  } catch (error) {
+    fail("agent_unknown", (error as Error).message)
+  }
+
+  const cwd = process.cwd()
+  const store = createHistoryStore(cwd, undefined, chosenAgent)
+  try {
+    await launchSession({
+      name,
+      agent: chosenAgent,
+      cwd,
+      onAppend: (message) => store.persist(message),
+      onReplace: (messages) => store.replace(messages),
+      onAgent: (next) => store.setAgent(next),
+      forceTui,
+      forceNoTui,
+    })
+    store.setStatus("closed")
+  } catch (error) {
+    store.setStatus("error")
+    throw error
+  } finally {
+    store.close()
+  }
+}
+
+
+function parseCount(raw: string | undefined): number {
+  if (raw === undefined) fail("usage", "--max-count 뒤에 숫자가 필요하다")
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) fail("usage", "--max-count 는 1 이상의 정수여야 한다")
+  return value
+}
+
+function printHistoryTable(rows: ReturnType<typeof listHistory>): void {
+  if (rows.length === 0) {
+    process.stdout.write("저장된 세션이 없다.\n")
+    return
+  }
+  process.stdout.write("ID\tSTATUS\tUPDATED\tMESSAGES\tAGENT\tCWD\n")
+  for (const row of rows) {
+    const when = new Date(row.updatedAt || row.createdAt).toISOString()
+    process.stdout.write(
+      `${row.id}\t${row.status}\t${when}\t${row.messages}\t${row.agent ?? "-"}\t${row.cwd || "-"}\n`,
+    )
+  }
+}
+
+function commandSessionList(argv: string[]): void {
+  let limit = 20
+  let format: "table" | "json" = "table"
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === "--max-count" || arg === "-n") {
+      limit = parseCount(argv[i + 1])
+      i++
+    } else if (arg.startsWith("--max-count=")) {
+      limit = parseCount(arg.slice("--max-count=".length))
+    } else if (arg === "--format") {
+      const value = argv[i + 1]
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+      i++
+    } else if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  const rows = listHistory(limit)
+  if (format === "json") {
+    process.stdout.write(
+      JSON.stringify(
+        rows.map((row) => ({
+          id: row.id,
+          status: row.status,
+          updated: row.updatedAt,
+          created: row.createdAt,
+          messages: row.messages,
+          kind: row.kind,
+          parentId: row.parentId,
+          agent: row.agent,
+          directory: row.cwd,
+          source: row.source,
+        })),
+        null,
+        2,
+      ) + "\n",
+    )
+    return
+  }
+  printHistoryTable(rows)
+}
+
+function commandSessionDelete(argv: string[]): void {
+  const id = argv[0]
+  if (!id) fail("usage", "삭제할 세션 id가 필요하다")
+  if (argv.length > 1) fail("usage", "인자가 너무 많다")
+  const loaded = loadHistory(id)
+  if (!loaded) fail("history_not_found", `세션을 찾을 수 없다: ${id}`)
+  if (loaded.source === "legacy") fail("legacy_readonly", "기존 croakcode DB의 세션은 지울 수 없다")
+  if (!deleteHistory(id)) fail("history_not_found", `세션을 찾을 수 없다: ${id}`)
+  process.stdout.write(`삭제했다: ${id}\n`)
+}
+
+function commandSessionTimeline(argv: string[]): void {
+  let id: string | undefined
+  let last = false
+  let format: "table" | "json" = "table"
+  let limit = 50
+  let tree = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === "--last") {
+      last = true
+    } else if (arg === "--tree") {
+      tree = true
+    } else if (arg === "--format" || arg.startsWith("--format=")) {
+      const value = arg === "--format" ? argv[i + 1] : arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+      if (arg === "--format") i++
+    } else if (arg === "--limit" || arg.startsWith("--limit=")) {
+      const value = Number(arg === "--limit" ? argv[i + 1] : arg.slice("--limit=".length))
+      if (!Number.isSafeInteger(value) || value < 0 || value > 10_000) {
+        fail("usage", "--limit 은 0(전체) 또는 1~10000의 정수여야 한다")
+      }
+      limit = value
+      if (arg === "--limit") i++
+    } else if (arg.startsWith("-")) {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    } else if (id) {
+      fail("usage", "세션 id는 하나만 지정할 수 있다")
+    } else {
+      id = arg
+    }
+  }
+  if (last && id) fail("usage", "--last 와 세션 id는 함께 쓸 수 없다")
+  if (last) {
+    const latest = latestHistory()
+    if (!latest) fail("history_not_found", "저장된 세션이 없다")
+    id = latest.id
+  }
+  const loaded = id ? loadHistory(id) : latestHistory()
+  if (!loaded) fail("history_not_found", id ? `세션을 찾을 수 없다: ${id}` : "저장된 세션이 없다")
+
+  const timeline = buildTimeline(loaded.messages, limit)
+  const lineage = tree ? renderSessionTree(buildSessionTree(listHistory(500), loaded.id), loaded.id) : ""
+  if (format === "json") {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          id: loaded.id,
+          status: loaded.status,
+          kind: loaded.kind,
+          parentId: loaded.parentId,
+          agent: loaded.agent,
+          directory: loaded.cwd,
+          source: loaded.source,
+          total: timeline.total,
+          shown: timeline.entries.length,
+          ...(tree ? { tree: lineage } : {}),
+          entries: timeline.entries,
+        },
+        null,
+        2,
+      ) + "\n",
+    )
+    return
+  }
+
+  process.stdout.write(`세션: ${loaded.id}\n`)
+  process.stdout.write(
+    `상태: ${loaded.status} · 종류: ${loaded.kind} · 에이전트: ${loaded.agent ?? "-"} · 출처: ${loaded.source}\n`,
+  )
+  process.stdout.write(`디렉터리: ${loaded.cwd || "-"}\n`)
+  if (tree) process.stdout.write(`계보:\n${lineage}\n`)
+  process.stdout.write(renderTimeline(timeline) + "\n")
+}
+
+function commandExport(argv: string[]): void {
+  let sanitize = false
+  let id: string | undefined
+  for (const arg of argv) {
+    if (arg === "--sanitize") {
+      sanitize = true
+    } else if (arg.startsWith("-")) {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    } else if (id === undefined) {
+      id = arg
+    } else {
+      fail("usage", "세션 id는 하나만 지정할 수 있다")
+    }
+  }
+  const target = id ?? latestHistory()?.id
+  if (!target) fail("history_not_found", "저장된 세션이 없다")
+  const data = exportHistory(target, sanitize)
+  if (!data) fail("history_not_found", `세션을 찾을 수 없다: ${target}`)
+  process.stdout.write(JSON.stringify(data, null, 2) + "\n")
+}
+
+function commandImport(argv: string[]): void {
+  const file = argv[0]
+  if (!file) fail("usage", "가져올 JSON 파일이 필요하다")
+  if (argv.length > 1) fail("usage", "인자가 너무 많다")
+  if (/^https?:\/\//i.test(file)) fail("url_unsupported", "URL 가져오기는 아직 지원하지 않는다")
+  let size = 0
+  try {
+    size = statSync(file).size
+  } catch {
+    fail("import_read_failed", "가져올 파일을 읽을 수 없다")
+  }
+  if (size > MAX_IMPORT_BYTES) fail("import_too_large", "가져올 파일이 너무 크다")
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    fail("import_invalid", "가져올 파일이 올바른 JSON이 아니다")
+  }
+  try {
+    const loaded = importHistory(raw, process.cwd())
+    process.stdout.write(`가져왔다: ${loaded.id}\n`)
+  } catch (error) {
+    const code = (error as Error).message
+    if (code === "history_exists") fail("history_exists", "같은 id의 세션이 이미 있다")
+    if (code === "import_unsupported_version") fail("import_unsupported_version", "지원하지 않는 export 버전이다")
+    if (code.startsWith("import_invalid")) fail("import_invalid", "가져올 세션 형식이 올바르지 않다")
+    throw error
+  }
+}
+
+
+function commandAgent(argv: string[]): void {
+  if (argv.length !== 1 || argv[0] !== "list") fail("usage", "agent list 만 지원한다")
+  for (const agent of listAgents()) {
+    process.stdout.write(`${agent.name}\t${agent.mode}\t${agent.description}\n`)
+  }
+}
+
+function commandStats(argv: string[]): void {
+  let days: number | undefined
+  let json = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === "--json") {
+      json = true
+    } else if (arg === "--days") {
+      const raw = argv[i + 1]
+      if (raw === undefined) fail("usage", "--days 뒤에 숫자가 필요하다")
+      const value = Number(raw)
+      if (!Number.isSafeInteger(value) || value < 0) fail("usage", "--days 는 0 이상의 정수여야 한다")
+      days = value
+      i++
+    } else if (arg.startsWith("--days=")) {
+      const value = Number(arg.slice("--days=".length))
+      if (!Number.isSafeInteger(value) || value < 0) fail("usage", "--days 는 0 이상의 정수여야 한다")
+      days = value
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  const stats = statsHistory(days)
+  if (json) {
+    process.stdout.write(JSON.stringify(stats, null, 2) + "\n")
+    return
+  }
+  process.stdout.write(`세션 ${stats.sessions}  메시지 ${stats.messages}  실행 ${stats.runs}\n`)
+  if (stats.earliest !== null && stats.latest !== null) {
+    process.stdout.write(
+      `기간 ${new Date(stats.earliest).toISOString()} ~ ${new Date(stats.latest).toISOString()}\n`,
+    )
+  }
+  const statuses = Object.entries(stats.sessionsByStatus).sort(([a], [b]) => a.localeCompare(b))
+  if (statuses.length > 0) process.stdout.write(`상태 ${statuses.map(([key, value]) => `${key}=${value}`).join(" ")}\n`)
+  const agents = Object.entries(stats.sessionsByAgent).sort(([a], [b]) => a.localeCompare(b))
+  if (agents.length > 0) process.stdout.write(`역할 ${agents.map(([key, value]) => `${key}=${value}`).join(" ")}\n`)
+}
+
+function commandDb(argv: string[]): void {
+  const sub = argv[0]
+  if (!sub) fail("usage", "db path|migrate|<query> 중 하나가 필요하다")
+  if (sub === "path") {
+    if (argv.length > 1) fail("usage", "db path 에는 인자가 없다")
+    process.stdout.write(databasePath() + "\n")
+    return
+  }
+  if (sub === "migrate") {
+    if (argv.length > 1) fail("usage", "db migrate 에는 인자가 없다")
+    migrateDb()
+    process.stdout.write("마이그레이션 완료\n")
+    return
+  }
+  let format: "json" | "tsv" = "tsv"
+  const rest: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--format") {
+      const value = argv[i + 1]
+      if (value !== "json" && value !== "tsv") fail("usage", "--format 은 json 또는 tsv 이어야 한다")
+      format = value
+      i++
+    } else if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length)
+      if (value !== "json" && value !== "tsv") fail("usage", "--format 은 json 또는 tsv 이어야 한다")
+      format = value
+    } else {
+      rest.push(arg)
+    }
+  }
+  if (rest.length !== 1) fail("usage", "SQL 쿼리는 하나만 지정할 수 있다")
+  try {
+    const output = queryDb(rest[0] as string, format)
+    if (output.length > 0) process.stdout.write(output.endsWith("\n") ? output : output + "\n")
+  } catch (error) {
+    fail("db_query_failed", (error as Error).message)
+  }
+}
+
+const COMPLETION_COMMANDS = "run session resume sessions export import agent stats db completion send"
+
+function commandCompletion(argv: string[]): void {
+  const shell = argv[0] ?? "bash"
+  if (argv.length > 1) fail("usage", "completion 은 셸 이름 하나만 받는다")
+  if (shell === "bash") {
+    process.stdout.write(`###-begin-croakcode-next-completions-###
+_croakcode_next_completions() {
+  local cur="\${COMP_WORDS[COMP_CWORD]}"
+  local commands="${COMPLETION_COMMANDS}"
+  COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
+}
+complete -F _croakcode_next_completions croakcode-next
+###-end-croakcode-next-completions-###
+`)
+    return
+  }
+  if (shell === "zsh") {
+    process.stdout.write(`#compdef croakcode-next
+_croakcode_next() {
+  local -a commands
+  commands=(${COMPLETION_COMMANDS})
+  _describe 'command' commands
+}
+_croakcode_next "$@"
+`)
+    return
+  }
+  if (shell === "fish") {
+    process.stdout.write(`${COMPLETION_COMMANDS.split(" ").map((name) => `complete -c croakcode-next -f -n '__fish_use_subcommand' -a '${name}'`).join("\n")}\n`)
+    return
+  }
+  fail("usage", "지원하는 셸은 bash, zsh, fish 다")
 }
 
 type LaunchOptions = {
   name: string
+  agent?: string
   cwd?: string
   history?: Message[]
   onAppend?: (message: Message) => void
+  onReplace?: (messages: Message[]) => void
+  onAgent?: (name: string) => void
   forceTui: boolean
   forceNoTui: boolean
 }
@@ -275,9 +673,12 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   const useTui = options.forceTui || (!options.forceNoTui && Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const common = {
     name: options.name,
+    agent: options.agent,
     cwd: options.cwd,
     history: options.history,
     onAppend: options.onAppend,
+    onReplace: options.onReplace,
+    onAgent: options.onAgent,
     input: process.stdin,
     output: process.stdout,
   }
@@ -293,7 +694,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     return
   }
 
-  const tui = createTui(process.stdin, process.stdout, { name: options.name, inbound: "hold", activity: "idle", peers: 1 })
+  const tui = createTui(process.stdin, process.stdout, { name: options.name, inbound: "hold", activity: "idle", peers: 1, todos: { done: 0, total: 0 } })
   // 상태줄의 피어 수는 주기적으로 레지스트리에서 다시 센다.
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))
   const session = await startSession({ ...common, tui })
@@ -313,8 +714,10 @@ async function commandResume(argv: string[]): Promise<void> {
   let byLast = false
   let list = false
   let fork = false
+  let maxCount = 20
   let sessionId: string | null = null
   let name: string | null = null
+  let agent: string | null = null
   let forceTui = false
   let forceNoTui = false
   for (let i = 0; i < argv.length; i++) {
@@ -325,6 +728,11 @@ async function commandResume(argv: string[]): Promise<void> {
       list = true
     } else if (arg === "--fork") {
       fork = true
+    } else if (arg === "--max-count" || arg === "-n") {
+      maxCount = parseCount(argv[i + 1])
+      i++
+    } else if (arg.startsWith("--max-count=")) {
+      maxCount = parseCount(arg.slice("--max-count=".length))
     } else if (arg === "--session") {
       sessionId = argv[i + 1] ?? ""
       if (!sessionId) fail("usage", "--session 뒤에 세션 id가 필요하다")
@@ -332,6 +740,10 @@ async function commandResume(argv: string[]): Promise<void> {
     } else if (arg === "--name") {
       name = argv[i + 1] ?? ""
       if (!name) fail("usage", "--name 뒤에 이름이 필요하다")
+      i++
+    } else if (arg === "--agent") {
+      agent = argv[i + 1] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
       i++
     } else if (arg === "--tui") {
       forceTui = true
@@ -344,7 +756,7 @@ async function commandResume(argv: string[]): Promise<void> {
 
   if (list) {
     if (fork) fail("usage", "--fork 와 --list 는 함께 쓸 수 없다")
-    const rows = listHistory()
+    const rows = listHistory(maxCount)
     if (rows.length === 0) {
       process.stdout.write("저장된 세션이 없다.\n")
       return
@@ -361,20 +773,29 @@ async function commandResume(argv: string[]): Promise<void> {
   if (!loaded) fail("usage", sessionId ? `세션을 찾을 수 없다: ${sessionId}` : "저장된 세션이 없다")
 
   const cwd = loaded.cwd && existsSync(loaded.cwd) ? loaded.cwd : process.cwd()
+  let chosenAgent: string
+  try {
+    chosenAgent = resolveAgent(agent ?? loaded.agent ?? undefined).name
+  } catch (error) {
+    fail("agent_unknown", (error as Error).message)
+  }
   const target = fork
-    ? forkHistory(loaded.id, cwd)
+    ? forkHistory(loaded.id, cwd, chosenAgent)
     : loaded.source === "legacy"
       ? (importLegacyHistory(loaded.id, cwd) ?? loaded)
       : loaded
-  const store = createHistoryStore(cwd, target.id)
+  const store = createHistoryStore(cwd, target.id, chosenAgent)
   // run 이력의 인공 시스템 프롬프트는 대화형 세션에 물려주지 않는다.
   const history = target.messages.filter((message) => message.role !== "system")
   try {
     await launchSession({
       name: name ?? `resume-${process.pid}`,
+      agent: chosenAgent,
       cwd,
       history,
       onAppend: (message) => store.persist(message),
+      onReplace: (messages) => store.replace(messages),
+      onAgent: (next) => store.setAgent(next),
       forceTui,
       forceNoTui,
     })
@@ -403,11 +824,45 @@ async function commandSend(): Promise<void> {
 }
 
 function main(argv: string[]): void | Promise<void> {
-  if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
+  const args = [...argv]
+  while (args.length > 0) {
+    const flag = args[0] as string
+    if (flag === "--version" || flag === "-v") {
+      process.stdout.write(VERSION + "\n")
+      return
+    }
+    if (flag === "--print-logs") {
+      args.shift()
+      continue
+    }
+    if (flag === "--log-level") {
+      const level = args[1]
+      if (level !== "DEBUG" && level !== "INFO" && level !== "WARN" && level !== "ERROR") {
+        fail("usage", "--log-level 은 DEBUG, INFO, WARN, ERROR 중 하나여야 한다")
+      }
+      args.splice(0, 2)
+      continue
+    }
+    if (flag.startsWith("--log-level=")) {
+      const level = flag.slice("--log-level=".length)
+      if (level !== "DEBUG" && level !== "INFO" && level !== "WARN" && level !== "ERROR") {
+        fail("usage", "--log-level 은 DEBUG, INFO, WARN, ERROR 중 하나여야 한다")
+      }
+      args.shift()
+      continue
+    }
+    if (flag === "--pure") {
+      process.env.CROAKCODE_PURE = "1"
+      args.shift()
+      continue
+    }
+    break
+  }
+  if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
     process.stdout.write(USAGE + "\n")
     return
   }
-  const [command, ...rest] = argv
+  const [command, ...rest] = args
   switch (command) {
     case "run": {
       if (rest.length === 0) fail("usage", "파일 이름이 필요하다")
@@ -422,6 +877,24 @@ function main(argv: string[]): void | Promise<void> {
       return commandResume(rest)
     case "sessions":
       commandSessions()
+      return
+    case "export":
+      commandExport(rest)
+      return
+    case "import":
+      commandImport(rest)
+      return
+    case "agent":
+      commandAgent(rest)
+      return
+    case "stats":
+      commandStats(rest)
+      return
+    case "db":
+      commandDb(rest)
+      return
+    case "completion":
+      commandCompletion(rest)
       return
     case "send":
       return commandSend()
