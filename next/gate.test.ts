@@ -154,6 +154,10 @@ describe("gate permit", () => {
       ["shell", { command: "git", args: [1] }],
       ["apply_patch", { patchText: "  " }],
       ["shell", { command: "", args: [] }],
+      ["lsp", { operation: "hover", filePath: "" }],
+      ["lsp", { operation: "hover", filePath: "a.txt", line: 0 }],
+      ["lsp", { operation: "hover", filePath: "a.txt", query: 1 }],
+      ["lsp", { operation: "hover", filePath: "a.txt", extra: true }],
     ]
     for (const [tool, args] of bad) {
       await expectCode(authorizeTool(gate, ids, tool, args, () => true), "permit_malformed")

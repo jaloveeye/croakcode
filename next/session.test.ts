@@ -41,6 +41,7 @@ beforeEach(() => {
   process.env.XDG_DATA_HOME = join(root, "data")
   process.env.XDG_RUNTIME_DIR = join(root, "run")
   process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS = "1"
+  process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS = "1"
 })
 
 afterEach(async () => {
@@ -52,6 +53,7 @@ afterEach(async () => {
     }
   }
   delete process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS
+  delete process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -388,7 +390,7 @@ describe("websearch/repo_clone", () => {
   test("lsp 는 지원 서버가 없는 확장자를 오류로 돌려준다", async () => {
     writeFileSync(join(root, "note.txt"), "hello\n")
     const bodies: CapturedBody[] = []
-    const gate = scriptGate(bodies, (body, index) => {
+    const gate = permitScriptGate(bodies, (body, index) => {
       if (index === 0) return tool("lsp", { operation: "hover", filePath: "note.txt", line: 1, character: 1 })
       return textEvents("LSP를 쓸 수 없구나")
     })
@@ -431,6 +433,67 @@ describe("websearch/repo_clone", () => {
     const result = bodies[1]?.messages.find((message) => message.role === "tool")
     expect(result?.content).toContain("오류:")
     expect(result?.content).toContain("로컬 경로")
+  })
+})
+
+describe("slash command", () => {
+  test("사용자 명령을 템플릿으로 확장해 대화로 보낸다", async () => {
+    const file = join(root, ".croakcode", "command", "greet.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\ndescription: 인사\n---\nSay hello to $ARGUMENTS twice.\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("인사했다"))
+    const out: string[] = []
+    const session = await openWith("slash-command", out, { gate })
+
+    await session.handleLine("/greet world")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.content).toBe("Say hello to world twice.")
+    expect(out.join("")).toContain("(나) 인사했다")
+  })
+
+  test("/commands 는 내장 명령과 사용자 명령을 보여준다", async () => {
+    const file = join(root, ".croakcode", "command", "greet.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\ndescription: 인사\n---\nHello\n")
+    const out: string[] = []
+    const session = await open("commands-list", out)
+
+    await session.handleLine("/commands")
+
+    const text = out.join("")
+    expect(text).toContain("/init")
+    expect(text).toContain("/review")
+    expect(text).toContain("/greet — 인사")
+  })
+
+  test("/init 은 현재 디렉터리를 넣은 AGENTS.md 프롬프트를 보낸다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("초기화했다"))
+    const session = await openWith("init-command", [], { gate })
+
+    await session.handleLine("/init 문서에 집중해")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.content).toContain("`AGENTS.md`")
+    expect(user?.content).toContain(root)
+    expect(user?.content).toContain("문서에 집중해")
+  })
+
+  test("알 수 없는 에이전트를 지정한 명령은 대화 없이 오류를 보여준다", async () => {
+    const file = join(root, ".croakcode", "command", "bad.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\nagent: no-such-agent\n---\nHello\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("실행되면 안 된다"))
+    const out: string[] = []
+    const session = await openWith("bad-command", out, { gate })
+
+    await session.handleLine("/bad")
+
+    expect(out.join("")).toContain("오류:")
+    expect(bodies).toHaveLength(0)
   })
 })
 

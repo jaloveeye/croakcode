@@ -42,6 +42,7 @@ import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
 import { lspTool, LspError, LSP_OPERATIONS, type LspOperation } from "./lsp"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
+import { discoverCommands, expandCommand, type Command } from "./commands"
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
@@ -680,6 +681,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return skills
   }
 
+  let commands: Command[] | null = null
+  const getCommands = (): Command[] => {
+    if (!commands) commands = discoverCommands(cwd)
+    return commands
+  }
+
   const skillPrompt = (): string => {
     const list = getSkills()
     if (list.length === 0) return ""
@@ -857,6 +864,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         filePath = validateReadTarget(cwd, args.filePath)
       } catch (error) {
         return `오류: ${(error as Error).message}`
+      }
+      const permitArgs: Record<string, unknown> = { operation, filePath }
+      if (typeof args.line === "number") permitArgs.line = args.line
+      if (typeof args.character === "number") permitArgs.character = args.character
+      if (typeof args.query === "string") permitArgs.query = args.query
+      try {
+        await authorizeTool(
+          getGate(),
+          { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
+          "lsp",
+          permitArgs,
+          () => true,
+        )
+      } catch (error) {
+        return `오류: 허가 실패: ${(error as Error).message}`
       }
       try {
         return await lspTool(
@@ -1835,6 +1857,29 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit(`되돌린 대화 ${restored.length}개 메시지를 복구했다.`)
   }
 
+  /** `/init`, `/review`, 사용자 명령을 프롬프트로 바꿔 현재 대화에 보낸다. */
+  const runSlashCommand = async (name: string, argumentText: string): Promise<boolean> => {
+    const command = getCommands().find((item) => item.name === name)
+    if (!command) return false
+    let previous: AgentDefinition | null = null
+    if (command.agent) {
+      try {
+        const next = resolveAgent(command.agent)
+        previous = activeAgent
+        activeAgent = next
+      } catch (error) {
+        emit(`오류: ${(error as Error).message}`)
+        return true
+      }
+    }
+    try {
+      await chat(expandCommand(command.template, argumentText))
+    } finally {
+      if (previous) activeAgent = previous
+    }
+    return true
+  }
+
   const handleLine = async (raw: string): Promise<void> => {
     const line = raw.replace(/\r$/, "")
     if (pendingQuestion) {
@@ -1867,7 +1912,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
         emit("스킬: /skills [이름] — 설치된 스킬 보기")
+        emit("명령: /commands — /init, /review 와 사용자 명령 목록을 본다")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
+        return
+      case "commands":
+        for (const item of getCommands()) {
+          emit(`/${item.name}${item.description ? ` — ${item.description}` : ""}`)
+        }
+        emit("사용자 명령은 .croakcode|.opencode/command(s)/**/*.md 와 전역 command(s)에서 읽는다.")
         return
       case "agents":
         agentsCommand(argText)
@@ -1972,6 +2024,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       }
       default:
+        if (await runSlashCommand(command ?? "", argText)) return
         emit(`알 수 없는 명령이다: /${command ?? ""} (도움말: /help)`)
     }
   }

@@ -90,7 +90,7 @@ export const AGENTS: readonly AgentDefinition[] = [
     name: "developer-restricted",
     description: "승인 후 편집만 하고 셸·위임은 쓰지 않는다.",
     mode: "all",
-    deny: ["shell", "task"],
+    deny: ["shell", "task", "lsp"],
     ask: ["edit", "write", "apply_patch"],
     prompt: [
       "You are the developer-restricted agent. Work in the user's language. Respect existing permissions and project",

@@ -314,7 +314,7 @@ function verifyPermit(
   return payload
 }
 
-export type PermitTool = "read" | "write" | "edit" | "glob" | "grep" | "shell" | "apply_patch"
+export type PermitTool = "read" | "write" | "edit" | "glob" | "grep" | "shell" | "apply_patch" | "lsp"
 
 const STRING_ARGS: Record<PermitTool, readonly string[]> = {
   read: ["filePath"],
@@ -324,6 +324,7 @@ const STRING_ARGS: Record<PermitTool, readonly string[]> = {
   grep: ["pattern", "include"],
   shell: ["command"],
   apply_patch: ["patchText"],
+  lsp: ["operation", "filePath"],
 }
 
 function permitArgsError(): never {
@@ -339,6 +340,7 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
     ...(tool === "shell" ? ["args"] : []),
     ...(tool === "read" ? ["offset", "limit"] : []),
     ...(tool === "glob" || tool === "grep" ? ["path"] : []),
+    ...(tool === "lsp" ? ["line", "character", "query"] : []),
   ])
   for (const key of Object.keys(args)) if (!allowed.has(key)) permitArgsError()
   for (const key of STRING_ARGS[tool]) {
@@ -352,6 +354,15 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
       if (typeof value !== "number" || !Number.isInteger(value) || value < 1) permitArgsError()
       if (key === "limit" && value > 2000) permitArgsError()
     }
+  }
+  if (tool === "lsp") {
+    if ((args.operation as string).length === 0 || (args.filePath as string).length === 0) permitArgsError()
+    for (const key of ["line", "character"]) {
+      const value = args[key]
+      if (value === undefined) continue
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1) permitArgsError()
+    }
+    if (args.query !== undefined && typeof args.query !== "string") permitArgsError()
   }
   if (tool === "write") {
     if ((args.filePath as string).length === 0) permitArgsError()

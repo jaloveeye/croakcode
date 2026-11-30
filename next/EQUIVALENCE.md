@@ -15,8 +15,8 @@
 이번 PR이 실제로 보장하는 것:
 
 - `next/` 시제품의 기존 `run` 동작에 **회귀 없음**(테스트로 검증).
-- `next/` 시제품에 **세션 간 메시징**, **전체화면 TUI**, **에이전트 역할 선택(`/agents`)**과
-  **경량 `task` 위임**을 추가.
+- `next/` 시제품에 **세션 간 메시징**, **전체화면 TUI**, **에이전트 역할 선택(`/agents`)**,
+  **경량 `task` 위임**, **슬래시 커맨드(`/init`, `/review`, 사용자 `.md`)**, **LSP 설정·루트 자동 감지**를 추가.
 - 위 사실 외의 "기존 croakcode 동등성"은 **보장하지 않음**.
 
 ## 근거 출처
@@ -28,7 +28,7 @@
 | 기존 슬래시 명령 | `upstream/packages/opencode/src/command/index.ts` (`init`, `review` + `.croakcode/command/*.md`) |
 | 기존 TUI 기능 | `upstream/packages/opencode/src/cli/cmd/tui/routes/session/index.tsx`, `.../component/prompt/index.tsx` |
 | 기존 resume/run 옵션 | `upstream/packages/opencode/src/cli/cmd/resume.ts`, `.../run.ts` |
-| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/agents.ts`, `next/chat.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
+| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/agents.ts`, `next/chat.ts`, `next/commands.ts`, `next/lsp.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
 
 ## 1. CLI 명령
 
@@ -69,7 +69,7 @@
 | `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
 | `skill` | ✗ | △ 프로젝트·전역 `SKILL.md` 탐색·`/skills`·시스템 프롬프트 | △ |
-| `lsp` | ✗ | △ 고정 서버 표·정의/참조/hover/심볼/구현/호출 계층 | △ |
+| `lsp` | ✗ | △ 확장자·설정 자동 감지, PATH 탐색, 프로젝트 루트 마커, permit, 정의/참조/hover/심볼/구현/호출 계층 | △ |
 | `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
 | `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
 | `repo_overview` | ✗ | △ cwd 내 로컬 디렉터리 요약·`/overview` | △ |
@@ -125,8 +125,25 @@ clangd, lua-language-server, vscode-*-language-server, yaml-language-server)를 
 심볼/구현/호출 계층을 조회한다. 요청마다 initialize→didOpen→요청→shutdown→exit를 수행하고, 응답이 없으면
 1초 뒤 강제 종료하며 10초 후 요청을 중단한다. rust-analyzer는 프로젝트 로드 전 위치 기반 요청이 빈 결과나
 `ContentModified`를 돌려줄 수 있어 1.5초·3초 간격으로 재시도한다. gopls와 rust-analyzer의 전체 기능은 각각
-Go/Cargo 툴체인이 PATH에 있어야 한다. 서버가 없으면 오류를 돌려준다. 셸을 거치지 않고 확장자별 명령만 실행한다. 복제 캐시 파일은 절대 경로로 열 수 있지만 서버
-workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP 설정이 실행되지 않게 한다.
+Go/Cargo 툴체인이 PATH에 있어야 한다. 서버가 없으면 설치 힌트와 함께 오류를 돌려준다. 셸을 거치지 않고
+PATH 또는 절대/상대 경로에서 실행 파일을 찾아 실행한다.
+
+서버 표는 `.opencode/lsp.json`, 위로 올라가며 찾는 `.croakcode/lsp.json`, 전역
+`~/.config/croakcode/lsp.json`·`~/.croakcode/lsp.json`, `CROAKCODE_LSP_CONFIG`(마지막 우선)로 확장·덮어쓸 수 있다.
+항목은 `command`(배열), `extensions`, `languageId`, `env`, `initialization`, `disabled`를 받고, 같은 id로 내장
+서버를 교체하거나 끌 수 있으며 최상위 `false`는 LSP 전체를 끈다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을
+거부하고, 실행 파일이 없거나 설정이 깨지면 도구 오류로 알린다. `CROAKCODE_DISABLE_GLOBAL_LSP=1`이면 전역 설정을
+읽지 않는다.
+
+복제한 저장소의 프로젝트 설정이 임의 프로세스를 실행하지 못하도록, 신뢰 옵트인(`CROAKCODE_TRUST_PROJECT_LSP=1`)이
+없으면 프로젝트 설정의 `command`·`extensions`·`env`·`initialization`을 무시하고 `disabled`·`languageId`만 반영한다.
+전역 설정과 `CROAKCODE_LSP_CONFIG`는 사용자가 직접 관리하는 값으로 보고 그대로 신뢰한다. 신뢰한 프로젝트에서도
+`command`는 셸을 거치지 않는 argv 배열이며, `env`는 상속 환경 위에 덮어쓴다. `lsp` 호출도 다른 읽기/쓰기 도구처럼
+게이트 모드에서 서명 permit을 요구하며, `developer-restricted` 역할은 `lsp`를 쓸 수 없다.
+
+workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Cargo.toml`·`.git` 같은 서버별 마커를 찾고,
+못 찾으면 세션 cwd로 돌아간다. 복제 캐시의 파일은 절대 경로로 열 수 있지만 root가 세션 밖이면 파일이 있는
+디렉터리를 기준으로 삼는다. 설정의 `env`/`initialization`은 서버 프로세스와 initialize 요청에만 반영한다.
 
 `skill`은 `cwd`의 `.croakcode/skills`(또는 `skill`), `.claude/skills`, `.agents/skills`와 전역
 `~/.claude/skills`, `~/.agents/skills`, `~/.config/croakcode/skills`, `CROAKCODE_SKILL_PATH`에서 `SKILL.md`를 찾는다.
@@ -189,7 +206,7 @@ workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP �
 |---|---|---|
 | `/login`, 게이트 로그인 | `/login`(브라우저 + PKCE 일회 코드) | ✅ |
 | `/logout`, `/whoami` | `/logout`, `/whoami`(계정·등급·규칙 표시) | ✅ |
-| 게이트 모드 + 서명 permit | permit-gated `read`(gate.ts) | △ 부분 |
+| 게이트 모드 + 서명 permit | permit-gated `read`·`lsp`(gate.ts) | △ 부분 |
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
 | 위임 런타임(Phase 4 전체: 병렬·감사·영속 태스크) | 경량 동기 `task`(깊이 3, 부모∩자식 도구) | △ |
@@ -201,10 +218,19 @@ workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP �
 
 | 기존 croakcode | `next/ session` | 상태 |
 |---|---|---|
-| `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | 없음 | ✗ |
+| `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | `/init [지시]`, `/review [커밋\|브랜치\|PR]`, `.croakcode/command(s)/**/*.md`, `.opencode/command(s)/**/*.md`, `/commands` | △ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
 | — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /timeline /compact /undo /redo /help /quit` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
+
+내장 `init`/`review`는 upstream 템플릿을 쓰고, 사용자 명령은 프로젝트 `.croakcode`·`.opencode`와 전역
+`~/.config/croakcode`·`~/.croakcode`(설치 스크립트 링크)의 `command`/`commands` 디렉터리에서 `.md`를 재귀 탐색한다
+(깊이 4, 100개, 64KB 제한, 심볼릭 링크 제외). 같은 이름은 전역 → 프로젝트 → `CROAKCODE_COMMAND_PATH` 순으로
+덮어쓰며, `CROAKCODE_DISABLE_GLOBAL_COMMANDS=1`이면 전역을 건너뛴다. `CROAK_CONFIG_DIR`이 설정돼 있으면 그 디렉터리도
+전역 후보에 포함한다.
+프런트매터의 `description`·`agent`는 실행에 반영하고 `model`·`subtask`는 파싱만 한다. 본문의 `$ARGUMENTS`와
+`$1`… 플레이스홀더를 입력으로 바꾸며(마지막 번호는 남은 인자 전체), 플레이스홀더가 없으면 원문 인자를 뒤에 붙인다.
+`review`는 현재 대화에서 인라인으로 실행하고 별도 서브에이전트로 분리하지 않는다.
 
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
 거부하고, 심볼릭 링크를 건너뛰며, 목록/검색 건수와 출력 바이트를 상한으로 자른다(`next/scan.ts`).
@@ -213,7 +239,7 @@ workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **257 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
+| `bun run test:next` | **282 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -225,7 +251,8 @@ workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP �
 1. **도구 세트**: 1차 완료. `write`/`edit`/`glob`/`grep`/`shell`/`apply_patch`/`todowrite`/`webfetch`/`skill`/
    `question`/`plan`/`websearch`/`repo_clone`/`lsp`/`repo_overview`를 session에 노출한다(session 한정,
    permit·경로/크기/결과/명령 제한). `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며 이동/삭제도 지원한다.
-   남음: LSP 서버 설치/설정 자동 감지, MCP 서버 일반화, upstream `repo_clone`의 잠금·캐시 세부 동작 정렬.
+   LSP 서버 설정 파일·확장자 자동 감지와 PATH 탐색, 프로젝트 루트 마커까지 완료. 남음: MCP 서버 일반화,
+   upstream `repo_clone`의 잠금·캐시 세부 동작 정렬.
 2. **세션 관리**: `resume --last/--list/--session/--fork`, `session timeline [--tree]` 완료. run 이력 재개와 기존 croakcode DB
    (`session`/`message`/`part`) 읽기·가져오기 포함. 메시지 단위 분기 트리와 기존 DB로의 쓰기(양방향 호환)는 남음.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
@@ -233,7 +260,8 @@ workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP �
 4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
    병렬 위임·감사·영속 태스크 등 Phase 4 전체 런타임은 남음.
 5. **TUI 동등**: 모델/에이전트 전환, 압축, undo/redo, 공유/export. (타임라인은 CLI·`/timeline` 로그로 먼저 구현)
-6. **플러그인/확장**: `.croakcode` 플러그인·커맨드 로딩.
+6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩 완료. 남음: `.croakcode` 플러그인 로딩과
+   커맨드의 `model`/`subtask` 실행 반영.
 7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON), `agent list`, `stats`, `db`, `completion` 완료.
    남음: `serve`/`web`/`attach`/`acp`, `models`/`providers`, MCP/plugin, `github`/`pr`, `upgrade`/`uninstall`/`debug`/`console`, export의 upstream v2 형식·URL 가져오기.
 
