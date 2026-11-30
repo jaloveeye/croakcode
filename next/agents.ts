@@ -26,7 +26,7 @@ export const DEFAULT_AGENT = "orchestrator"
 /** 하위 에이전트에 넘기지 않는 세션 전용 도구(피어 메시징). */
 export const SESSION_ONLY_TOOLS = ["ListAgents", "SendMessage"]
 
-const READ_ONLY_DENY = ["write", "edit", "apply_patch", "shell", "task"]
+const READ_ONLY_DENY = ["write", "edit", "apply_patch", "shell", "task", "repo_clone"]
 
 export const AGENTS: readonly AgentDefinition[] = [
   {
@@ -51,7 +51,7 @@ export const AGENTS: readonly AgentDefinition[] = [
     name: "planner",
     description: "파일을 바꾸지 않고 구현 계획과 검증 기준을 세운다.",
     mode: "all",
-    deny: ["write", "edit", "apply_patch", "shell", "task"],
+    deny: ["write", "edit", "apply_patch", "shell", "task", "repo_clone"],
     ask: [],
     prompt: [
       "You are the planner agent. Work in the user's language. Respect existing permissions and project instructions;",

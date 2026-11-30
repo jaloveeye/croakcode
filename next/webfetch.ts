@@ -57,7 +57,7 @@ function privateIpv6(host: string): boolean {
   return false
 }
 
-function privateHost(hostname: string): boolean {
+export function privateHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase()
   if (!host) return true
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true

@@ -326,6 +326,114 @@ describe("webfetch", () => {
   })
 })
 
+describe("websearch/repo_clone", () => {
+  test("websearch 결과를 도구 결과로 돌려주고 도구 목록에 노출한다", async () => {
+    const originalFetch = globalThis.fetch
+    const originalProvider = process.env.CROAKCODE_WEBSEARCH_PROVIDER
+    process.env.CROAKCODE_WEBSEARCH_PROVIDER = "exa"
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ result: { content: [{ type: "text", text: "최신 검색 결과" }] } }), {
+        status: 200,
+      })) as typeof fetch
+    try {
+      const bodies: CapturedBody[] = []
+      const gate = scriptGate(bodies, (body, index) => {
+        if (index === 0) return tool("websearch", { query: "2026 뉴스", numResults: 2 })
+        return textEvents("검색했다")
+      })
+      const session = await openWith("websearch", [], { gate })
+
+      await session.handleLine("검색해줘")
+
+      expect(names(bodies[0] ?? { messages: [] })).toContain("websearch")
+      expect(names(bodies[0] ?? { messages: [] })).toContain("repo_clone")
+      expect(names(bodies[0] ?? { messages: [] })).toContain("lsp")
+      const result = bodies[1]?.messages.find((message) => message.role === "tool")
+      expect(result?.content).toContain("최신 검색 결과")
+    } finally {
+      globalThis.fetch = originalFetch
+      if (originalProvider === undefined) delete process.env.CROAKCODE_WEBSEARCH_PROVIDER
+      else process.env.CROAKCODE_WEBSEARCH_PROVIDER = originalProvider
+    }
+  })
+
+  test("websearch 결과가 길면 세션 상한으로 자른다", async () => {
+    const originalFetch = globalThis.fetch
+    const originalProvider = process.env.CROAKCODE_WEBSEARCH_PROVIDER
+    process.env.CROAKCODE_WEBSEARCH_PROVIDER = "exa"
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ result: { content: [{ type: "text", text: "x".repeat(20 * 1024) }] } }), {
+        status: 200,
+      })) as typeof fetch
+    try {
+      const bodies: CapturedBody[] = []
+      const gate = scriptGate(bodies, (body, index) => {
+        if (index === 0) return tool("websearch", { query: "긴 결과" })
+        return textEvents("검색했다")
+      })
+      const session = await openWith("websearch-large", [], { gate })
+
+      await session.handleLine("검색해줘")
+
+      const result = bodies[1]?.messages.find((message) => message.role === "tool")
+      expect(result?.content).toContain("출력이 길어 잘렸다")
+      expect((result?.content ?? "").length).toBeLessThan(18 * 1024)
+    } finally {
+      globalThis.fetch = originalFetch
+      if (originalProvider === undefined) delete process.env.CROAKCODE_WEBSEARCH_PROVIDER
+      else process.env.CROAKCODE_WEBSEARCH_PROVIDER = originalProvider
+    }
+  })
+
+  test("lsp 는 지원 서버가 없는 확장자를 오류로 돌려준다", async () => {
+    writeFileSync(join(root, "note.txt"), "hello\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("lsp", { operation: "hover", filePath: "note.txt", line: 1, character: 1 })
+      return textEvents("LSP를 쓸 수 없구나")
+    })
+    const session = await openWith("lsp-unsupported", [], { gate })
+
+    await session.handleLine("심볼 찾아줘")
+
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(result?.content).toContain("오류:")
+    expect(result?.content).toContain("LSP 서버")
+  })
+
+  test("glob path 로 repo_clone 관리 캐시를 탐색한다", async () => {
+    const cache = join(root, "data", "croakcode-next", "repos", "github.com", "owner", "repo")
+    mkdirSync(cache, { recursive: true })
+    writeFileSync(join(cache, "README.md"), "cloned\n")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("glob", { pattern: "**/*.md", path: cache })
+      return textEvents("찾았다")
+    })
+    const session = await openWith("glob-repo-cache", [], { gate })
+
+    await session.handleLine("캐시에서 마크다운 찾아")
+
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(result?.content).toContain(join(cache, "README.md"))
+  })
+
+  test("repo_clone 은 로컬 경로를 네트워크 없이 오류로 돌려준다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("repo_clone", { repository: "/tmp/local" })
+      return textEvents("복제할 수 없구나")
+    })
+    const session = await openWith("repo-clone-invalid", [], { gate })
+
+    await session.handleLine("저장소 복제해")
+
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")
+    expect(result?.content).toContain("오류:")
+    expect(result?.content).toContain("로컬 경로")
+  })
+})
+
 describe("skill", () => {
   test("시스템 프롬프트에 스킬을 알리고 skill 도구로 지침을 돌려준다", async () => {
     const dir = join(root, ".croakcode", "skills", "review")
@@ -401,6 +509,21 @@ describe("read", () => {
     await session.handleLine("전체를 읽어")
     const whole = bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content
     expect(whole).toBe("one\ntwo\nthree\nfour\n")
+  })
+
+  test("offset 이 2000 을 넘어도 permit 을 통과한다", async () => {
+    writeFileSync(join(root, "lines.txt"), "one\ntwo\n")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("read", { filePath: "lines.txt", offset: 3000 })
+      return textEvents("끝을 확인했다")
+    })
+    const session = await openWith("read-offset", [], { gate })
+
+    await session.handleLine("끝을 읽어")
+
+    const result = bodies[1]?.messages.find((message) => message.role === "tool")?.content
+    expect(result).toContain("파일 끝")
   })
 
   test("잘못된 offset/limit 과 cwd 밖 경로를 오류로 돌려준다", async () => {

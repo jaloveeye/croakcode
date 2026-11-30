@@ -32,6 +32,11 @@ export function peersDir(): string {
   return join(dataDir(), "peers")
 }
 
+/** repo_clone 이 원격 저장소를 복제해 두는 관리 캐시 디렉터리. */
+export function repoCacheDir(): string {
+  return join(dataDir(), "repos")
+}
+
 /** 설정 파일. 없으면 기본값을 쓴다. */
 export function configFile(): string {
   return join(dataDir(), "config.json")

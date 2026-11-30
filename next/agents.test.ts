@@ -40,7 +40,7 @@ describe("agents", () => {
   test("읽기 전용 역할은 쓰기·셸·위임을 금지한다", () => {
     for (const name of ["planner", "explorer", "code-reviewer", "adversarial-reviewer", "designer", "product-planner"]) {
       const agent = resolveAgent(name)
-      for (const tool of ["write", "edit", "apply_patch", "shell", "task"]) {
+      for (const tool of ["write", "edit", "apply_patch", "shell", "task", "repo_clone"]) {
         expect(agentAllows(agent, tool)).toBe(false)
       }
       expect(agentAllows(agent, "read")).toBe(true)

@@ -338,6 +338,7 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
     ...(tool === "edit" ? ["replaceAll"] : []),
     ...(tool === "shell" ? ["args"] : []),
     ...(tool === "read" ? ["offset", "limit"] : []),
+    ...(tool === "glob" || tool === "grep" ? ["path"] : []),
   ])
   for (const key of Object.keys(args)) if (!allowed.has(key)) permitArgsError()
   for (const key of STRING_ARGS[tool]) {
@@ -348,7 +349,8 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
     for (const key of ["offset", "limit"]) {
       const value = args[key]
       if (value === undefined) continue
-      if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 2000) permitArgsError()
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1) permitArgsError()
+      if (key === "limit" && value > 2000) permitArgsError()
     }
   }
   if (tool === "write") {
@@ -359,6 +361,9 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
     if (typeof args.replaceAll !== "boolean") permitArgsError()
   }
   if ((tool === "glob" || tool === "grep") && (args.pattern as string).length === 0) permitArgsError()
+  if ((tool === "glob" || tool === "grep") && args.path !== undefined) {
+    if (typeof args.path !== "string" || args.path.length === 0) permitArgsError()
+  }
   if (tool === "shell") {
     if ((args.command as string).length === 0) permitArgsError()
     if (!Array.isArray(args.args) || !(args.args as unknown[]).every((arg) => typeof arg === "string")) {

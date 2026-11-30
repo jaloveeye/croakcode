@@ -1,13 +1,14 @@
 import { constants as fsConstants, closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { repoCacheDir } from "./paths"
 
 export const MAX_FILE_BYTES = 16 * 1024
 export const MAX_WRITE_BYTES = 64 * 1024
 const READ_LIMIT = MAX_FILE_BYTES + 1
 const WRITE_DENY_DIRS = [".git", ".hg", ".svn"]
 
-const DENY_DIRS = [".ssh", ".aws", ".gnupg", ".config/croak"]
-const DENY_FILES = [".env", "*.env", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*"]
+const DENY_DIRS = [".ssh", ".aws", ".gnupg", ".config/croak", ".git", ".hg", ".svn"]
+const DENY_FILES = [".env", ".env.*", "*.env", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*"]
 
 export class SafeError extends Error {
   code: string
@@ -207,10 +208,36 @@ export function validateFilename(raw: string): string {
   return raw
 }
 
-/** 읽기 대상 경로를 검증한다. cwd 안 상대 경로만 허용하고 실제 경로도 cwd 안이어야 한다. */
+/**
+ * repo_clone 관리 캐시의 절대 경로만 읽기 허용한다.
+ * 캐시 밖 절대 경로와 비밀 파일은 거부한다.
+ */
+function validateRepoCacheRead(value: string): string {
+  let real: string
+  let root: string
+  try {
+    root = realpathSync(repoCacheDir())
+    real = realpathSync(value)
+  } catch {
+    fail("read_failed", "파일을 찾을 수 없다")
+  }
+  const fromRoot = relative(root, real)
+  if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    fail("path_invalid", "repo_clone 캐시 밖 절대 경로는 허용되지 않는다")
+  }
+  const denied = deniedPath(toPosix(fromRoot))
+  if (denied) fail("path_denied", `비밀 경로는 허용되지 않는다 (${denied})`)
+  return real
+}
+
+/**
+ * 읽기 대상 경로를 검증한다. cwd 안 상대 경로와 repo_clone 관리 캐시의 절대 경로만 허용한다.
+ * 실제 경로도 해당 루트 안이어야 한다.
+ */
 export function validateReadTarget(cwd: string, rawPath: string): string {
   const value = (rawPath ?? "").trim()
   if (!value) fail("path_invalid", "filePath가 비어 있다")
+  if (isAbsolute(value)) return validateRepoCacheRead(value)
   const abs = resolveInside(cwd, value)
   let real: string
   let realCwd: string

@@ -62,29 +62,31 @@
 | `read` | ✅ | ✅ cwd 내 중첩 경로·offset/limit | ✅ |
 | `write`, `edit` | ✗ | ✅ cwd 내 상대 경로·64KB·permit | △ |
 | `apply_patch` | ✗ | ✅ upstream `*** Begin Patch` 형식·다중 파일·permit | △ |
-| `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep` | △ |
+| `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep`·repo 캐시 경로 | △ |
 | `shell` | ✗ | ✅ argv 허용목록·60초·출력 16KB·permit | △ |
 | `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책) | △ |
 | `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
 | `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
 | `skill` | ✗ | △ 프로젝트·전역 `SKILL.md` 탐색·`/skills`·시스템 프롬프트 | △ |
-| `lsp` | ✗ | ✗ | ✗ |
+| `lsp` | ✗ | △ 고정 서버 표·정의/참조/hover/심볼/구현/호출 계층 | △ |
 | `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
-| `websearch`, `mcp-websearch` | ✗ | ✗ | ✗ |
+| `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
 | `repo_overview` | ✗ | △ cwd 내 로컬 디렉터리 요약·`/overview` | △ |
-| `repo_clone` | ✗ | ✗ | ✗ |
+| `repo_clone` | ✗ | △ 원격 git 관리 캐시·read/glob/grep 절대 경로 | △ |
 | — | — | `ListAgents`, `SendMessage`(신규) | ＋ 신규 |
 
 `read`는 `run`에서 최상위 16KB 파일 하나를 읽고, `session`에서는 `cwd` 안의 중첩 상대 경로와 `offset`/`limit`
-줄 범위를 지원한다. 실제 경로가 `cwd` 밖이거나 비밀 경로면 거부하며, 심볼릭 링크는 실제 경로 기준으로 다시 검사한다.
+줄 범위를 지원한다. `repo_clone`이 만든 관리 캐시(`dataDir/repos`)의 절대 경로도 읽을 수 있지만, 그 밖의 절대
+경로와 비밀 경로는 거부하며 심볼릭 링크는 실제 경로 기준으로 다시 검사한다.
 
 `write`/`edit`은 `session`에서만 제공한다. `cwd` 밖 탈출·절대 경로·비밀 경로·`.git` 등 VCS 내부·심볼릭 링크를
 거부하고, 쓰기는 64KB, 편집은 기존 `read` 상한(16KB) 파일만 다룬다. `edit`은 일치가 여러 곳이면 `replaceAll=true`가
 필요하다. 두 도구 모두 서명된 execution permit을 먼저 통과해야 실제 파일을 건드린다.
 
 `glob`/`grep`도 `session`에서만 모델 도구로 노출한다. 기존 탐색기와 같은 cwd 한정·비밀 경로/심볼릭 링크 제외·결과 수
-상한을 그대로 따르고, permit의 `pattern`(및 `grep`의 `include`)으로 서명 검증한다. `grep`은 대소문자를 구분하지 않는
+상한을 그대로 따르고, permit의 `pattern`(및 `grep`의 `include`, 선택 `path`)으로 서명 검증한다. 선택 `path`는
+`repo_clone` 캐시의 절대 경로를 받아 복제한 저장소를 탐색할 수 있다. `grep`은 대소문자를 구분하지 않는
 부분 문자열 검색이며 파일당 16KB까지만 읽는다.
 
 `shell`도 `session`에서만 제공한다. 셸을 거치지 않고 argv로 실행하며, `bun --version`, `bun test`,
@@ -101,6 +103,22 @@
 로컬·사설 IP와 그렇게 해석되는 호스트 이름은 기본적으로 거부한다(테스트/개발은 `CROAKCODE_ALLOW_PRIVATE_FETCH=1`).
 리다이렉트도 매 단계 같은 URL 검사를 거치며 최대 5회다. 인증서·프록시 설정은 Bun 기본 동작을 따른다.
 
+`websearch`는 Exa(`mcp.exa.ai`) 또는 Parallel(`search.parallel.ai`) MCP에 JSON-RPC `tools/call`을 보낸다.
+`CROAKCODE_WEBSEARCH_PROVIDER`/`PARALLEL_API_KEY`로 제공자를 고르며, 결과는 JSON과 SSE(`data: ...`)를 모두 읽는다.
+질의 1000자·결과 1~20·컨텍스트 1000~50000·25초 상한을 적용하고, 결과가 없으면 안내 문구를 돌려준다.
+
+`repo_clone`은 GitHub `owner/repo`, `host/path`, git URL을 `dataDir/repos/<host>/<path>`에 깊이 100으로 복제한다.
+로컬 경로·`file://`·IP/localhost·사설 DNS로 해석되는 호스트·자격 증명 포함 URL은 거부하고, 브랜치는 보수적으로
+검증한다(내부 저장소는 `CROAKCODE_ALLOW_PRIVATE_REPO_CLONE=1`로 허용). 캐시는 같은 경로 동시 호출을
+직렬화하며 `refresh=true` 또는 브랜치 불일치 때 fetch/checkout/reset으로 갱신한다. 복제한 파일은
+`read`/`glob`/`grep`에서 절대 경로로 읽을 수 있지만 `.git` 내부와 `.env` 계열 비밀 파일은 거부한다.
+
+`lsp`는 파일 확장자에 맞는 고정 서버(typescript-language-server, pyright-langserver, gopls, rust-analyzer,
+clangd, lua-language-server, vscode-*-language-server, yaml-language-server)를 띄워 정의/참조/hover/문서·워크스페이스
+심볼/구현/호출 계층을 조회한다. 요청마다 initialize→didOpen→요청→종료를 수행하고 10초 후 중단하며, 서버가 없으면
+오류를 돌려준다. 셸을 거치지 않고 확장자별 명령만 실행한다. 복제 캐시 파일은 절대 경로로 열 수 있지만 서버
+workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP 설정이 실행되지 않게 한다.
+
 `skill`은 `cwd`의 `.croakcode/skills`(또는 `skill`), `.claude/skills`, `.agents/skills`와 전역
 `~/.claude/skills`, `~/.agents/skills`, `~/.config/croakcode/skills`, `CROAKCODE_SKILL_PATH`에서 `SKILL.md`를 찾는다.
 프런트매터의 `name`·`description`을 읽고(없으면 디렉터리 이름), 64KB·심볼릭 링크·NUL·잘못된 이름은 건너뛴다.
@@ -110,7 +128,8 @@
 `repo_overview`는 `cwd` 안의 로컬 디렉터리만 요약한다. 생태계·의존성 파일·패키지 매니저·진입점·package.json
 스크립트와 깊이 1~6(기본 3)의 구조 트리를 최대 200줄까지 보여준다. 절대 경로·상위 경로·비밀 경로·심볼릭 링크
 디렉터리를 거부하며, `node_modules`/`dist`/`.git` 등은 건너뛴다. `/overview [디렉터리]`로 사용자가 직접 실행할 수 있다.
-캐시된 저장소 참조와 `repo_clone`은 아직 지원하지 않는다.
+`repo_overview` 자체는 cwd 안 로컬 디렉터리만 요약한다. 원격 저장소는 `repo_clone`으로 캐시한 뒤
+`read`/`glob`/`grep`의 절대 경로로 탐색한다.
 
 `plan`은 `planner` 역할에서만 노출된다. 계획을 마친 뒤 구현 에이전트(`orchestrator`)로 전환할지
 선택지를 물어 승인하면 역할을 바꾸고 `onAgent`로 이력에 저장한다. 이후 턴부터 파일 편집·셸 도구가 열린다.
@@ -185,7 +204,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **214 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
+| `bun run test:next` | **239 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -194,10 +213,10 @@
 
 우선순위 제안(각 항목은 별도 작업):
 
-1. **도구 세트**: `write`/`edit`/`glob`/`grep`/`shell`/`apply_patch`/`todowrite`/`webfetch`/`skill` 완료
-   (session 한정, permit·경로/크기/결과/명령 제한). `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며,
-   이동/삭제도 지원한다. `repo_overview`는 로컬 디렉터리 요약까지 지원한다.
-   남음: `question`, `plan`, `lsp`, `websearch`, `repo_clone`(원격 캐시).
+1. **도구 세트**: 1차 완료. `write`/`edit`/`glob`/`grep`/`shell`/`apply_patch`/`todowrite`/`webfetch`/`skill`/
+   `question`/`plan`/`websearch`/`repo_clone`/`lsp`/`repo_overview`를 session에 노출한다(session 한정,
+   permit·경로/크기/결과/명령 제한). `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며 이동/삭제도 지원한다.
+   남음: LSP 서버 설치/설정 자동 감지, MCP 서버 일반화, upstream `repo_clone`의 잠금·캐시 세부 동작 정렬.
 2. **세션 관리**: `resume --last/--list/--session/--fork`, `session timeline [--tree]` 완료. run 이력 재개와 기존 croakcode DB
    (`session`/`message`/`part`) 읽기·가져오기 포함. 메시지 단위 분기 트리와 기존 DB로의 쓰기(양방향 호환)는 남음.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
