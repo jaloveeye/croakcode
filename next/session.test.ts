@@ -494,6 +494,32 @@ describe("session history", () => {
     expect(out.join("")).toContain("되돌릴 대화가 없다")
   })
 
+  test("/timeline 은 현재 대화의 메시지 순번과 역할을 보여준다", async () => {
+    const out: string[] = []
+    const session = await openWith("timeline", out, {
+      gate: textGate("응답"),
+      history: [
+        { role: "user", content: "첫 질문" },
+        {
+          role: "assistant",
+          content: "도구를 부른다",
+          tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }],
+        },
+      ],
+    })
+
+    await session.handleLine("/timeline")
+    const text = out.join("")
+    expect(text).toContain("타임라인: 2개 메시지")
+    expect(text).toContain("1\tuser\t첫 질문")
+    expect(text).toContain("2\tassistant\t도구를 부른다 [도구 1: read]")
+
+    out.length = 0
+    await session.handleLine("/timeline 1")
+    expect(out.join("")).toContain("(최근 1개)")
+    expect(out.join("")).toContain("2\tassistant")
+  })
+
   test("/compact 는 이전 대화를 요약하고 최근 두 턴을 남긴다", async () => {
     const out: string[] = []
     const replaced: Message[][] = []

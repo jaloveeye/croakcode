@@ -413,6 +413,41 @@ describe("croakcode-next cli", () => {
     expect(rows[0]?.messages).toBe(2)
   })
 
+  test("session timeline 은 표와 JSON 으로 메시지를 조회한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+
+    const table = await runCli(workspace, ["session", "timeline", id])
+    expect(table.code).toBe(0)
+    expect(table.stdout).toContain(`세션: ${id}`)
+    expect(table.stdout).toContain("타임라인: 2개 메시지")
+    expect(table.stdout).toContain("1\tuser\t안녕")
+    expect(table.stdout).toContain("2\tassistant\t반가워")
+
+    const json = await runCli(workspace, ["session", "timeline", "--last", "--format", "json", "--limit", "1"])
+    expect(json.code).toBe(0)
+    const parsed = JSON.parse(json.stdout) as {
+      id: string
+      total: number
+      shown: number
+      entries: Array<{ seq: number; role: string; content: string }>
+    }
+    expect(parsed.id).toBe(id)
+    expect(parsed.total).toBe(2)
+    expect(parsed.shown).toBe(1)
+    expect(parsed.entries).toEqual([{ seq: 2, role: "assistant", content: "반가워", toolCalls: [] }])
+
+    const legacy = seedLegacySession(workspace)
+    const old = await runCli(workspace, ["session", "timeline", legacy])
+    expect(old.code).toBe(0)
+    expect(old.stdout).toContain("출처: legacy")
+    expect(old.stdout).toContain("기존 대화")
+
+    const missing = await runCli(workspace, ["session", "timeline", "ses_missing"])
+    expect(missing.code).not.toBe(0)
+    expect(missing.stderr).toContain("history_not_found")
+  })
+
   test("새 session 도 이력 DB에 저장되고 종료 상태가 된다", async () => {
     const workspace = makeWorkspace()
     const result = await runCli(workspace, ["session", "--no-tui", "--name", "fresh"], { input: "/quit\n" })

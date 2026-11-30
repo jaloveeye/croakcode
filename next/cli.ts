@@ -26,6 +26,7 @@ import { startSession, SessionError } from "./session"
 import { listAgents, resolveAgent } from "./agents"
 import { createTui } from "./tui"
 import { listPeers, PeerError } from "./peers"
+import { buildTimeline, renderTimeline } from "./timeline"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -35,6 +36,8 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
   session list [--max-count <n>] [--format table|json]
                             저장된 세션 목록(run 이력·기존 croakcode DB 포함)
+  session timeline [id] [--last] [--limit <n>] [--format table|json]
+                            저장된 세션의 메시지 타임라인을 조회한다 (기본: 최근 50개, 0=전체)
   session delete <id>       next/ DB의 세션을 지운다(기존 croakcode DB는 읽기 전용)
   resume                    저장된 세션을 이어간다(기본: --last)
     --last                   가장 최근 세션
@@ -270,6 +273,7 @@ async function run(filename: string, prompt: string): Promise<void> {
 
 async function commandSession(argv: string[]): Promise<void> {
   if (argv[0] === "list") return commandSessionList(argv.slice(1))
+  if (argv[0] === "timeline") return commandSessionTimeline(argv.slice(1))
   if (argv[0] === "delete") return commandSessionDelete(argv.slice(1))
   if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
   let name = `session-${process.pid}`
@@ -403,6 +407,75 @@ function commandSessionDelete(argv: string[]): void {
   if (loaded.source === "legacy") fail("legacy_readonly", "기존 croakcode DB의 세션은 지울 수 없다")
   if (!deleteHistory(id)) fail("history_not_found", `세션을 찾을 수 없다: ${id}`)
   process.stdout.write(`삭제했다: ${id}\n`)
+}
+
+function commandSessionTimeline(argv: string[]): void {
+  let id: string | undefined
+  let last = false
+  let format: "table" | "json" = "table"
+  let limit = 50
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === "--last") {
+      last = true
+    } else if (arg === "--format" || arg.startsWith("--format=")) {
+      const value = arg === "--format" ? argv[i + 1] : arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+      if (arg === "--format") i++
+    } else if (arg === "--limit" || arg.startsWith("--limit=")) {
+      const value = Number(arg === "--limit" ? argv[i + 1] : arg.slice("--limit=".length))
+      if (!Number.isSafeInteger(value) || value < 0 || value > 10_000) {
+        fail("usage", "--limit 은 0(전체) 또는 1~10000의 정수여야 한다")
+      }
+      limit = value
+      if (arg === "--limit") i++
+    } else if (arg.startsWith("-")) {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    } else if (id) {
+      fail("usage", "세션 id는 하나만 지정할 수 있다")
+    } else {
+      id = arg
+    }
+  }
+  if (last && id) fail("usage", "--last 와 세션 id는 함께 쓸 수 없다")
+  if (last) {
+    const latest = latestHistory()
+    if (!latest) fail("history_not_found", "저장된 세션이 없다")
+    id = latest.id
+  }
+  const loaded = id ? loadHistory(id) : latestHistory()
+  if (!loaded) fail("history_not_found", id ? `세션을 찾을 수 없다: ${id}` : "저장된 세션이 없다")
+
+  const timeline = buildTimeline(loaded.messages, limit)
+  if (format === "json") {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          id: loaded.id,
+          status: loaded.status,
+          kind: loaded.kind,
+          parentId: loaded.parentId,
+          agent: loaded.agent,
+          directory: loaded.cwd,
+          source: loaded.source,
+          total: timeline.total,
+          shown: timeline.entries.length,
+          entries: timeline.entries,
+        },
+        null,
+        2,
+      ) + "\n",
+    )
+    return
+  }
+
+  process.stdout.write(`세션: ${loaded.id}\n`)
+  process.stdout.write(
+    `상태: ${loaded.status} · 종류: ${loaded.kind} · 에이전트: ${loaded.agent ?? "-"} · 출처: ${loaded.source}\n`,
+  )
+  process.stdout.write(`디렉터리: ${loaded.cwd || "-"}\n`)
+  process.stdout.write(renderTimeline(timeline) + "\n")
 }
 
 function commandExport(argv: string[]): void {

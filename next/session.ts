@@ -39,6 +39,7 @@ import { runShell, validateShell } from "./shell"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
 import { buildOverview, renderOverview } from "./overview"
+import { buildTimeline, renderTimeline } from "./timeline"
 import { applyPatch, parsePatch } from "./patch"
 import {
   agentAllows,
@@ -1374,6 +1375,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emitBlock(skillTool(name))
   }
 
+  const timelineCommand = (argText: string): void => {
+    let limit = 50
+    if (argText) {
+      limit = argText === "all" ? 0 : Number(argText)
+      if (!Number.isSafeInteger(limit) || limit < 0 || limit > 10_000) {
+        emit("사용법: /timeline [0-10000|all] (기본 50, 0=전체)")
+        return
+      }
+    }
+    emitBlock(renderTimeline(buildTimeline(history, limit)))
+  }
+
   const overviewCommand = (path: string): void => {
     try {
       emitBlock(renderOverview(buildOverview(cwd, { path: path || "." })))
@@ -1519,6 +1532,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리]")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
         emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
+        emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
@@ -1539,6 +1553,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "agent-perm":
         await agentPermCommand(rest[0] ?? "")
+        return
+      case "timeline":
+        timelineCommand(argText)
         return
       case "compact":
         await compactCommand(argText)
