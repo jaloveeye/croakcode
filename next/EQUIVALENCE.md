@@ -51,7 +51,8 @@
 
 `resume`은 `session`과 `run`에서 저장된 대화 이력을 모두 이어간다. `--fork`는 원본을 바꾸지 않고 새 세션에
 메시지를 복제하며, `parent_id`로 원본을 기록한다. 기존 croakcode의 `croakcode.db`(설치본) 또는 `croakcode-local.db`(소스 실행)의
-`session`/`message`/`part`도 목록에 합쳐 읽고, 재개할 때 next DB로 가져온 뒤 원본은 그대로 둔다. `--list`는 인증 없이 동작하고,
+`session`/`message`/`part`도 목록에 합쳐 읽고, 재개할 때 next DB로 가져온 뒤 원본은 그대로 둔다. 새 `session`도 시작과 동시에
+`sessions.db`에 기록하고 종료 상태·에이전트·undo/compact 이력을 남긴다. `--list`는 인증 없이 동작하고,
 재개 시 원래 작업 디렉터리와 메시지 순서를 복원한다.
 
 ## 2. 도구(tool)
@@ -123,7 +124,7 @@
 |---|---|---|
 | SQLite/WAL 다중 세션, 마이그레이션 | `sessions.db`(WAL, 컬럼 마이그레이션, 기존 `croakcode.db` 읽기·가져오기) | △ 부분 |
 | `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork`(run 이력 포함) | △ |
-| 세션 이력 영속 | `sessions.db`에 `kind=session/run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록 | △ 최소 |
+| 세션 이력 영속 | `sessions.db`에 새 `session`·`run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록, undo/compact 반영 | △ 최소 |
 | 타임라인, 트리 분기 | 없음 | ✗ |
 | 압축(compact)/요약 | 없음 | △ `/compact [초점]` 이전 대화 요약·최근 두 턴 유지(session) |
 | undo/redo, revert | 없음 | △ 최근 턴 `/undo`·`/redo`(session, DB 반영) |
@@ -175,7 +176,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **192 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact 단위 |
+| `bun run test:next` | **193 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

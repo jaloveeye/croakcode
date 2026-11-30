@@ -295,13 +295,33 @@ async function commandSession(argv: string[]): Promise<void> {
     }
   }
 
+  let chosenAgent: string
   try {
-    resolveAgent(agent)
+    chosenAgent = resolveAgent(agent).name
   } catch (error) {
     fail("agent_unknown", (error as Error).message)
   }
 
-  await launchSession({ name, agent, forceTui, forceNoTui })
+  const cwd = process.cwd()
+  const store = createHistoryStore(cwd, undefined, chosenAgent)
+  try {
+    await launchSession({
+      name,
+      agent: chosenAgent,
+      cwd,
+      onAppend: (message) => store.persist(message),
+      onReplace: (messages) => store.replace(messages),
+      onAgent: (next) => store.setAgent(next),
+      forceTui,
+      forceNoTui,
+    })
+    store.setStatus("closed")
+  } catch (error) {
+    store.setStatus("error")
+    throw error
+  } finally {
+    store.close()
+  }
 }
 
 

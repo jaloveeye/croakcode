@@ -413,6 +413,21 @@ describe("croakcode-next cli", () => {
     expect(rows[0]?.messages).toBe(2)
   })
 
+  test("새 session 도 이력 DB에 저장되고 종료 상태가 된다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["session", "--no-tui", "--name", "fresh"], { input: "/quit\n" })
+    expect(result.code).toBe(0)
+
+    const listed = await runCli(workspace, ["session", "list", "--format", "json"])
+    expect(listed.code).toBe(0)
+    const rows = JSON.parse(listed.stdout) as Array<{ id: string; status: string; messages: number; directory: string; agent: string | null }>
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.status).toBe("closed")
+    expect(rows[0]?.messages).toBe(0)
+    expect(rows[0]?.directory).toBe(workspace)
+    expect(rows[0]?.agent).toBe("orchestrator")
+  })
+
   test("session delete 는 next 세션을 지우고 legacy 세션은 거부한다", async () => {
     const workspace = makeWorkspace()
     const id = seedHistory(workspace)
