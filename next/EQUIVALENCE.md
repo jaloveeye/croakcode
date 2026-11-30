@@ -125,7 +125,7 @@
 | `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork`(run 이력 포함) | △ |
 | 세션 이력 영속 | `sessions.db`에 `kind=session/run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록 | △ 최소 |
 | 타임라인, 트리 분기 | 없음 | ✗ |
-| 압축(compact)/요약 | 없음 | ✗ |
+| 압축(compact)/요약 | 없음 | △ `/compact [초점]` 이전 대화 요약·최근 두 턴 유지(session) |
 | undo/redo, revert | 없음 | △ 최근 턴 `/undo`·`/redo`(session, DB 반영) |
 | 세션 공유(share) | 없음 | ✗ |
 | 세션 export/import | `export [id] [--sanitize]`, `import <file>`(next/ JSON) | △ |
@@ -165,7 +165,7 @@
 |---|---|---|
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | 없음 | ✗ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
-| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /undo /redo /help /quit` | ＋ 신규 |
+| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /compact /undo /redo /help /quit` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
@@ -175,7 +175,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **190 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo 단위 |
+| `bun run test:next` | **192 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

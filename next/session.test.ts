@@ -494,6 +494,47 @@ describe("session history", () => {
     expect(out.join("")).toContain("되돌릴 대화가 없다")
   })
 
+  test("/compact 는 이전 대화를 요약하고 최근 두 턴을 남긴다", async () => {
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = Array.from({ length: 12 }, (_, index) =>
+      index % 2 === 0
+        ? { role: "user", content: `질문 ${index / 2 + 1}` }
+        : { role: "assistant", content: `답변 ${(index + 1) / 2}` },
+    )
+    const session = await openWith("compact", out, {
+      gate: scriptGate(bodies, () => textEvents("핵심 결정과 남은 작업 요약")),
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("/compact 파일 변경")
+
+    expect(out.join("")).toContain("이전 대화 8개를 요약하고 최근 4개를 남겼다")
+    expect(bodies[0]?.messages[0]?.content).toContain("대화 압축기")
+    expect(bodies[0]?.messages[1]?.content).toContain("파일 변경")
+    const next = replaced.at(-1) ?? []
+    expect(next).toHaveLength(6)
+    expect(next[0]?.content).toContain("[이전 대화 요약]")
+    expect(next[0]?.content).toContain("핵심 결정과 남은 작업 요약")
+    expect(next.slice(2).map((m) => m.content)).toEqual(initial.slice(-4).map((m) => m.content))
+  })
+
+  test("짧은 대화는 압축하지 않는다", async () => {
+    const out: string[] = []
+    const session = await openWith("compact-short", out, {
+      gate: textGate("응답"),
+      history: [
+        { role: "user", content: "하나" },
+        { role: "assistant", content: "둘" },
+      ],
+    })
+
+    await session.handleLine("/compact")
+    expect(out.join("")).toContain("압축할 만큼 긴 대화가 아니다")
+  })
+
   test("이전 이력을 이어가고 새 메시지만 onAppend 로 넘긴다", async () => {
     const out: string[] = []
     const appended: Message[] = []

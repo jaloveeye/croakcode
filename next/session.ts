@@ -961,6 +961,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     ].join("\n")
 
     emit(`(위임) ${child.name}: ${description}`)
+    inbox.setStatus("busy")
+    syncStatus("busy")
     try {
       const result = await chatTurn(
         getGate(),
@@ -1390,6 +1392,79 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
+  const summaryTranscript = (messages: Message[]): string => {
+    const text = messages
+      .map((message, index) => {
+        const content = typeof message.content === "string" ? message.content : ""
+        const calls = (message.tool_calls ?? [])
+          .map((call) => `${call.function.name} ${call.function.arguments}`)
+          .join("\n")
+        return `## ${index + 1} ${message.role}\n${content}${calls ? `\n[도구 호출] ${calls}` : ""}`
+      })
+      .join("\n\n")
+    // 오래된 대화가 아주 길면 최근 부분을 남긴다.
+    return text.length > 12_000 ? text.slice(-12_000) : text
+  }
+
+  const compactCommand = async (focus: string): Promise<void> => {
+    // 최근 두 사용자 턴은 원문으로 남기고, 그 앞의 대화만 요약한다.
+    let cut = history.length
+    let users = 0
+    for (let index = history.length - 1; index >= 0; index--) {
+      if (history[index]?.role !== "user") continue
+      users += 1
+      if (users === 2) {
+        cut = index
+        break
+      }
+    }
+    if (cut <= 0 || history.length - cut === 0) {
+      emit("압축할 만큼 긴 대화가 아니다. (최근 두 턴은 원문으로 남긴다)")
+      return
+    }
+    const older = history.slice(0, cut)
+    const recent = history.slice(cut)
+    const request = [
+      "다음 대화를 이어서 작업할 수 있도록 압축해라.",
+      "결정 사항, 변경한 파일, 남은 작업, 중요한 제약을 보존하고 추측은 넣지 마라.",
+      focus ? `특히 다음 내용을 중심으로 정리해라: ${focus}` : "",
+      "",
+      summaryTranscript(older),
+    ]
+      .filter(Boolean)
+      .join("\n")
+    try {
+      const result = await chatTurn(
+        getGate(),
+        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        [
+          { role: "system", content: "너는 대화 압축기다. 간결한 한국어 요약만 출력한다." },
+          { role: "user", content: request },
+        ],
+        [],
+        async () => "오류: 압축 중에는 도구를 쓰지 않는다",
+      )
+      const summary = result.text.trim().slice(0, 8_000)
+      if (!summary) {
+        emit("오류: 모델이 빈 요약을 돌려줬다.")
+        return
+      }
+      redoStack.length = 0
+      replaceHistory([
+        { role: "user", content: `[이전 대화 요약]\n${summary}` },
+        { role: "assistant", content: "이전 대화 요약을 반영해 계속 진행한다." },
+        ...recent,
+      ])
+      emit(`이전 대화 ${older.length}개를 요약하고 최근 ${recent.length}개를 남겼다.`)
+    } catch (error) {
+      const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
+      emit(`오류: 대화를 압축하지 못했다: ${reason}`)
+    } finally {
+      inbox.setStatus("idle")
+      syncStatus("idle")
+    }
+  }
+
   const undoCommand = (argText: string): void => {
     const rounds = argText ? Number(argText) : 1
     if (!Number.isInteger(rounds) || rounds < 1 || rounds > 50) {
@@ -1443,6 +1518,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리]")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
+        emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
@@ -1463,6 +1539,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "agent-perm":
         await agentPermCommand(rest[0] ?? "")
+        return
+      case "compact":
+        await compactCommand(argText)
         return
       case "undo":
         undoCommand(argText)
