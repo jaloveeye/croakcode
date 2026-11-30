@@ -117,6 +117,8 @@ export function createStore(): Store {
 export type HistoryStore = {
   id: string
   persist(body: Message): void
+  /** 이력 전체를 주어진 메시지로 교체한다(/undo·/redo). */
+  replace(messages: Message[]): void
   setStatus(status: SessionStatus): void
   setAgent(agent: string): void
   close(): void
@@ -150,6 +152,7 @@ export function createHistoryStore(cwd: string, id?: string, agent?: string): Hi
     ).run(sessionId, cwd, now, now, agent ?? null)
   }
   const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
+  const clear = db.query("DELETE FROM messages WHERE session_id = ?")
   const status = db.query("UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?")
   const role = db.query("UPDATE sessions SET agent = ?, updated_at = ? WHERE id = ?")
   return {
@@ -157,6 +160,14 @@ export function createHistoryStore(cwd: string, id?: string, agent?: string): Hi
     persist(body: Message) {
       insert.run(sessionId, seq, JSON.stringify(body))
       seq += 1
+    },
+    replace(messages) {
+      db.transaction(() => {
+        clear.run(sessionId)
+        for (const [index, body] of messages.entries()) insert.run(sessionId, index, JSON.stringify(body))
+        status.run("running", Date.now(), sessionId)
+      })()
+      seq = messages.length
     },
     setStatus(next) {
       status.run(next, Date.now(), sessionId)

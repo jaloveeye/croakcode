@@ -126,7 +126,7 @@
 | 세션 이력 영속 | `sessions.db`에 `kind=session/run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록 | △ 최소 |
 | 타임라인, 트리 분기 | 없음 | ✗ |
 | 압축(compact)/요약 | 없음 | ✗ |
-| undo/redo, revert | 없음 | ✗ |
+| undo/redo, revert | 없음 | △ 최근 턴 `/undo`·`/redo`(session, DB 반영) |
 | 세션 공유(share) | 없음 | ✗ |
 | 세션 export/import | `export [id] [--sanitize]`, `import <file>`(next/ JSON) | △ |
 | 세션 간 메시징, 보류 큐, idle 구독 | `/send`, `/held`, `/notify` | ＋ 신규 |
@@ -165,7 +165,7 @@
 |---|---|---|
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | 없음 | ✗ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
-| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /help /quit` | ＋ 신규 |
+| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /undo /redo /help /quit` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
@@ -175,7 +175,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **188 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read 단위 |
+| `bun run test:next` | **190 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -194,7 +194,7 @@
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
 4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
    병렬 위임·감사·영속 태스크 등 Phase 4 전체 런타임은 남음.
-5. **TUI 동등**: 모델/에이전트 전환, 타임라인, 압축, undo/redo, 공유/export.
+5. **TUI 동등**: 모델/에이전트 전환, 타임라인, 압축, undo/redo, 공유/export. (undo/redo는 최근 턴 단위로 먼저 구현)
 6. **플러그인/확장**: `.croakcode` 플러그인·커맨드 로딩.
 7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON), `agent list`, `stats`, `db`, `completion` 완료.
    남음: `serve`/`web`/`attach`/`acp`, `models`/`providers`, MCP/plugin, `github`/`pr`, `upgrade`/`uninstall`/`debug`/`console`, export의 upstream v2 형식·URL 가져오기.

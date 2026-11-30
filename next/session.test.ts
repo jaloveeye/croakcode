@@ -465,6 +465,35 @@ describe("repo_overview", () => {
 })
 
 describe("session history", () => {
+  test("/undo 는 마지막 턴을 자르고 /redo 는 복구한다", async () => {
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const initial: Message[] = [
+      { role: "user", content: "첫 질문" },
+      { role: "assistant", content: "첫 응답" },
+      { role: "user", content: "둘째 질문" },
+      { role: "assistant", content: "둘째 응답" },
+    ]
+    const session = await openWith("undo", out, {
+      gate: textGate("응답"),
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("/undo")
+    expect(out.join("")).toContain("마지막 1턴을 되돌렸다")
+    expect(replaced.at(-1)?.map((m) => m.content)).toEqual(["첫 질문", "첫 응답"])
+
+    await session.handleLine("/redo")
+    expect(out.join("")).toContain("되돌린 대화 4개 메시지를 복구했다")
+    expect(replaced.at(-1)?.map((m) => m.content)).toEqual(initial.map((m) => m.content))
+
+    await session.handleLine("/undo 2")
+    expect(replaced.at(-1)).toEqual([])
+    await session.handleLine("/undo")
+    expect(out.join("")).toContain("되돌릴 대화가 없다")
+  })
+
   test("이전 이력을 이어가고 새 메시지만 onAppend 로 넘긴다", async () => {
     const out: string[] = []
     const appended: Message[] = []
@@ -562,7 +591,13 @@ function names(body: CapturedBody): string[] {
 async function openWith(
   name: string,
   sink: string[],
-  options: { agent?: string; gate: Gate; onAgent?: (name: string) => void },
+  options: {
+    agent?: string
+    gate: Gate
+    onAgent?: (name: string) => void
+    history?: Message[]
+    onReplace?: (messages: Message[]) => void
+  },
 ): Promise<Session> {
   const session = await startSession({
     name,
@@ -571,6 +606,8 @@ async function openWith(
     cwd: root,
     gate: options.gate,
     agent: options.agent,
+    history: options.history,
+    onReplace: options.onReplace,
     onAgent: options.onAgent,
   })
   opened.push(session)

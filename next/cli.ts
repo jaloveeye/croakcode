@@ -564,6 +564,7 @@ type LaunchOptions = {
   cwd?: string
   history?: Message[]
   onAppend?: (message: Message) => void
+  onReplace?: (messages: Message[]) => void
   onAgent?: (name: string) => void
   forceTui: boolean
   forceNoTui: boolean
@@ -577,6 +578,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     cwd: options.cwd,
     history: options.history,
     onAppend: options.onAppend,
+    onReplace: options.onReplace,
     onAgent: options.onAgent,
     input: process.stdin,
     output: process.stdout,
@@ -693,6 +695,7 @@ async function commandResume(argv: string[]): Promise<void> {
       cwd,
       history,
       onAppend: (message) => store.persist(message),
+      onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
       forceTui,
       forceNoTui,

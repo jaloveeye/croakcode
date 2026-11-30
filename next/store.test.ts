@@ -266,6 +266,21 @@ describe("history store", () => {
     expect(loadHistory(id)?.messages.map((m) => m.content)).toEqual(["하나", "둘"])
   })
 
+  test("replace 는 이력을 통째로 교체하고 seq 를 다시 매긴다", () => {
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist(msg("user", "하나"))
+    store.persist(msg("assistant", "둘"))
+    store.persist(msg("user", "셋"))
+    store.replace([msg("user", "남김")])
+    store.persist(msg("assistant", "이어짐"))
+    store.setStatus("closed")
+    store.close()
+
+    expect(loadedMessages(id).map((m) => m.content)).toEqual(["남김", "이어짐"])
+    expect(listHistory().find((row) => row.id === id)?.messages).toBe(2)
+  })
+
   test("없는 id 로 재개하면 거부한다", () => {
     expect(() => createHistoryStore(root, "ses_missing")).toThrow("history_not_found")
   })

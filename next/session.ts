@@ -114,6 +114,8 @@ export type SessionOptions = {
   history?: Message[]
   /** 새로 생성된 메시지를 받는다(이력 영속용). */
   onAppend?: (message: Message) => void
+  /** /undo·/redo 로 이력 전체가 바뀔 때 호출된다(이력 영속용). */
+  onReplace?: (messages: Message[]) => void
   /** 세션 에이전트 역할. 없으면 기본 역할(orchestrator)을 쓴다. */
   agent?: string
   /** `/agents <역할>`로 역할을 바꿀 때 호출된다(이력 영속용). */
@@ -454,6 +456,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let gate: Gate | null = options.gate ?? null
   const lines: string[] = []
   let history: Message[] = options.history ? [...options.history] : []
+  // /undo 로 잘라낸 이력. 새 대화를 시작하면 비운다.
+  const redoStack: Message[][] = []
   let current: InboundMessage | null = null
   let todos: Todo[] = []
   let skills: Skill[] | null = null
@@ -981,6 +985,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   const chat = async (text: string): Promise<void> => {
+    // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
+    redoStack.length = 0
     inbox.setStatus("busy")
     syncStatus("busy")
     try {
@@ -1374,6 +1380,49 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
+  const replaceHistory = (next: Message[]): void => {
+    history = next
+    if (!options.onReplace) return
+    try {
+      options.onReplace([...next])
+    } catch {
+      // 이력 저장 실패가 대화를 막지 않는다
+    }
+  }
+
+  const undoCommand = (argText: string): void => {
+    const rounds = argText ? Number(argText) : 1
+    if (!Number.isInteger(rounds) || rounds < 1 || rounds > 50) {
+      emit("사용법: /undo [1-50]")
+      return
+    }
+    let next = history
+    let undone = 0
+    while (undone < rounds) {
+      const index = next.findLastIndex((message) => message.role === "user")
+      if (index < 0) break
+      next = next.slice(0, index)
+      undone += 1
+    }
+    if (undone === 0) {
+      emit("되돌릴 대화가 없다.")
+      return
+    }
+    redoStack.push(history)
+    replaceHistory(next)
+    emit(`마지막 ${undone}턴을 되돌렸다. /redo 로 복구할 수 있다.`)
+  }
+
+  const redoCommand = (): void => {
+    const restored = redoStack.pop()
+    if (!restored) {
+      emit("복구할 대화가 없다.")
+      return
+    }
+    replaceHistory(restored)
+    emit(`되돌린 대화 ${restored.length}개 메시지를 복구했다.`)
+  }
+
   const handleLine = async (raw: string): Promise<void> => {
     const line = raw.replace(/\r$/, "")
     const trimmed = line.trim()
@@ -1393,6 +1442,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       case "help":
         emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리]")
+        emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
@@ -1413,6 +1463,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "agent-perm":
         await agentPermCommand(rest[0] ?? "")
+        return
+      case "undo":
+        undoCommand(argText)
+        return
+      case "redo":
+        redoCommand()
         return
       case "todos":
         todosCommand()
