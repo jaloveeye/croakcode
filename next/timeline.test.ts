@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Message } from "./chat"
-import { buildTimeline, oneLine, renderTimeline } from "./timeline"
+import { buildSessionTree, buildTimeline, oneLine, renderSessionTree, renderTimeline, type SessionTreeRow } from "./timeline"
 
 const messages: Message[] = [
   { role: "user", content: "첫 질문\n둘째 줄" },
@@ -48,5 +48,44 @@ describe("timeline", () => {
   test("oneLine 은 공백을 접고 길이를 자른다", () => {
     expect(oneLine("  a\n\tb  ")).toBe("a b")
     expect(oneLine("abcdef", 4)).toBe("abc…")
+  })
+})
+
+
+describe("session tree", () => {
+  const row = (id: string, parentId: string | null, createdAt = 1): SessionTreeRow => ({
+    id,
+    parentId,
+    kind: "session",
+    status: "closed",
+    messages: 1,
+    agent: "orchestrator",
+    createdAt,
+    updatedAt: createdAt,
+  })
+
+  test("parent_id 관계를 뿌리부터 그린다", () => {
+    const rows = [row("root", null, 1), row("child", "root", 2), row("grand", "child", 3), row("other", null, 4)]
+    const roots = buildSessionTree(rows)
+    expect(roots.map((node) => node.row.id)).toEqual(["root", "other"])
+    expect(roots[0]?.children[0]?.row.id).toBe("child")
+    expect(roots[0]?.children[0]?.children[0]?.row.id).toBe("grand")
+  })
+
+  test("선택한 세션의 뿌리 가지만 그리고 선택 표시를 한다", () => {
+    const rows = [row("root", null, 1), row("child", "root", 2), row("other", null, 4)]
+    const tree = buildSessionTree(rows, "child")
+    expect(tree.map((node) => node.row.id)).toEqual(["root"])
+    const text = renderSessionTree(tree, "child")
+    expect(text).toContain("* child")
+    expect(text).toContain("- root")
+    expect(text).not.toContain("other")
+  })
+
+  test("순환 parent_id 는 뿌리로 취급한다", () => {
+    const rows = [row("a", "b"), row("b", "a")]
+    const roots = buildSessionTree(rows)
+    expect(roots.length).toBeGreaterThan(0)
+    expect(() => renderSessionTree(roots)).not.toThrow()
   })
 })

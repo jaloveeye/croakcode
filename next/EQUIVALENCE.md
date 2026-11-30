@@ -37,7 +37,7 @@
 | (기본 TUI 실행) | `session [--name] [--agent <역할>] [--tui\|--no-tui]` (자체 TUI) | △ 다른 TUI |
 | `run` | `run <filename> [prompt]` | △ read 전용 |
 | `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--max-count <n>] [--agent <역할>]` (run·기존 croakcode DB 이력 포함, 모델 선택 없음) | △ |
-| `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--format]`, `session delete <id>` (legacy DB는 읽기 전용) | ✅ |
+| `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB는 읽기 전용) | ✅ |
 | `serve`, `web`, `attach` | 없음 | ✗ |
 | `export`, `import` | `export [id] [--sanitize]`, `import <file>` (next/ JSON 형식, URL 가져오기 없음) | △ |
 | `models`, `providers` | 없음 | ✗ |
@@ -125,7 +125,7 @@
 | SQLite/WAL 다중 세션, 마이그레이션 | `sessions.db`(WAL, 컬럼 마이그레이션, 기존 `croakcode.db` 읽기·가져오기) | △ 부분 |
 | `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork`(run 이력 포함) | △ |
 | 세션 이력 영속 | `sessions.db`에 새 `session`·`run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록, undo/compact 반영 | △ 최소 |
-| 타임라인, 트리 분기 | `session timeline [id\|--last]`와 세션 내 `/timeline`(순번·역할·미리보기·도구 호출) | △ 트리 분기 없음 |
+| 타임라인, 트리 분기 | `session timeline [id\|--last]`, `--tree`(세션 포크 계보), 세션 내 `/timeline` | △ 메시지 단위 트리 분기는 없음 |
 | 압축(compact)/요약 | 없음 | △ `/compact [초점]` 이전 대화 요약·최근 두 턴 유지(session) |
 | undo/redo, revert | 없음 | △ 최근 턴 `/undo`·`/redo`(session, DB 반영) |
 | 세션 공유(share) | 없음 | ✗ |
@@ -177,7 +177,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **200 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact·timeline·새 세션 영속 단위 |
+| `bun run test:next` | **204 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact·timeline·계보 트리·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -190,8 +190,8 @@
    (session 한정, permit·경로/크기/결과/명령 제한). `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며,
    이동/삭제도 지원한다. `repo_overview`는 로컬 디렉터리 요약까지 지원한다.
    남음: `question`, `plan`, `lsp`, `websearch`, `repo_clone`(원격 캐시).
-2. **세션 관리**: `resume --last/--list/--session/--fork`, `session timeline` 완료. run 이력 재개와 기존 croakcode DB
-   (`session`/`message`/`part`) 읽기·가져오기 포함. 타임라인 트리 분기와 기존 DB로의 쓰기(양방향 호환)는 남음.
+2. **세션 관리**: `resume --last/--list/--session/--fork`, `session timeline [--tree]` 완료. run 이력 재개와 기존 croakcode DB
+   (`session`/`message`/`part`) 읽기·가져오기 포함. 메시지 단위 분기 트리와 기존 DB로의 쓰기(양방향 호환)는 남음.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
 4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).

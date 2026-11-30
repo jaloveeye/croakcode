@@ -26,7 +26,7 @@ import { startSession, SessionError } from "./session"
 import { listAgents, resolveAgent } from "./agents"
 import { createTui } from "./tui"
 import { listPeers, PeerError } from "./peers"
-import { buildTimeline, renderTimeline } from "./timeline"
+import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -36,7 +36,7 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
   session list [--max-count <n>] [--format table|json]
                             저장된 세션 목록(run 이력·기존 croakcode DB 포함)
-  session timeline [id] [--last] [--limit <n>] [--format table|json]
+  session timeline [id] [--last] [--limit <n>] [--tree] [--format table|json]
                             저장된 세션의 메시지 타임라인을 조회한다 (기본: 최근 50개, 0=전체)
   session delete <id>       next/ DB의 세션을 지운다(기존 croakcode DB는 읽기 전용)
   resume                    저장된 세션을 이어간다(기본: --last)
@@ -414,10 +414,13 @@ function commandSessionTimeline(argv: string[]): void {
   let last = false
   let format: "table" | "json" = "table"
   let limit = 50
+  let tree = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === "--last") {
       last = true
+    } else if (arg === "--tree") {
+      tree = true
     } else if (arg === "--format" || arg.startsWith("--format=")) {
       const value = arg === "--format" ? argv[i + 1] : arg.slice("--format=".length)
       if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
@@ -448,6 +451,7 @@ function commandSessionTimeline(argv: string[]): void {
   if (!loaded) fail("history_not_found", id ? `세션을 찾을 수 없다: ${id}` : "저장된 세션이 없다")
 
   const timeline = buildTimeline(loaded.messages, limit)
+  const lineage = tree ? renderSessionTree(buildSessionTree(listHistory(500), loaded.id), loaded.id) : ""
   if (format === "json") {
     process.stdout.write(
       JSON.stringify(
@@ -461,6 +465,7 @@ function commandSessionTimeline(argv: string[]): void {
           source: loaded.source,
           total: timeline.total,
           shown: timeline.entries.length,
+          ...(tree ? { tree: lineage } : {}),
           entries: timeline.entries,
         },
         null,
@@ -475,6 +480,7 @@ function commandSessionTimeline(argv: string[]): void {
     `상태: ${loaded.status} · 종류: ${loaded.kind} · 에이전트: ${loaded.agent ?? "-"} · 출처: ${loaded.source}\n`,
   )
   process.stdout.write(`디렉터리: ${loaded.cwd || "-"}\n`)
+  if (tree) process.stdout.write(`계보:\n${lineage}\n`)
   process.stdout.write(renderTimeline(timeline) + "\n")
 }
 

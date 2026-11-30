@@ -18,6 +18,22 @@ export type Timeline = {
   entries: TimelineEntry[]
 }
 
+export type SessionTreeRow = {
+  id: string
+  parentId: string | null
+  kind: string
+  status: string
+  messages: number
+  agent: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+type SessionTreeNode = {
+  row: SessionTreeRow
+  children: SessionTreeNode[]
+}
+
 const PREVIEW_CHARS = 120
 
 /** 줄바꿈과 연속 공백을 하나로 접어 표 한 줄에 들어가게 한다. */
@@ -56,5 +72,64 @@ export function renderTimeline(timeline: Timeline): string {
     const preview = [content, calls].filter(Boolean).join(" ") || "(빈 메시지)"
     lines.push(`${entry.seq}\t${entry.role}\t${preview}`)
   }
+  return lines.join("\n")
+}
+
+
+/** 세션의 parent_id 관계를 트리로 만든다. 선택한 세션이 있으면 그 뿌리의 가지만 돌려준다. */
+export function buildSessionTree(rows: SessionTreeRow[], selectedId?: string): SessionTreeNode[] {
+  const nodes = new Map<string, SessionTreeNode>()
+  for (const row of rows) nodes.set(row.id, { row, children: [] })
+  const roots: SessionTreeNode[] = []
+  for (const node of nodes.values()) {
+    const parent = node.row.parentId ? nodes.get(node.row.parentId) : undefined
+    // 손상된 parent_id 순환이 있으면 그 노드를 뿌리로 취급한다.
+    let cursor = parent
+    let cyclic = false
+    const seen = new Set<string>()
+    while (cursor) {
+      if (cursor === node || seen.has(cursor.row.id)) {
+        cyclic = true
+        break
+      }
+      seen.add(cursor.row.id)
+      cursor = cursor.row.parentId ? nodes.get(cursor.row.parentId) : undefined
+    }
+    if (parent && parent !== node && !cyclic) parent.children.push(node)
+    else roots.push(node)
+  }
+  const byCreated = (a: SessionTreeNode, b: SessionTreeNode) => a.row.createdAt - b.row.createdAt || a.row.id.localeCompare(b.row.id)
+  for (const node of nodes.values()) node.children.sort(byCreated)
+  roots.sort(byCreated)
+  if (!selectedId) return roots
+
+  let selected = nodes.get(selectedId)
+  if (!selected) return roots
+  const seen = new Set<string>()
+  while (selected.row.parentId) {
+    if (seen.has(selected.row.id)) break
+    seen.add(selected.row.id)
+    const parent = nodes.get(selected.row.parentId)
+    if (!parent) break
+    selected = parent
+  }
+  return [selected]
+}
+
+/** 세션 계보를 들여쓰기 트리로 그린다. 선택한 세션은 `*`로 표시한다. */
+export function renderSessionTree(nodes: SessionTreeNode[], selectedId?: string): string {
+  const lines: string[] = []
+  const walk = (node: SessionTreeNode, prefix: string, connector: string) => {
+    const marker = node.row.id === selectedId ? "*" : "-"
+    const agent = node.row.agent ?? "-"
+    lines.push(
+      `${prefix}${connector}${marker} ${node.row.id}  ${node.row.kind}  ${node.row.status}  ${node.row.messages}개  agent=${agent}`,
+    )
+    const nextPrefix = `${prefix}${connector ? (connector.startsWith("└") ? "   " : "│  ") : ""}`
+    node.children.forEach((child, index) => {
+      walk(child, nextPrefix, index === node.children.length - 1 ? "└─ " : "├─ ")
+    })
+  }
+  for (const node of nodes) walk(node, "", "")
   return lines.join("\n")
 }

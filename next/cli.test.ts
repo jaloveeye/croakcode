@@ -448,6 +448,29 @@ describe("croakcode-next cli", () => {
     expect(missing.stderr).toContain("history_not_found")
   })
 
+  test("session timeline --tree 는 포크 계보를 표시한다", async () => {
+    const workspace = makeWorkspace()
+    const parent = seedHistory(workspace)
+    const child = seedHistory(workspace)
+    const db = openSessions(workspace)
+    try {
+      db.query("UPDATE sessions SET parent_id = ? WHERE id = ?").run(parent, child)
+    } finally {
+      db.close()
+    }
+
+    const tree = await runCli(workspace, ["session", "timeline", child, "--tree"])
+    expect(tree.code).toBe(0)
+    expect(tree.stdout).toContain("계보:")
+    expect(tree.stdout).toContain(`- ${parent}`)
+    expect(tree.stdout).toContain(`* ${child}`)
+
+    const json = await runCli(workspace, ["session", "timeline", child, "--tree", "--format", "json"])
+    expect(json.code).toBe(0)
+    const parsed = JSON.parse(json.stdout) as { tree: string }
+    expect(parsed.tree).toContain(`* ${child}`)
+  })
+
   test("새 session 도 이력 DB에 저장되고 종료 상태가 된다", async () => {
     const workspace = makeWorkspace()
     const result = await runCli(workspace, ["session", "--no-tui", "--name", "fresh"], { input: "/quit\n" })
