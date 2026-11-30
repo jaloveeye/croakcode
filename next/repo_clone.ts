@@ -238,20 +238,24 @@ async function defaultResolveHost(host: string): Promise<string[]> {
  * DNS 확인에 실패하면 기본적으로 거부해, 사설 IP로 해석되지만 일시적으로 조회가 안 되는 호스트가
  * 검사를 우회하지 못하게 한다. SSH config 별칭처럼 의도적으로 해석 불가능한 호스트는
  * `CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE=1`로 허용한다.
- * DNS 확인 후 git이 다시 조회하는 DNS rebinding은 별도 프록시/고정 IP 없이 완전히 막을 수 없다.
+ * HTTPS 저장소는 확인한 IP를 git/libcurl에 고정해, 확인 후 다시 조회하는 DNS rebinding을 막는다.
+ * SSH/git 프로토콜은 git이 직접 이름을 풀므로 이 고정이 적용되지 않는다.
  */
 export async function assertPublicHost(
   reference: RepoReference,
   resolveHost: (host: string) => Promise<string[]> = defaultResolveHost,
-): Promise<void> {
-  if (process.env.CROAKCODE_ALLOW_PRIVATE_REPO_CLONE === "1") return
+): Promise<string[] | undefined> {
+  if (process.env.CROAKCODE_ALLOW_PRIVATE_REPO_CLONE === "1") return undefined
   const parsed = splitHostPort(reference.host)
-  if (!parsed) return
+  if (!parsed) return undefined
   let addresses: string[]
   try {
     addresses = await resolveHost(parsed.name)
   } catch {
-    if (process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE === "1") return
+    addresses = []
+  }
+  if (addresses.length === 0) {
+    if (process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE === "1") return undefined
     fail(
       "repository_unresolved",
       "저장소 호스트를 확인할 수 없다. SSH 별칭이면 CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE=1을 설정한다",
@@ -260,9 +264,48 @@ export async function assertPublicHost(
   if (addresses.some((address) => privateHost(address))) {
     fail("repository_private", "사설 네트워크로 해석되는 저장소 호스트는 허용되지 않는다")
   }
+  return addresses
 }
 
-async function defaultRunGit(args: string[], cwd: string, timeoutMs: number): Promise<GitResult> {
+/** HTTPS 원격의 호스트:포트에 확인한 IP를 고정하는 libcurl 설정을 만든다. */
+export function curlResolvePin(reference: RepoReference, addresses: string[]): string | undefined {
+  if (addresses.length === 0) return undefined
+  let url: URL
+  try {
+    url = new URL(reference.remote)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined
+  const port = url.port || (url.protocol === "https:" ? "443" : "80")
+  const resolved = addresses.map((address) => (isIP(address) === 6 ? `[${address}]` : address)).join(",")
+  return `${url.hostname}:${port}:${resolved}`
+}
+
+function gitConfigEnv(config: Record<string, string>): NodeJS.ProcessEnv {
+  const entries = Object.entries(config)
+  if (entries.length === 0) return {}
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(entries.length) }
+  entries.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key
+    env[`GIT_CONFIG_VALUE_${index}`] = value
+  })
+  return env
+}
+
+function pinnedRunGit(reference: RepoReference, addresses: string[]): GitRunner {
+  const pin = curlResolvePin(reference, addresses)
+  if (!pin) return defaultRunGit
+  const config = { "http.curloptResolve": pin, "http.followRedirects": "false" }
+  return (args, cwd, timeoutMs) => defaultRunGit(args, cwd, timeoutMs, config)
+}
+
+async function defaultRunGit(
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  config: Record<string, string> = {},
+): Promise<GitResult> {
   return await new Promise((resolve) => {
     let child
     try {
@@ -271,6 +314,7 @@ async function defaultRunGit(args: string[], cwd: string, timeoutMs: number): Pr
         shell: false,
         env: {
           ...process.env,
+          ...gitConfigEnv(config),
           GIT_TERMINAL_PROMPT: "0",
           GIT_CONFIG_NOSYSTEM: "1",
           ...(process.env.GIT_SSH_COMMAND ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }),
@@ -533,11 +577,12 @@ export async function repoClone(
   const cacheDir = options.cacheDir ?? repoCacheDir()
   const localPath = repoCachePath(reference, cacheDir)
   ensureCacheParents(cacheDir, localPath)
-  const run = options.run ?? defaultRunGit
   // 테스트/내장 runner 주입 시에는 실제 DNS 조회를 하지 않는다.
+  let addresses: string[] | undefined
   if (options.run === undefined || options.resolveHost !== undefined) {
-    await assertPublicHost(reference, options.resolveHost)
+    addresses = await assertPublicHost(reference, options.resolveHost)
   }
+  const run = options.run ?? (addresses ? pinnedRunGit(reference, addresses) : defaultRunGit)
   const result = await withLock(localPath, () =>
     withFileLock(localPath, () => ensureRepository(args, reference, localPath, run)),
   )

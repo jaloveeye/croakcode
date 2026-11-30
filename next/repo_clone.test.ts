@@ -4,6 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validateReadTarget } from "./fsafe"
 import {
+  assertPublicHost,
+  curlResolvePin,
   parseRemoteRepository,
   repoCachePath,
   repoClone,
@@ -142,6 +144,31 @@ describe("repo_clone", () => {
       ),
     ).rejects.toThrow("사설 네트워크")
     expect(git.calls).toHaveLength(0)
+  })
+
+  test("확인한 공인 IP를 HTTPS git에 고정하고 SSH/git 프로토콜에는 적용하지 않는다", async () => {
+    const privateFlag = process.env.CROAKCODE_ALLOW_PRIVATE_REPO_CLONE
+    const unresolvedFlag = process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE
+    delete process.env.CROAKCODE_ALLOW_PRIVATE_REPO_CLONE
+    delete process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE
+    try {
+      const reference = parseRemoteRepository("https://gitlab.com:8443/group/proj.git")
+      expect(await assertPublicHost(reference, async () => ["203.0.113.7"])).toEqual(["203.0.113.7"])
+      expect(curlResolvePin(reference, ["203.0.113.7", "2001:db8::1"])).toBe(
+        "gitlab.com:8443:203.0.113.7,[2001:db8::1]",
+      )
+      expect(curlResolvePin(parseRemoteRepository("https://gitlab.com/group/proj.git"), ["203.0.113.7"])).toBe(
+        "gitlab.com:443:203.0.113.7",
+      )
+      expect(curlResolvePin(parseRemoteRepository("git@github.com:owner/repo.git"), ["203.0.113.7"])).toBeUndefined()
+      expect(curlResolvePin(parseRemoteRepository("git://gitlab.com/group/proj.git"), ["203.0.113.7"])).toBeUndefined()
+      await expect(assertPublicHost(reference, async () => [])).rejects.toThrow("호스트를 확인할 수 없다")
+    } finally {
+      if (privateFlag === undefined) delete process.env.CROAKCODE_ALLOW_PRIVATE_REPO_CLONE
+      else process.env.CROAKCODE_ALLOW_PRIVATE_REPO_CLONE = privateFlag
+      if (unresolvedFlag === undefined) delete process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE
+      else process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE = unresolvedFlag
+    }
   })
 
   test("DNS 확인 실패는 기본적으로 거부하고 명시적 허용 시에만 진행한다", async () => {

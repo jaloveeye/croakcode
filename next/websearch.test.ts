@@ -91,6 +91,20 @@ describe("websearch", () => {
     expect(new Headers(calls[0]?.init?.headers).get("x-api-key")).toBe("exa-secret")
   })
 
+  test("MCP isError 응답은 검색 결과가 아니라 오류로 처리한다", async () => {
+    const errorBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { isError: true, content: [{ type: "text", text: "web_search_exa error (401): Invalid API key" }] },
+    })
+    expect(() => parseMcpResponse(errorBody)).toThrow("Invalid API key")
+    capture(new Response(errorBody, { status: 200 }))
+    await expect(searchWeb({ query: "q" }, { provider: "exa" })).rejects.toThrow("Invalid API key")
+    expect(() =>
+      parseMcpResponse(JSON.stringify({ result: { isError: true, content: [] } })),
+    ).toThrow("검색 서비스가 오류를 돌려줬다")
+  })
+
   test("여러 줄 data: 로 나뉜 SSE 이벤트를 읽는다", () => {
     const payload = JSON.stringify(
       { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "여러 줄 결과" }] } },

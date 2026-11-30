@@ -61,14 +61,21 @@ export function parseMcpResponse(body: string): string | undefined {
     const result = record.result
     if (typeof result === "string") return result
     if (!result || typeof result !== "object") return undefined
-    const content = (result as { content?: unknown }).content
-    if (!Array.isArray(content)) return undefined
-    for (const item of content) {
-      if (!item || typeof item !== "object") continue
-      const text = (item as { text?: unknown }).text
-      if (typeof text === "string" && text.trim()) return text
+    const resultRecord = result as { content?: unknown; isError?: unknown }
+    const content = resultRecord.content
+    let text: string | undefined
+    if (Array.isArray(content)) {
+      for (const item of content) {
+        if (!item || typeof item !== "object") continue
+        const value = (item as { text?: unknown }).text
+        if (typeof value === "string" && value.trim()) {
+          text = value
+          break
+        }
+      }
     }
-    return undefined
+    if (resultRecord.isError === true) fail("search_failed", text ?? "검색 서비스가 오류를 돌려줬다")
+    return text
   }
 
   const direct = parsePayload(body)

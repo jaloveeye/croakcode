@@ -321,6 +321,15 @@ const POSITION_OPERATIONS = new Set<LspOperation>([
   "outgoingCalls",
 ])
 
+function isEmptyResult(result: unknown): boolean {
+  return (
+    result === undefined ||
+    result === null ||
+    (Array.isArray(result) && result.length === 0) ||
+    (typeof result === "object" && result !== null && Object.keys(result).length === 0)
+  )
+}
+
 /** LSP 요청을 수행하고 JSON 결과를 모델용 텍스트로 만든다. */
 export async function lspTool(args: LspArgs, options: LspOptions = {}): Promise<string> {
   if (!LSP_OPERATIONS.includes(args.operation)) fail("operation_invalid", "지원하지 않는 LSP operation 이다")
@@ -369,51 +378,54 @@ export async function lspTool(args: LspArgs, options: LspOptions = {}): Promise<
     })
 
     const textDocument = { uri }
-    let result: unknown
-    switch (args.operation) {
-      case "goToDefinition":
-        result = await client.request("textDocument/definition", { textDocument, position: pos })
-        break
-      case "findReferences":
-        result = await client.request("textDocument/references", {
-          textDocument,
-          position: pos,
-          context: { includeDeclaration: true },
-        })
-        break
-      case "hover":
-        result = await client.request("textDocument/hover", { textDocument, position: pos })
-        break
-      case "documentSymbol":
-        result = await client.request("textDocument/documentSymbol", { textDocument })
-        break
-      case "workspaceSymbol":
-        result = await client.request("workspace/symbol", { query: args.query ?? "" })
-        break
-      case "goToImplementation":
-        result = await client.request("textDocument/implementation", { textDocument, position: pos })
-        break
-      case "prepareCallHierarchy":
-        result = await client.request("textDocument/prepareCallHierarchy", { textDocument, position: pos })
-        break
-      case "incomingCalls":
-      case "outgoingCalls": {
-        const prepared = await client.request("textDocument/prepareCallHierarchy", { textDocument, position: pos })
-        const items = Array.isArray(prepared) ? prepared : prepared ? [prepared] : []
-        if (items.length === 0) result = []
-        else {
-          const method = args.operation === "incomingCalls" ? "callHierarchy/incomingCalls" : "callHierarchy/outgoingCalls"
-          result = await client.request(method, { item: items[0] })
+    const runOperation = async (): Promise<unknown> => {
+      switch (args.operation) {
+        case "goToDefinition":
+          return await client.request("textDocument/definition", { textDocument, position: pos })
+        case "findReferences":
+          return await client.request("textDocument/references", {
+            textDocument,
+            position: pos,
+            context: { includeDeclaration: true },
+          })
+        case "hover":
+          return await client.request("textDocument/hover", { textDocument, position: pos })
+        case "documentSymbol":
+          return await client.request("textDocument/documentSymbol", { textDocument })
+        case "workspaceSymbol":
+          return await client.request("workspace/symbol", { query: args.query ?? "" })
+        case "goToImplementation":
+          return await client.request("textDocument/implementation", { textDocument, position: pos })
+        case "prepareCallHierarchy":
+          return await client.request("textDocument/prepareCallHierarchy", { textDocument, position: pos })
+        case "incomingCalls":
+        case "outgoingCalls": {
+          const prepared = await client.request("textDocument/prepareCallHierarchy", { textDocument, position: pos })
+          const items = Array.isArray(prepared) ? prepared : prepared ? [prepared] : []
+          if (items.length === 0) return []
+          const method =
+            args.operation === "incomingCalls" ? "callHierarchy/incomingCalls" : "callHierarchy/outgoingCalls"
+          return await client.request(method, { item: items[0] })
         }
-        break
       }
     }
-    const empty =
-      result === undefined ||
-      result === null ||
-      (Array.isArray(result) && result.length === 0) ||
-      (typeof result === "object" && result !== null && Object.keys(result).length === 0)
-    return empty ? `No results found for ${args.operation}` : clamp(JSON.stringify(result, null, 2))
+    // rust-analyzer는 프로젝트 로드가 끝나기 전 위치 기반 요청에 빈 결과나 ContentModified를 돌려준다.
+    const warmupDelays =
+      basename(spec.command).includes("rust-analyzer") && POSITION_OPERATIONS.has(args.operation)
+        ? [1_500, 3_000]
+        : []
+    let result: unknown
+    for (let attempt = 0; ; attempt++) {
+      const delay = warmupDelays[attempt]
+      try {
+        result = await runOperation()
+        if (delay === undefined || !isEmptyResult(result)) break
+      } catch (error) {
+        if (delay === undefined || !/content modified/i.test((error as Error).message)) throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+    return isEmptyResult(result) ? `No results found for ${args.operation}` : clamp(JSON.stringify(result, null, 2))
   } catch (error) {
     if (error instanceof LspError) throw error
     const message = (error as Error).message

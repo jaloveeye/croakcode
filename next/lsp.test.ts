@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { LspError, lspTool, serverForFile } from "./lsp"
@@ -22,8 +22,9 @@ function makeServer(dir: string, requestConfiguration = false): string {
     script,
     `
 import process from "node:process"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 const record = process.env.LSP_RECORD_FILE
+const countFile = process.env.LSP_COUNT_FILE
 let buffer = Buffer.alloc(0)
 let initializeId
 function send(message) {
@@ -51,6 +52,11 @@ function handle(message) {
   }
   if (message.method === "workspace/symbol") return send({ id: message.id, result: [{ name: "ws-symbol" }] })
   if (message.method === "textDocument/definition") {
+    if (countFile) {
+      const count = existsSync(countFile) ? Number(readFileSync(countFile, "utf8")) : 0
+      writeFileSync(countFile, String(count + 1))
+      if (count === 0) return send({ id: message.id, result: null })
+    }
     return send({ id: message.id, result: { uri: "file:///target.ts", range: { start: {}, end: {} } } })
   }
   if (message.method === "textDocument/prepareCallHierarchy") {
@@ -115,6 +121,29 @@ describe("lsp", () => {
     expect(
       await lspTool({ operation: "incomingCalls", filePath: file, line: 1, character: 17 }, options),
     ).toContain("caller")
+  })
+
+  test("rust-analyzer 준비 전 빈 결과는 잠시 뒤 재시도한다", async () => {
+    const dir = tempDir()
+    const file = join(dir, "sample.rs")
+    writeFileSync(file, "fn main() {}\n")
+    const script = makeServer(dir)
+    const command = join(dir, "rust-analyzer")
+    symlinkSync(process.execPath, command)
+    const countFile = join(dir, "count")
+    const original = process.env.LSP_COUNT_FILE
+    process.env.LSP_COUNT_FILE = countFile
+    try {
+      const result = await lspTool(
+        { operation: "goToDefinition", filePath: file, line: 1, character: 1 },
+        { server: { command, args: [script], languageId: "rust" }, cwd: dir, timeoutMs: 8000 },
+      )
+      expect(result).toContain("target.ts")
+      expect(readFileSync(countFile, "utf8")).toBe("2")
+    } finally {
+      if (original === undefined) delete process.env.LSP_COUNT_FILE
+      else process.env.LSP_COUNT_FILE = original
+    }
   })
 
   test("shutdown 요청 후 exit 알림으로 서버를 닫는다", async () => {

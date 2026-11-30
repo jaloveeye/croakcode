@@ -107,12 +107,14 @@
 `CROAKCODE_WEBSEARCH_PROVIDER`/`PARALLEL_API_KEY`로 제공자를 고르며, Exa 키는 URL이 아니라 `x-api-key` 헤더로
 보낸다. 결과는 JSON과 SSE를 모두 읽고, SSE 이벤트 블록의 여러 `data:` 줄도 개행으로 이어서 해석한다.
 질의 1000자·결과 1~20·컨텍스트 1000~50000·25초 상한을 적용하고, 결과가 없으면 안내 문구를 돌려준다.
+MCP 결과에 `isError: true`가 있으면 본문을 검색 결과로 쓰지 않고 검색 오류로 처리한다.
 
 `repo_clone`은 GitHub `owner/repo`, `host/path`, git URL을 `dataDir/repos/<host>/<path>`에 깊이 100으로 복제한다.
 로컬 경로·`file://`·IP/localhost·사설 DNS로 해석되는 호스트·자격 증명 포함 URL은 거부하고, 브랜치는 보수적으로
 검증한다(내부 저장소는 `CROAKCODE_ALLOW_PRIVATE_REPO_CLONE=1`로 허용). DNS 확인에 실패하면 기본적으로
 거부하며, SSH config 별칭처럼 의도적으로 해석되지 않는 호스트만 `CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE=1`로
-허용한다. 확인 후 git이 다시 DNS를 조회하는 rebinding은 고정 IP/프록시 없이 완전히 막을 수 없어 잔여 위험으로
+허용한다. HTTPS 원격은 확인한 공인 IP를 `http.curloptResolve`로 고정하고 리다이렉트를 끄므로, 확인 후 다시
+DNS를 조회하는 rebinding을 막는다. SSH/git 프로토콜과 명시적 프록시 설정에는 이 고정이 적용되지 않아 잔여 위험이
 남는다. 캐시는 같은 경로 동시 호출을 프로세스 간 디렉터리 잠금으로 직렬화하며, 오래된 잠금은 회수한다.
 캐시 루트와 하위 디렉터리 권한은 기존 디렉터리까지 0700으로 낮춘다. `refresh=true` 또는 브랜치 불일치 때
 fetch/checkout/reset으로 갱신한다. 복제한 파일은 `read`/`glob`/`grep`에서 절대 경로로 읽을 수 있지만
@@ -121,8 +123,9 @@ fetch/checkout/reset으로 갱신한다. 복제한 파일은 `read`/`glob`/`grep
 `lsp`는 파일 확장자에 맞는 고정 서버(typescript-language-server, pyright-langserver, gopls, rust-analyzer,
 clangd, lua-language-server, vscode-*-language-server, yaml-language-server)를 띄워 정의/참조/hover/문서·워크스페이스
 심볼/구현/호출 계층을 조회한다. 요청마다 initialize→didOpen→요청→shutdown→exit를 수행하고, 응답이 없으면
-1초 뒤 강제 종료하며 10초 후 요청을 중단한다. 서버가 없으면
-오류를 돌려준다. 셸을 거치지 않고 확장자별 명령만 실행한다. 복제 캐시 파일은 절대 경로로 열 수 있지만 서버
+1초 뒤 강제 종료하며 10초 후 요청을 중단한다. rust-analyzer는 프로젝트 로드 전 위치 기반 요청이 빈 결과나
+`ContentModified`를 돌려줄 수 있어 1.5초·3초 간격으로 재시도한다. gopls와 rust-analyzer의 전체 기능은 각각
+Go/Cargo 툴체인이 PATH에 있어야 한다. 서버가 없으면 오류를 돌려준다. 셸을 거치지 않고 확장자별 명령만 실행한다. 복제 캐시 파일은 절대 경로로 열 수 있지만 서버
 workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP 설정이 실행되지 않게 한다.
 
 `skill`은 `cwd`의 `.croakcode/skills`(또는 `skill`), `.claude/skills`, `.agents/skills`와 전역
@@ -210,7 +213,7 @@ workspace root는 세션 cwd로 고정해 신뢰하지 않는 저장소의 LSP �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **254 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
+| `bun run test:next` | **257 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
