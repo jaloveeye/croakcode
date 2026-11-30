@@ -11,6 +11,7 @@ import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 
 let root = ""
+let prevConfigDir: string | undefined
 const opened: Session[] = []
 
 function output(sink: string[]) {
@@ -42,6 +43,8 @@ beforeEach(() => {
   process.env.XDG_RUNTIME_DIR = join(root, "run")
   process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS = "1"
   process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS = "1"
+  prevConfigDir = process.env.CROAK_CONFIG_DIR
+  process.env.CROAK_CONFIG_DIR = join(root, "config")
 })
 
 afterEach(async () => {
@@ -54,6 +57,8 @@ afterEach(async () => {
   }
   delete process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS
   delete process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS
+  if (prevConfigDir === undefined) delete process.env.CROAK_CONFIG_DIR
+  else process.env.CROAK_CONFIG_DIR = prevConfigDir
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -555,6 +560,66 @@ describe("slash command", () => {
   })
 })
 
+describe("model command", () => {
+  const registry = [
+    { id: "croak", display: "사내 모델", levels: ["none", "low", "high"], default: "none", limits: { context: 200_000, output: 8_192 } },
+    { id: "croak-small", display: "작은 모델", levels: ["none", "low"], default: "low" },
+  ]
+
+  test("/model 목록을 보여주고 별칭과 추론 수준을 다음 요청에 반영한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("model-select", out, { gate })
+
+    await session.handleLine("/model")
+    let text = out.join("")
+    expect(text).toContain("현재 모델: croak")
+    expect(text).toContain("* croak — 사내 모델 (수준 none|low|high 기본=none)")
+    expect(text).toContain("  croak-small — 작은 모델 (수준 none|low 기본=low)")
+
+    out.length = 0
+    await session.handleLine("/model croak-small low")
+    expect(out.join("")).toContain("모델: croak-small (low)")
+
+    await session.handleLine("안녕")
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.model).toBe("croak-small")
+    expect(bodies[0]?.reasoning_effort).toBe("low")
+  })
+
+  test("지원하지 않는 수준과 모르는 모델은 요청 없이 거부한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("model-invalid", out, { gate })
+
+    await session.handleLine("/model croak-small high")
+    expect(out.join("")).toContain("'high' 수준을 지원하지 않는다")
+
+    out.length = 0
+    await session.handleLine("/model nope")
+    expect(out.join("")).toContain("알 수 없는 모델이다: nope")
+    expect(bodies).toHaveLength(0)
+  })
+
+  test("목록을 가져오지 못하면 경고 후 별칭을 그대로 설정한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry, true)
+    const out: string[] = []
+    const session = await openWith("model-offline", out, { gate, model: "croak" })
+
+    await session.handleLine("/model croak-small low")
+    const text = out.join("")
+    expect(text).toContain("모델: croak-small (low)")
+    expect(text).toContain("확인 없이 설정했다")
+
+    await session.handleLine("안녕")
+    expect(bodies[0]?.model).toBe("croak-small")
+    expect(bodies[0]?.reasoning_effort).toBe("low")
+  })
+})
+
 describe("skill", () => {
   test("시스템 프롬프트에 스킬을 알리고 skill 도구로 지침을 돌려준다", async () => {
     const dir = join(root, ".croakcode", "skills", "review")
@@ -833,6 +898,7 @@ describe("session history", () => {
 
 type CapturedBody = {
   model?: string
+  reasoning_effort?: string
   messages: Message[]
   tools?: Array<{ function?: { name?: string; description?: string } }>
 }
@@ -857,6 +923,17 @@ function scriptGate(bodies: CapturedBody[], handler: (body: CapturedBody, index:
       const body = raw as CapturedBody
       bodies.push(body)
       return sse(handler(body, index++))
+    },
+  }
+}
+
+function withModelList(gate: Gate, models: unknown[], fail = false): Gate {
+  return {
+    ...gate,
+    async get(route) {
+      if (route !== "/v1/croak/models") throw new Error(`unexpected route: ${route}`)
+      if (fail) return new Response("down", { status: 503 })
+      return Response.json({ models })
     },
   }
 }

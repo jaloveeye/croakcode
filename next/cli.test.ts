@@ -82,6 +82,7 @@ type Mode =
   | "shellDenied"
   | "applyPatch"
   | "applyPatchEscape"
+  | "modelAlt"
 
 let lastPermit = { tool: "", argsHash: "", calls: 0 }
 
@@ -93,8 +94,28 @@ function startServer(mode: Mode): void {
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
+      if (url.pathname === "/v1/croak/models") {
+        if (req.method !== "GET" || req.headers.get("authorization") !== "Bearer test-token") {
+          return new Response("unauthorized", { status: 401 })
+        }
+        return Response.json({
+          models: [
+            {
+              id: "croak",
+              display: "사내 모델",
+              levels: ["none", "low", "high"],
+              default: "none",
+              limits: { context: 200_000, output: 8_192 },
+            },
+            { id: "croak-small", display: "작은 모델", levels: ["none", "low"], default: "low" },
+          ],
+        })
+      }
       if (url.pathname === "/v1/chat/completions") {
-        const body = (await req.json()) as { messages: Array<Record<string, unknown>> }
+        const body = (await req.json()) as { model?: string; messages: Array<Record<string, unknown>> }
+        if (mode === "modelAlt" && body.model !== "croak-small") {
+          return new Response("bad model", { status: 400 })
+        }
         const messages = body.messages
         const hasTool = messages.some((m) => m.role === "tool")
         const scenario =
@@ -484,6 +505,42 @@ describe("croakcode-next cli", () => {
     expect(rows[0]?.messages).toBe(0)
     expect(rows[0]?.directory).toBe(workspace)
     expect(rows[0]?.agent).toBe("orchestrator")
+  })
+
+  test("session --model 은 선택한 별칭으로 요청한다", async () => {
+    startServer("modelAlt")
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["session", "--no-tui", "--model", "croak-small"], {
+      input: "요약해줘\n/quit\n",
+    })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain(KOREAN_REPLY)
+  })
+
+  test("models 는 게이트 목록을 표와 JSON 으로 보여준다", async () => {
+    startServer("success")
+    const workspace = makeWorkspace()
+
+    const table = await runCli(workspace, ["models"])
+    expect(table.code).toBe(0)
+    expect(table.stdout).toContain("ALIAS\tDISPLAY\tLEVELS\tDEFAULT\tCONTEXT\tOUTPUT")
+    expect(table.stdout).toContain("croak\t사내 모델\tnone|low|high\tnone\t200000\t8192")
+    expect(table.stdout).toContain("croak-small\t작은 모델\tnone|low\tlow\t-\t-")
+
+    const json = await runCli(workspace, ["models", "--format", "json"])
+    expect(json.code).toBe(0)
+    const parsed = JSON.parse(json.stdout) as {
+      source: string
+      models: Array<{ id: string; display: string; levels: string[]; defaultLevel: string | null }>
+    }
+    expect(parsed.source).toBe("gate")
+    expect(parsed.models[0]).toEqual({
+      id: "croak",
+      display: "사내 모델",
+      levels: ["none", "low", "high"],
+      defaultLevel: "none",
+      limits: { context: 200_000, output: 8_192 },
+    })
   })
 
   test("session delete 는 next 세션을 지우고 legacy 세션은 거부한다", async () => {

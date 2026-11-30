@@ -24,6 +24,7 @@ import {
 } from "./store"
 import { startSession, SessionError } from "./session"
 import { listAgents, resolveAgent } from "./agents"
+import { DEFAULT_MODEL, listModels } from "./models"
 import { createTui } from "./tui"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
@@ -31,8 +32,9 @@ import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } fr
 const USAGE = `사용법: croakcode-next <command> [args]
 
   run <filename> [prompt]   파일을 읽어 요약한다 (경로 구분자 불가)
-  session [--name <이름>] [--agent <역할>]
+  session [--name <이름>] [--agent <역할>] [--model <별칭>]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
+    --model <별칭>           게이트 모델 별칭 선택 (기본: croak, 세션 안 /model)
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
   session list [--max-count <n>] [--format table|json]
                             저장된 세션 목록(run 이력·기존 croakcode DB 포함)
@@ -47,6 +49,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --fork                   새 세션으로 복제해 이어간다(원본 보존)
     --name <이름>            세션 이름 (기본: resume-<pid>)
     --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
+    --model <별칭>           게이트 모델 별칭 선택(기본: croak)
+  models [--format table|json]
+                            게이트가 제공하는 모델과 추론 수준을 보여준다
   sessions                  실행 중인 세션 목록을 보여준다
   export [id] [--sanitize]  세션을 JSON으로 내보낸다(기본: 가장 최근 세션)
   import <file>             export JSON을 새 세션으로 가져온다
@@ -278,6 +283,7 @@ async function commandSession(argv: string[]): Promise<void> {
   if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
   let name = `session-${process.pid}`
   let agent: string | undefined
+  let model: string | undefined
   let forceTui = false
   let forceNoTui = false
   for (let i = 0; i < argv.length; i++) {
@@ -289,6 +295,10 @@ async function commandSession(argv: string[]): Promise<void> {
     } else if (arg === "--agent") {
       agent = argv[i + 1] ?? ""
       if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
+      i++
+    } else if (arg === "--model") {
+      model = argv[i + 1] ?? ""
+      if (!model) fail("usage", "--model 뒤에 모델 별칭이 필요하다")
       i++
     } else if (arg === "--tui") {
       forceTui = true
@@ -312,6 +322,7 @@ async function commandSession(argv: string[]): Promise<void> {
     await launchSession({
       name,
       agent: chosenAgent,
+      model,
       cwd,
       onAppend: (message) => store.persist(message),
       onReplace: (messages) => store.replace(messages),
@@ -582,6 +593,49 @@ function commandStats(argv: string[]): void {
   if (agents.length > 0) process.stdout.write(`역할 ${agents.map(([key, value]) => `${key}=${value}`).join(" ")}\n`)
 }
 
+async function commandModels(argv: string[]): Promise<void> {
+  let format: "table" | "json" = "table"
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--format") {
+      const value = argv[i + 1]
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+      i++
+    } else if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  let gate: Gate
+  try {
+    gate = openGate()
+  } catch (error) {
+    fail("models_unavailable", (error as Error).message)
+  }
+  let result: Awaited<ReturnType<typeof listModels>>
+  try {
+    result = await listModels(gate)
+  } catch (error) {
+    fail("models_unavailable", (error as Error).message)
+  }
+  if (format === "json") {
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n")
+    return
+  }
+  process.stdout.write("ALIAS\tDISPLAY\tLEVELS\tDEFAULT\tCONTEXT\tOUTPUT\n")
+  for (const model of result.models) {
+    const levels = model.levels.length > 0 ? model.levels.join("|") : "-"
+    process.stdout.write(
+      `${model.id}\t${model.display}\t${levels}\t${model.defaultLevel ?? "-"}\t${model.limits?.context ?? "-"}\t${model.limits?.output ?? "-"}\n`,
+    )
+  }
+  if (result.source === "cache") process.stdout.write("(게이트에 닿지 않아 마지막 캐시를 썼다)\n")
+}
+
 function commandDb(argv: string[]): void {
   const sub = argv[0]
   if (!sub) fail("usage", "db path|migrate|<query> 중 하나가 필요하다")
@@ -622,7 +676,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions export import agent stats db completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db completion send"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -660,6 +714,7 @@ _croakcode_next "$@"
 type LaunchOptions = {
   name: string
   agent?: string
+  model?: string
   cwd?: string
   history?: Message[]
   onAppend?: (message: Message) => void
@@ -674,6 +729,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   const common = {
     name: options.name,
     agent: options.agent,
+    model: options.model,
     cwd: options.cwd,
     history: options.history,
     onAppend: options.onAppend,
@@ -694,7 +750,14 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     return
   }
 
-  const tui = createTui(process.stdin, process.stdout, { name: options.name, inbound: "hold", activity: "idle", peers: 1, todos: { done: 0, total: 0 } })
+  const tui = createTui(process.stdin, process.stdout, {
+    name: options.name,
+    inbound: "hold",
+    activity: "idle",
+    peers: 1,
+    todos: { done: 0, total: 0 },
+    model: options.model ?? DEFAULT_MODEL,
+  })
   // 상태줄의 피어 수는 주기적으로 레지스트리에서 다시 센다.
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))
   const session = await startSession({ ...common, tui })
@@ -718,6 +781,7 @@ async function commandResume(argv: string[]): Promise<void> {
   let sessionId: string | null = null
   let name: string | null = null
   let agent: string | null = null
+  let model: string | null = null
   let forceTui = false
   let forceNoTui = false
   for (let i = 0; i < argv.length; i++) {
@@ -744,6 +808,10 @@ async function commandResume(argv: string[]): Promise<void> {
     } else if (arg === "--agent") {
       agent = argv[i + 1] ?? ""
       if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
+      i++
+    } else if (arg === "--model") {
+      model = argv[i + 1] ?? ""
+      if (!model) fail("usage", "--model 뒤에 모델 별칭이 필요하다")
       i++
     } else if (arg === "--tui") {
       forceTui = true
@@ -791,6 +859,7 @@ async function commandResume(argv: string[]): Promise<void> {
     await launchSession({
       name: name ?? `resume-${process.pid}`,
       agent: chosenAgent,
+      model: model ?? undefined,
       cwd,
       history,
       onAppend: (message) => store.persist(message),
@@ -878,6 +947,8 @@ function main(argv: string[]): void | Promise<void> {
     case "sessions":
       commandSessions()
       return
+    case "models":
+      return commandModels(rest)
     case "export":
       commandExport(rest)
       return

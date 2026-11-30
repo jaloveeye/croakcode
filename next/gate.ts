@@ -24,6 +24,8 @@ type Identity = { sid: string; rid: string }
 
 export type Gate = {
   post(route: string, body: unknown, identity: Identity, timeoutMs: number): Promise<Response>
+  /** 로그인 토큰이 필요한 읽기 요청(모델 목록 등). */
+  get?(route: string, timeoutMs: number): Promise<Response>
   publicKey: KeyObject
 }
 
@@ -162,7 +164,7 @@ function sameOrigin(a: URL, b: URL): boolean {
   return a.protocol === b.protocol && a.hostname === b.hostname && a.port === b.port
 }
 
-const ALLOWED_ROUTES = ["/v1/chat/completions", "/v1/execution-permits"] as const
+const ALLOWED_ROUTES = ["/v1/chat/completions", "/v1/execution-permits", "/v1/croak/models"] as const
 
 function routeUrl(origin: URL, route: string): string {
   if (!(ALLOWED_ROUTES as readonly string[]).includes(route)) {
@@ -205,9 +207,8 @@ export function openGate(): Gate {
   const publicKey = loadPublicKey(config, session)
   const ca = resolveCa(config)
 
-  const post = async (route: string, body: unknown, identity: Identity, timeoutMs: number): Promise<Response> => {
-    const url = routeUrl(origin, route)
-    // 요청마다 토큰을 읽어 만료가 가까우면 갱신한다(장시간 세션 대응).
+  // 요청마다 토큰을 읽어 만료가 가까우면 갱신한다(장시간 세션 대응).
+  const freshToken = async (): Promise<string> => {
     let token: string | null
     try {
       token = await accessToken()
@@ -215,6 +216,12 @@ export function openGate(): Gate {
       throw loginNeeded((error as Error)?.message ?? "access token unavailable")
     }
     if (!token) throw loginNeeded("session expired")
+    return token
+  }
+
+  const post = async (route: string, body: unknown, identity: Identity, timeoutMs: number): Promise<Response> => {
+    const url = routeUrl(origin, route)
+    const token = await freshToken()
     const init: RequestInit & { tls?: { ca?: string } } = {
       method: "POST",
       headers: {
@@ -233,7 +240,24 @@ export function openGate(): Gate {
     return await fetch(url, init as RequestInit)
   }
 
-  return { post, publicKey }
+  const get = async (route: string, timeoutMs: number): Promise<Response> => {
+    const url = routeUrl(origin, route)
+    const token = await freshToken()
+    const init: RequestInit & { tls?: { ca?: string } } = {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${token}`,
+        "x-croak-client-version": CLIENT_VERSION,
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    }
+    if (ca) init.tls = { ca }
+    return await fetch(url, init as RequestInit)
+  }
+
+  return { post, get, publicKey }
 }
 
 function fromB64url(value: string): Buffer {

@@ -41,6 +41,8 @@ export type Status = {
   activity: "idle" | "busy"
   peers: number
   todos?: { done: number; total: number }
+  model?: string
+  reasoning?: string
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number }
@@ -86,7 +88,8 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     const rows: string[] = []
 
     const s = state.status
-    const leftRaw = ` ${s.name}`
+    const modelRaw = s.model ? ` · ${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : ""
+    const leftRaw = ` ${s.name}${modelRaw}`
     const actRaw = s.activity === "busy" ? "● busy" : "○ idle"
     const todoRaw = s.todos && s.todos.total > 0 ? ` · ${s.todos.done}/${s.todos.total} todos` : ""
     const restRaw = ` · ${s.peers} peers · ${s.inbound}${todoRaw} `

@@ -34,13 +34,14 @@
 
 | 기존 croakcode | `next/` | 상태 |
 |---|---|---|
-| (기본 TUI 실행) | `session [--name] [--agent <역할>] [--tui\|--no-tui]` (자체 TUI) | △ 다른 TUI |
+| (기본 TUI 실행) | `session [--name] [--agent <역할>] [--model <별칭>] [--tui\|--no-tui]` (자체 TUI, 상태줄에 모델·수준) | △ 다른 TUI |
 | `run` | `run <filename> [prompt]` | △ read 전용 |
-| `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--max-count <n>] [--agent <역할>]` (run·기존 croakcode DB 이력 포함, 모델 선택 없음) | △ |
+| `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--max-count <n>] [--agent <역할>] [--model <별칭>]` (run·기존 croakcode DB 이력 포함) | △ |
 | `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB는 읽기 전용) | ✅ |
 | `serve`, `web`, `attach` | 없음 | ✗ |
 | `export`, `import` | `export [id] [--sanitize]`, `import <file>` (next/ JSON 형식, URL 가져오기 없음) | △ |
-| `models`, `providers` | 없음 | ✗ |
+| `models` | `models [--format table\|json]` — `GET /v1/croak/models`의 별칭·화면 이름·추론 수준·한도, 실패 시 마지막 캐시 | ✅ |
+| `providers` | 없음 (프로바이더 선택 없이 게이트 별칭만 쓴다) | ✗ |
 | `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>` (MCP·plugin 없음) | △ |
 | `github`, `pr` | 없음 | ✗ |
 | `upgrade`, `uninstall`, `generate`, `debug`, `console`, `acp` | 없음 | ✗ |
@@ -220,6 +221,7 @@ workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Carg
 |---|---|---|
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | `/init [지시]`, `/review [커밋\|브랜치\|PR]`, `.croakcode/command(s)/**/*.md`, `.opencode/command(s)/**/*.md`, `/commands` | △ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
+| 모델·추론 수준 선택 | `/model [별칭] [수준]`, `reasoning_effort` 전송, 상태줄 표시 | ✅ |
 | — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /timeline /compact /undo /redo /help /quit` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
@@ -236,6 +238,11 @@ workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Carg
 본문의 `$ARGUMENTS`와 `$1`… 플레이스홀더를 입력으로 바꾸며(마지막 번호는 남은 인자 전체), 플레이스홀더가
 없으면 원문 인자를 뒤에 붙인다. 내장 `review`는 `subtask: true`로 실행한다.
 
+모델 목록은 `GET /v1/croak/models`(로그인 필요)에서 받아 `CROAK_CONFIG_DIR/models.json`에 0600으로 캐시한다.
+게이트가 닿지 않으면 캐시를 쓰고, 캐시도 없으면 `/model <별칭>`은 확인 없이 설정하되 경고를 남긴다.
+`/model`은 화면 이름 대신 게이트 별칭을 받고, 목록에 있으면 별칭과 수준을 검증한다. 수준을 생략하면
+모델의 기본 수준을 쓰고, 다른 모델로 보내는 요청에는 현재 수준을 붙이지 않는다.
+
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
 거부하고, 심볼릭 링크를 건너뛰며, 목록/검색 건수와 출력 바이트를 상한으로 자른다(`next/scan.ts`).
 
@@ -243,7 +250,7 @@ workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Carg
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **282 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·새 세션 영속 단위 |
+| `bun run test:next` | **290 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -263,11 +270,13 @@ workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Carg
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
 4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
    병렬 위임·감사·영속 태스크 등 Phase 4 전체 런타임은 남음.
-5. **TUI 동등**: 모델/에이전트 전환, 압축, undo/redo, 공유/export. (타임라인은 CLI·`/timeline` 로그로 먼저 구현)
+5. **TUI 동등**: 모델/에이전트 전환, 상태줄 모델·수준 표시, 압축, undo/redo, 공유/export 완료.
+   남음: 마우스·테마·키맵 등 시각/조작 세부 동등.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩 완료. 남음: `.croakcode` 플러그인 로딩과
    커맨드의 `model`/`subtask` 실행 반영.
-7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON), `agent list`, `stats`, `db`, `completion` 완료.
-   남음: `serve`/`web`/`attach`/`acp`, `models`/`providers`, MCP/plugin, `github`/`pr`, `upgrade`/`uninstall`/`debug`/`console`, export의 upstream v2 형식·URL 가져오기.
+7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON), `agent list`, `models`, `stats`, `db`,
+   `completion` 완료. 남음: `serve`/`web`/`attach`/`acp`, `providers`, MCP/plugin, `github`/`pr`,
+   `upgrade`/`uninstall`/`debug`/`console`, export의 upstream v2 형식·URL 가져오기.
 
 대안: `next/`를 `upstream/`에 통합해 세션 메시징·TUI 기능만 기존 코어에 얹는 경로.
 이 경우 "동일 사용성"은 자연히 확보되고, `next/` 신규 기능은 이식 대상이 된다.

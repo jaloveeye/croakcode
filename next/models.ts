@@ -1,12 +1,161 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { configDir } from "./auth"
 import { DEFAULT_MODEL } from "./chat"
+import type { Gate } from "./gate"
 
 export { DEFAULT_MODEL }
 
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/
+const LEVEL_RE = /^[a-z][a-z0-9_-]{0,19}$/
+const FETCH_TIMEOUT_MS = 3_000
+const CACHE_FILE = "models.json"
+
+export type ModelLimits = { context: number; output: number }
+
+export type ModelInfo = {
+  /** 게이트에 보내는 별칭. */
+  id: string
+  /** 화면에 보여줄 이름. */
+  display: string
+  /** 게이트가 받는 추론 수준 목록. */
+  levels: string[]
+  /** 수준을 고르지 않았을 때 게이트가 쓰는 값. */
+  defaultLevel: string | null
+  limits: ModelLimits | null
+}
+
+export type ModelListSource = "gate" | "cache"
+
+export type ModelList = { models: ModelInfo[]; source: ModelListSource }
+
+export class ModelError extends Error {
+  code: string
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
 
 /** 게이트에 보낼 모델 별칭을 검사한다. 잘못된 값은 null. */
 export function normalizeModelId(raw: string | undefined | null): string | null {
   const value = (raw ?? "").trim()
   if (!value || !MODEL_ID_RE.test(value)) return null
   return value
+}
+
+/** 게이트 추론 수준 값을 검사한다. 잘못된 값은 null. */
+export function normalizeLevel(raw: string | undefined | null): string | null {
+  const value = (raw ?? "").trim()
+  if (!value || !LEVEL_RE.test(value)) return null
+  return value
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
+function positiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+/** `GET /v1/croak/models` 응답을 검증하고 화면/요청에 쓸 목록으로 바꾼다. */
+export function parseModelList(raw: unknown): ModelInfo[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ModelError("models_malformed", "모델 목록 응답이 올바르지 않다")
+  }
+  const list = (raw as Record<string, unknown>).models
+  if (!Array.isArray(list)) throw new ModelError("models_malformed", "모델 목록 응답에 models 배열이 없다")
+
+  const models: ModelInfo[] = []
+  const seen = new Set<string>()
+  for (const item of list) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const entry = item as Record<string, unknown>
+    const id = normalizeModelId(text(entry.id) ?? text(entry.alias) ?? undefined)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const levels: string[] = []
+    if (Array.isArray(entry.levels)) {
+      for (const value of entry.levels) {
+        const level = normalizeLevel(text(value) ?? undefined)
+        if (level && !levels.includes(level)) levels.push(level)
+      }
+    }
+    const defaultRaw = normalizeLevel(text(entry.default) ?? text(entry.defaultLevel) ?? undefined)
+    const defaultLevel = defaultRaw && levels.includes(defaultRaw) ? defaultRaw : null
+    const limitsRaw = entry.limits && typeof entry.limits === "object" ? (entry.limits as Record<string, unknown>) : null
+    const context = positiveInt(limitsRaw?.context)
+    const output = positiveInt(limitsRaw?.output)
+    models.push({
+      id,
+      display: text(entry.display) ?? text(entry.name) ?? id,
+      levels,
+      defaultLevel,
+      limits: context !== null && output !== null ? { context, output } : null,
+    })
+  }
+  if (models.length === 0) throw new ModelError("models_empty", "게이트가 사용할 수 있는 모델을 주지 않았다")
+  return models
+}
+
+function cachePath(): string {
+  return join(configDir(), CACHE_FILE)
+}
+
+export function readModelCache(): ModelInfo[] | null {
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath(), "utf8")) as unknown
+    return parseModelList(Array.isArray(parsed) ? { models: parsed } : parsed)
+  } catch {
+    return null
+  }
+}
+
+function writeModelCache(models: ModelInfo[]): void {
+  try {
+    const dir = configDir()
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const target = cachePath()
+    const tmp = `${target}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify({ models }, null, 2) + "\n", { mode: 0o600 })
+    renameSync(tmp, target)
+  } catch {
+    // 캐시를 쓰지 못하면 다음에 게이트에 다시 물으면 된다.
+  }
+}
+
+/** 게이트에서 최신 모델 목록을 받아 캐시한다. */
+export async function fetchModelList(gate: Gate): Promise<ModelInfo[]> {
+  if (!gate.get) throw new ModelError("models_unavailable", "모델 목록 API를 사용할 수 없다")
+  let response: Response
+  try {
+    response = await gate.get("/v1/croak/models", FETCH_TIMEOUT_MS)
+  } catch (error) {
+    throw new ModelError("models_unavailable", `모델 목록을 가져오지 못했다: ${(error as Error).message}`)
+  }
+  if (!response.ok) {
+    throw new ModelError("models_unavailable", `모델 목록 요청이 실패했다 (HTTP ${response.status})`)
+  }
+  let raw: unknown
+  try {
+    raw = await response.json()
+  } catch {
+    throw new ModelError("models_malformed", "모델 목록 응답을 읽지 못했다")
+  }
+  const models = parseModelList(raw)
+  writeModelCache(models)
+  return models
+}
+
+/** 게이트를 먼저 보고, 실패하면 마지막으로 성공한 캐시를 쓴다. */
+export async function listModels(gate: Gate): Promise<ModelList> {
+  try {
+    return { models: await fetchModelList(gate), source: "gate" }
+  } catch (error) {
+    const cached = readModelCache()
+    if (cached) return { models: cached, source: "cache" }
+    if (error instanceof ModelError) throw error
+    throw new ModelError("models_unavailable", (error as Error).message)
+  }
 }

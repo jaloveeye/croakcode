@@ -202,7 +202,13 @@ export async function completion(
   ids: { sid: string; rid: string },
   messages: Message[],
   first: boolean,
-  options?: { tools?: unknown[]; toolChoice?: unknown; expect?: "tool" | "stop" | "any"; model?: string },
+  options?: {
+    tools?: unknown[]
+    toolChoice?: unknown
+    expect?: "tool" | "stop" | "any"
+    model?: string
+    reasoning?: string
+  },
 ): Promise<{ text: string; calls: Call[] }> {
   const tools = options?.tools ?? TOOLS
   const toolChoice = options?.toolChoice ?? TOOL_CHOICE
@@ -212,6 +218,7 @@ export async function completion(
     stream: true,
     messages,
   }
+  if (options?.reasoning) body.reasoning_effort = options.reasoning
   if (expect === "tool") {
     body.tools = tools
     body.tool_choice = toolChoice
@@ -262,6 +269,7 @@ export async function chatTurn(
   execute: (call: Call) => Promise<string>,
   maxRounds = 8,
   model?: string,
+  reasoning?: string,
 ): Promise<{ text: string; messages: Message[] }> {
   const history = [...messages]
   for (let round = 0; round < maxRounds; round++) {
@@ -270,6 +278,7 @@ export async function chatTurn(
       toolChoice: "auto",
       expect: "any",
       model,
+      reasoning,
     })
     const assistant: Message = {
       role: "assistant",

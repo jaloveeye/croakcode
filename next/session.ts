@@ -7,7 +7,7 @@ import { authorizeTool, openGate, type Gate } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { chatTurn, type Call, type Message } from "./chat"
-import { DEFAULT_MODEL, normalizeModelId } from "./models"
+import { DEFAULT_MODEL, listModels, normalizeLevel, normalizeModelId, type ModelInfo } from "./models"
 import {
   editFileBounded,
   readFileBounded,
@@ -635,6 +635,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${options.model}`)
     activeModel = model
   }
+  let activeReasoning: string | null = null
+  let knownModels: ModelInfo[] | null = null
+  let modelsFromCache = false
   const settings = loadSettings()
   let inbound: Inbound = settings.inbound
   let gate: Gate | null = options.gate ?? null
@@ -682,6 +685,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       activity: activity ?? (inbox.info.status === "busy" ? "busy" : "idle"),
       peers,
       todos: todoSummary(todos),
+      model: activeModel,
+      reasoning: activeReasoning ?? undefined,
     })
   }
 
@@ -1342,6 +1347,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     inbox.setStatus("busy")
     syncStatus("busy")
     try {
+      const useModel = model ?? activeModel
+      // 다른 모델로 보내는 요청에는 현재 모델의 추론 수준을 붙이지 않는다.
+      const reasoning = useModel === activeModel ? (activeReasoning ?? undefined) : undefined
       const user: Message = { role: "user", content: text }
       // 시스템 프롬프트는 매 턴 현재 역할로 새로 넣고, 이력에는 남기지 않는다.
       const conversation = history.filter((message) => message.role !== "system")
@@ -1353,7 +1361,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         toolsForAgent(activeAgent, 0),
         runTool(activeAgent, 0),
         8,
-        model,
+        useModel,
+        reasoning,
       )
       const produced = result.messages.slice(1 + before)
       history = result.messages.slice(1)
@@ -1693,6 +1702,70 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit(`이 역할의 도구: ${toolsForAgent(next, 0).map(toolName).join(", ")}`)
   }
 
+  const loadKnownModels = async (): Promise<string | null> => {
+    if (knownModels) return null
+    try {
+      const list = await listModels(getGate())
+      knownModels = list.models
+      modelsFromCache = list.source === "cache"
+      return null
+    } catch (error) {
+      return error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
+    }
+  }
+
+  const modelCommand = async (argText: string): Promise<void> => {
+    const failure = await loadKnownModels()
+    const args = argText.split(/\s+/).filter(Boolean)
+    if (args.length === 0) {
+      emit(`현재 모델: ${activeModel}${activeReasoning ? ` (${activeReasoning})` : ""}`)
+      if (failure) {
+        emit(`모델 목록을 가져오지 못했다: ${failure}`)
+        emit("`/model <별칭> [수준]`으로 직접 지정할 수 있다.")
+        return
+      }
+      for (const model of knownModels ?? []) {
+        const mark = model.id === activeModel ? "*" : " "
+        const levels = model.levels.length > 0 ? model.levels.join("|") : "-"
+        const fallback = model.defaultLevel ? ` 기본=${model.defaultLevel}` : ""
+        emit(`${mark} ${model.id} — ${model.display} (수준 ${levels}${fallback})`)
+      }
+      if (modelsFromCache) emit("(게이트에 닿지 않아 마지막 캐시를 썼다)")
+      emit("`/model <별칭> [수준]`으로 모델과 추론 수준을 바꾼다.")
+      return
+    }
+    if (args.length > 2) {
+      emit("사용법: /model [별칭] [수준]")
+      return
+    }
+    const id = normalizeModelId(args[0])
+    if (!id) {
+      emit(`오류: 모델 별칭이 올바르지 않다: ${args[0]}`)
+      return
+    }
+    let level = args[1] === undefined ? null : normalizeLevel(args[1])
+    if (args[1] !== undefined && !level) {
+      emit(`오류: 추론 수준이 올바르지 않다: ${args[1]}`)
+      return
+    }
+    const info = failure ? null : knownModels?.find((model) => model.id === id)
+    if (!failure && !info) {
+      const available = (knownModels ?? []).map((model) => model.id).join(", ")
+      emit(`오류: 알 수 없는 모델이다: ${id}${available ? ` (사용 가능: ${available})` : ""}`)
+      return
+    }
+    if (info && level && !info.levels.includes(level)) {
+      emit(`오류: ${id} 모델은 '${level}' 수준을 지원하지 않는다 (지원: ${info.levels.join(", ") || "없음"})`)
+      return
+    }
+    if (!level) level = info?.defaultLevel ?? null
+    activeModel = id
+    activeReasoning = level
+    emit(`모델: ${activeModel}${activeReasoning ? ` (${activeReasoning})` : ""}`)
+    if (failure) emit(`모델 목록을 가져오지 못해 확인 없이 설정했다: ${failure}`)
+    syncStatus()
+  }
+
   let stopping = false
   const shutdown = async () => {
     if (stopping) return
@@ -1901,6 +1974,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         runTool(child, 1),
         CHILD_MAX_ROUNDS,
         model,
+        model === activeModel ? (activeReasoning ?? undefined) : undefined,
       )
       const text = result.text.trim()
       const messages: Message[] = [
@@ -1996,6 +2070,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
+        emit("모델: /model [별칭] [수준] — 게이트 모델 목록에서 모델과 추론 수준을 고른다")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
         emit("스킬: /skills [이름] — 설치된 스킬 보기")
         emit("명령: /commands — /init, /review 와 사용자 명령 목록을 본다")
@@ -2009,6 +2084,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "agents":
         agentsCommand(argText)
+        return
+      case "model":
+        await modelCommand(argText)
         return
       case "login":
         await loginCommand(argText)
