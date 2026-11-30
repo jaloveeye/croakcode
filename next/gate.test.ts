@@ -153,7 +153,7 @@ describe("gate permit", () => {
       ["shell", { command: "git" }],
       ["shell", { command: "git", args: [1] }],
       ["apply_patch", { patchText: "  " }],
-      ["shell", { command: "" , args: [] }],
+      ["shell", { command: "", args: [] }],
     ]
     for (const [tool, args] of bad) {
       await expectCode(authorizeTool(gate, ids, tool, args, () => true), "permit_malformed")
