@@ -222,13 +222,13 @@ class LspClient {
     this.child.stdin.write(`Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`)
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  request(method: string, params: unknown, timeoutMs = this.timeoutMs): Promise<unknown> {
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new LspError("timeout", `LSP 요청 시간이 초과됐다: ${method}`))
-      }, this.timeoutMs)
+      }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
       try {
         this.send({ id, method, params })
@@ -244,8 +244,48 @@ class LspClient {
     this.send({ method, params })
   }
 
+  private waitForClose(graceMs: number): Promise<void> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return Promise.resolve()
+    return new Promise((resolve) => {
+      let timer: NodeJS.Timeout | undefined
+      const finish = () => {
+        if (timer) clearTimeout(timer)
+        this.child.off("close", onClose)
+        resolve()
+      }
+      const onClose = () => finish()
+      this.child.once("close", onClose)
+      if (graceMs <= 0) {
+        try {
+          this.child.kill("SIGKILL")
+        } catch {
+          // 이미 종료됐으면 무시한다.
+        }
+        finish()
+        return
+      }
+      timer = setTimeout(() => {
+        try {
+          this.child.kill("SIGKILL")
+        } catch {
+          // 이미 종료됐으면 무시한다.
+        }
+        finish()
+      }, graceMs)
+    })
+  }
+
   async dispose() {
-    if (this.closed) return
+    if (this.closed) {
+      await this.waitForClose(0)
+      return
+    }
+    // LSP 스펙대로 shutdown 요청 → exit 알림 순서로 닫고, 응답이 없으면 짧게 기다린 뒤 강제 종료한다.
+    try {
+      await this.request("shutdown", null, Math.min(this.timeoutMs, 1000))
+    } catch {
+      // 이미 닫혔거나 응답이 없어도 exit는 시도한다.
+    }
     try {
       this.notify("exit", null)
     } catch {
@@ -254,11 +294,7 @@ class LspClient {
     this.closed = true
     for (const item of this.pending.values()) clearTimeout(item.timer)
     this.pending.clear()
-    try {
-      this.child.kill("SIGKILL")
-    } catch {
-      // 종료 실패는 무시한다.
-    }
+    await this.waitForClose(1000)
   }
 }
 

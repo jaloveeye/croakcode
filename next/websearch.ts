@@ -5,10 +5,7 @@
  * 응답은 JSON 또는 SSE(`data: ...`) 어느 쪽이어도 같은 방식으로 읽는다.
  */
 
-function exaUrl(): string {
-  const key = process.env.EXA_API_KEY
-  return key ? `https://mcp.exa.ai/mcp?exaApiKey=${encodeURIComponent(key)}` : "https://mcp.exa.ai/mcp"
-}
+const EXA_URL = "https://mcp.exa.ai/mcp"
 const PARALLEL_URL = "https://search.parallel.ai/mcp"
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 const TIMEOUT_MS = 25_000
@@ -76,11 +73,17 @@ export function parseMcpResponse(body: string): string | undefined {
 
   const direct = parsePayload(body)
   if (direct) return direct
-  for (const line of body.split("\n")) {
-    if (!line.startsWith("data:")) continue
-    const data = line.slice(5).trimStart()
-    if (!data || data === "[DONE]") continue
-    const text = parsePayload(data)
+  // SSE는 이벤트 블록(빈 줄 구분) 안의 여러 data: 줄을 개행으로 이어 붙인다.
+  for (const block of body.split(/\r?\n\r?\n/)) {
+    const data: string[] = []
+    for (const line of block.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue
+      data.push(line.slice(5).replace(/^ /, ""))
+    }
+    if (data.length === 0) continue
+    const payload = data.join("\n").trim()
+    if (!payload || payload === "[DONE]") continue
+    const text = parsePayload(payload)
     if (text) return text
   }
   return undefined
@@ -194,7 +197,7 @@ export async function searchWeb(
           process.env.PARALLEL_API_KEY ? { authorization: `Bearer ${process.env.PARALLEL_API_KEY}` } : {},
         )
       : await callMcp(
-          exaUrl(),
+          EXA_URL,
           "web_search_exa",
           {
             query: args.query,
@@ -203,7 +206,7 @@ export async function searchWeb(
             livecrawl: args.livecrawl,
             contextMaxCharacters: args.contextMaxCharacters,
           },
-          {},
+          process.env.EXA_API_KEY ? { "x-api-key": process.env.EXA_API_KEY } : {},
         )
   return text?.trim() || "검색 결과가 없다. 다른 질의로 시도하라."
 }

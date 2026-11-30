@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validateReadTarget } from "./fsafe"
@@ -142,6 +142,61 @@ describe("repo_clone", () => {
       ),
     ).rejects.toThrow("사설 네트워크")
     expect(git.calls).toHaveLength(0)
+  })
+
+  test("DNS 확인 실패는 기본적으로 거부하고 명시적 허용 시에만 진행한다", async () => {
+    const original = process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE
+    delete process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE
+    try {
+      const cacheDir = tempDir()
+      const git = fakeGit({ remote: "https://github.com/owner/repo.git" })
+      await expect(
+        repoClone(
+          { repository: "owner/repo" },
+          { cacheDir, run: git.run, resolveHost: async () => Promise.reject(new Error("ENOTFOUND")) },
+        ),
+      ).rejects.toThrow("호스트를 확인할 수 없다")
+      expect(git.calls).toHaveLength(0)
+
+      process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE = "1"
+      expect(
+        await repoClone(
+          { repository: "owner/repo" },
+          { cacheDir, run: git.run, resolveHost: async () => Promise.reject(new Error("ENOTFOUND")) },
+        ),
+      ).toContain("Status: cloned")
+    } finally {
+      if (original === undefined) delete process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE
+      else process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE = original
+    }
+  })
+
+  test("기존 캐시 디렉터리 권한도 0700으로 낮춘다", async () => {
+    if (process.platform === "win32") return
+    const cacheDir = tempDir()
+    chmodSync(cacheDir, 0o755)
+    const reference = parseRemoteRepository("owner/repo")
+    const ownerDir = join(cacheDir, reference.host, reference.segments[0])
+    mkdirSync(ownerDir, { recursive: true })
+    chmodSync(ownerDir, 0o755)
+    const git = fakeGit({ remote: reference.remote })
+    await repoClone({ repository: "owner/repo" }, { cacheDir, run: git.run })
+    const localPath = repoCachePath(reference, cacheDir)
+    for (const dir of [cacheDir, join(cacheDir, reference.host), ownerDir, localPath]) {
+      expect(statSync(dir).mode & 0o777).toBe(0o700)
+    }
+  })
+
+  test("오래된 캐시 잠금은 제거하고 진행한다", async () => {
+    const cacheDir = tempDir()
+    const reference = parseRemoteRepository("owner/repo")
+    const lockDir = `${repoCachePath(reference, cacheDir)}.lock`
+    mkdirSync(lockDir, { recursive: true })
+    writeFileSync(join(lockDir, "owner"), "stale")
+    utimesSync(lockDir, new Date(0), new Date(0))
+    const git = fakeGit({ remote: reference.remote })
+    expect(await repoClone({ repository: "owner/repo" }, { cacheDir, run: git.run })).toContain("Status: cloned")
+    expect(existsSync(lockDir)).toBe(false)
   })
 
   test("커스텀 GitHub 베이스도 캐시를 재사용한다", async () => {

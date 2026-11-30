@@ -5,6 +5,7 @@ const originalFetch = globalThis.fetch
 const originalEnv = {
   provider: process.env.CROAKCODE_WEBSEARCH_PROVIDER,
   parallel: process.env.PARALLEL_API_KEY,
+  exa: process.env.EXA_API_KEY,
 }
 
 function restoreEnv() {
@@ -12,11 +13,14 @@ function restoreEnv() {
   else process.env.CROAKCODE_WEBSEARCH_PROVIDER = originalEnv.provider
   if (originalEnv.parallel === undefined) delete process.env.PARALLEL_API_KEY
   else process.env.PARALLEL_API_KEY = originalEnv.parallel
+  if (originalEnv.exa === undefined) delete process.env.EXA_API_KEY
+  else process.env.EXA_API_KEY = originalEnv.exa
 }
 
 beforeEach(() => {
   delete process.env.CROAKCODE_WEBSEARCH_PROVIDER
   delete process.env.PARALLEL_API_KEY
+  delete process.env.EXA_API_KEY
 })
 
 afterEach(() => {
@@ -76,6 +80,28 @@ describe("websearch", () => {
     }
     expect(body.params.name).toBe("web_search")
     expect(body.params.arguments).toEqual({ objective: "질의", search_queries: ["질의"], session_id: "ses_2" })
+  })
+
+  test("Exa 키는 URL이 아니라 x-api-key 헤더로 보낸다", async () => {
+    const calls = capture(new Response(mcpJson("키 결과"), { status: 200 }))
+    process.env.EXA_API_KEY = "exa-secret"
+    expect(await searchWeb({ query: "q" }, { provider: "exa" })).toBe("키 결과")
+    expect(calls[0]?.url).toBe("https://mcp.exa.ai/mcp")
+    expect(String(calls[0]?.url)).not.toContain("exa-secret")
+    expect(new Headers(calls[0]?.init?.headers).get("x-api-key")).toBe("exa-secret")
+  })
+
+  test("여러 줄 data: 로 나뉜 SSE 이벤트를 읽는다", () => {
+    const payload = JSON.stringify(
+      { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "여러 줄 결과" }] } },
+      null,
+      2,
+    )
+    const body = payload
+      .split("\n")
+      .map((line) => `data: ${line}`)
+      .join("\r\n")
+    expect(parseMcpResponse(`event: message\r\n${body}\r\n\r\ndata: [DONE]\r\n\r\n`)).toBe("여러 줄 결과")
   })
 
   test("결과가 없거나 응답이 망가지면 안내/오류를 돌려준다", async () => {

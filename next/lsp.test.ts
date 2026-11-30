@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { LspError, lspTool, serverForFile } from "./lsp"
@@ -22,6 +22,8 @@ function makeServer(dir: string, requestConfiguration = false): string {
     script,
     `
 import process from "node:process"
+import { appendFileSync } from "node:fs"
+const record = process.env.LSP_RECORD_FILE
 let buffer = Buffer.alloc(0)
 let initializeId
 function send(message) {
@@ -29,6 +31,9 @@ function send(message) {
   process.stdout.write("Content-Length: " + Buffer.byteLength(body, "utf8") + "\\r\\n\\r\\n" + body)
 }
 function handle(message) {
+  if (record && message.method) appendFileSync(record, message.method + "\\n")
+  if (message.method === "shutdown") return send({ id: message.id, result: null })
+  if (message.method === "exit") process.exit(0)
   if (message.method === "initialize") {
     if (${requestConfiguration ? "true" : "false"}) {
       initializeId = message.id
@@ -110,6 +115,23 @@ describe("lsp", () => {
     expect(
       await lspTool({ operation: "incomingCalls", filePath: file, line: 1, character: 17 }, options),
     ).toContain("caller")
+  })
+
+  test("shutdown 요청 후 exit 알림으로 서버를 닫는다", async () => {
+    const dir = tempDir()
+    const file = join(dir, "sample.ts")
+    const record = join(dir, "methods.log")
+    writeFileSync(file, "export function hello() { return 1 }\n")
+    const original = process.env.LSP_RECORD_FILE
+    process.env.LSP_RECORD_FILE = record
+    try {
+      expect(await lspTool({ operation: "documentSymbol", filePath: file }, serverOptions(dir))).toContain("hello")
+    } finally {
+      if (original === undefined) delete process.env.LSP_RECORD_FILE
+      else process.env.LSP_RECORD_FILE = original
+    }
+    const methods = readFileSync(record, "utf8").trim().split("\n")
+    expect(methods.slice(-2)).toEqual(["shutdown", "exit"])
   })
 
   test("서버의 workspace/configuration 요청에 응답한다", async () => {

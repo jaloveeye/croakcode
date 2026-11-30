@@ -7,8 +7,51 @@ export const MAX_WRITE_BYTES = 64 * 1024
 const READ_LIMIT = MAX_FILE_BYTES + 1
 const WRITE_DENY_DIRS = [".git", ".hg", ".svn"]
 
-const DENY_DIRS = [".ssh", ".aws", ".gnupg", ".config/croak", ".git", ".hg", ".svn"]
-const DENY_FILES = [".env", ".env.*", "*.env", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*"]
+const DENY_DIRS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".docker",
+  ".azure",
+  ".config/croak",
+  ".config/gcloud",
+  ".config/gh",
+  ".password-store",
+  ".terraform",
+  ".git",
+  ".hg",
+  ".svn",
+]
+const DENY_FILES = [
+  ".env",
+  ".env.*",
+  ".envrc",
+  "*.env",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*.jks",
+  "*.keystore",
+  "*.ppk",
+  "*.kdbx",
+  "id_rsa*",
+  "id_dsa*",
+  "id_ed25519*",
+  "id_ecdsa*",
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  ".netrc",
+  ".pypirc",
+  ".git-credentials",
+  ".authinfo",
+  ".htpasswd",
+  "credentials",
+  "credentials.json",
+  "service-account*.json",
+]
 
 export class SafeError extends Error {
   code: string
@@ -31,13 +74,14 @@ const FILE_RES = DENY_FILES.map((glob) => [glob, globToRegex(glob)] as const)
 
 export function deniedPath(value: string): string | null {
   const segs = value.trim().replace(/\\/g, "/").split("/").filter(Boolean)
+  const lowered = segs.map((segment) => segment.toLowerCase())
   for (const dir of DENY_DIRS) {
-    const parts = dir.split("/")
-    for (let i = 0; i + parts.length <= segs.length; i++) {
-      if (parts.every((p, j) => segs[i + j] === p)) return dir
+    const parts = dir.toLowerCase().split("/")
+    for (let i = 0; i + parts.length <= lowered.length; i++) {
+      if (parts.every((p, j) => lowered[i + j] === p)) return dir
     }
   }
-  const base = segs.at(-1) ?? ""
+  const base = lowered.at(-1) ?? ""
   for (const [glob, re] of FILE_RES) if (re.test(base)) return glob
   return null
 }

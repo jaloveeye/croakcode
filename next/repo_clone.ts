@@ -9,11 +9,20 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { lookup } from "node:dns/promises"
-import { existsSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { isIP } from "node:net"
-import { dirname, join } from "node:path"
+import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { privateHost } from "./webfetch"
-import { repoCacheDir } from "./paths"
+import { ensurePrivateDir, repoCacheDir } from "./paths"
 
 const TIMEOUT_MS = 120_000
 const MAX_GIT_OUTPUT = 1024 * 1024
@@ -223,7 +232,14 @@ async function defaultResolveHost(host: string): Promise<string[]> {
   return addresses.map((entry) => entry.address)
 }
 
-/** 사설/루프백으로 해석되는 호스트를 거부한다. 해석 실패는 git/SSH 설정에 맡긴다. */
+/**
+ * 사설/루프백으로 해석되는 호스트를 거부한다.
+ *
+ * DNS 확인에 실패하면 기본적으로 거부해, 사설 IP로 해석되지만 일시적으로 조회가 안 되는 호스트가
+ * 검사를 우회하지 못하게 한다. SSH config 별칭처럼 의도적으로 해석 불가능한 호스트는
+ * `CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE=1`로 허용한다.
+ * DNS 확인 후 git이 다시 조회하는 DNS rebinding은 별도 프록시/고정 IP 없이 완전히 막을 수 없다.
+ */
 export async function assertPublicHost(
   reference: RepoReference,
   resolveHost: (host: string) => Promise<string[]> = defaultResolveHost,
@@ -235,7 +251,11 @@ export async function assertPublicHost(
   try {
     addresses = await resolveHost(parsed.name)
   } catch {
-    return
+    if (process.env.CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE === "1") return
+    fail(
+      "repository_unresolved",
+      "저장소 호스트를 확인할 수 없다. SSH 별칭이면 CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE=1을 설정한다",
+    )
   }
   if (addresses.some((address) => privateHost(address))) {
     fail("repository_private", "사설 네트워크로 해석되는 저장소 호스트는 허용되지 않는다")
@@ -289,7 +309,15 @@ async function defaultRunGit(args: string[], cwd: string, timeoutMs: number): Pr
   })
 }
 
+const LOCK_STALE_MS = 5 * 60_000
+const LOCK_WAIT_MS = LOCK_STALE_MS + 60_000
+const LOCK_RETRY_MS = 100
+const LOCK_HEARTBEAT_MS = 30_000
 const locks = new Map<string, Promise<void>>()
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const previous = locks.get(key) ?? Promise.resolve()
@@ -303,6 +331,82 @@ async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   } finally {
     release()
     if (locks.get(key) === next) locks.delete(key)
+  }
+}
+
+/**
+ * 같은 캐시 경로를 여러 croakcode 프로세스가 동시에 갱신하지 못하게 디렉터리 잠금을 잡는다.
+ * 잠금 디렉터리 생성은 원자적이며, 소유자 토큰으로 자기 잠금만 해제한다.
+ */
+async function withFileLock<T>(target: string, fn: () => Promise<T>): Promise<T> {
+  const lockDir = `${target}.lock`
+  const ownerFile = join(lockDir, "owner")
+  const token = randomUUID()
+  const started = Date.now()
+  for (;;) {
+    let created = false
+    try {
+      mkdirSync(lockDir, { mode: 0o700 })
+      created = true
+      writeFileSync(ownerFile, token, { mode: 0o600, flag: "wx" })
+      break
+    } catch (error) {
+      if (created) {
+        rmSync(lockDir, { recursive: true, force: true })
+        fail("cache_lock_failed", `캐시 잠금 소유자 파일을 만들 수 없다: ${(error as Error).message}`)
+      }
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== "EEXIST") fail("cache_lock_failed", `캐시 잠금을 만들 수 없다: ${(error as Error).message}`)
+      try {
+        const stat = lstatSync(lockDir)
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          fail("cache_invalid", "캐시 잠금 경로가 올바르지 않다")
+        }
+        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+          // rename으로 잠금 회수를 원자적으로 선점한다. 여러 프로세스가 동시에 오래된 잠금을
+          // 지우다가 새 소유자의 잠금을 지우는 경합을 막는다.
+          const stale = `${lockDir}.stale-${token}`
+          try {
+            renameSync(lockDir, stale)
+            rmSync(stale, { recursive: true, force: true })
+          } catch (renameError) {
+            const renameCode = (renameError as NodeJS.ErrnoException).code
+            if (renameCode !== "ENOENT" && renameCode !== "EEXIST") {
+              fail("cache_lock_failed", `오래된 캐시 잠금을 회수할 수 없다: ${(renameError as Error).message}`)
+            }
+          }
+          continue
+        }
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue
+        if (statError instanceof RepoCloneError) throw statError
+        fail("cache_lock_failed", `캐시 잠금을 확인할 수 없다: ${(statError as Error).message}`)
+      }
+      if (Date.now() - started >= LOCK_WAIT_MS) {
+        fail("cache_lock_timeout", "다른 프로세스가 캐시를 갱신 중이다. 잠시 후 다시 시도한다")
+      }
+      await sleep(LOCK_RETRY_MS)
+    }
+  }
+  // 오래 걸리는 clone/fetch 중에도 잠금이 살아 있음을 알려, 다른 프로세스가 활성 잠금을 회수하지 않게 한다.
+  const heartbeat = setInterval(() => {
+    try {
+      const now = new Date()
+      utimesSync(lockDir, now, now)
+    } catch {
+      // 잠금이 이미 회수됐으면 다음 정리에서 확인한다.
+    }
+  }, LOCK_HEARTBEAT_MS)
+  heartbeat.unref()
+  try {
+    return await fn()
+  } finally {
+    clearInterval(heartbeat)
+    try {
+      if (readFileSync(ownerFile, "utf8") === token) rmSync(lockDir, { recursive: true, force: true })
+    } catch {
+      // 이미 사라졌거나 다른 프로세스가 정리했으면 무시한다.
+    }
   }
 }
 
@@ -397,19 +501,47 @@ async function ensureRepository(
   }
 }
 
+function ensureCacheDir(dir: string): void {
+  try {
+    ensurePrivateDir(dir)
+  } catch (error) {
+    fail("cache_invalid", `캐시 디렉터리 권한을 제한할 수 없다: ${(error as Error).message}`)
+  }
+}
+
+/** 캐시 루트부터 저장소 상위 디렉터리까지 모두 0700으로 맞춘다. */
+function ensureCacheParents(cacheDir: string, localPath: string): void {
+  ensureCacheDir(cacheDir)
+  const parent = dirname(localPath)
+  const rel = relative(cacheDir, parent)
+  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) {
+    fail("cache_invalid", "캐시 경로가 캐시 루트 밖이다")
+  }
+  let current = cacheDir
+  for (const segment of rel.split(sep).filter(Boolean)) {
+    current = join(current, segment)
+    ensureCacheDir(current)
+  }
+}
+
 /** 관리 캐시에 저장소를 준비하고 결과를 모델용 텍스트로 만든다. */
 export async function repoClone(
   args: RepoCloneArgs,
   options: { cacheDir?: string; run?: GitRunner; resolveHost?: (host: string) => Promise<string[]> } = {},
 ): Promise<string> {
   const reference = parseRemoteRepository(args.repository)
-  const localPath = repoCachePath(reference, options.cacheDir ?? repoCacheDir())
+  const cacheDir = options.cacheDir ?? repoCacheDir()
+  const localPath = repoCachePath(reference, cacheDir)
+  ensureCacheParents(cacheDir, localPath)
   const run = options.run ?? defaultRunGit
   // 테스트/내장 runner 주입 시에는 실제 DNS 조회를 하지 않는다.
   if (options.run === undefined || options.resolveHost !== undefined) {
     await assertPublicHost(reference, options.resolveHost)
   }
-  const result = await withLock(localPath, () => ensureRepository(args, reference, localPath, run))
+  const result = await withLock(localPath, () =>
+    withFileLock(localPath, () => ensureRepository(args, reference, localPath, run)),
+  )
+  ensureCacheDir(localPath)
   return [
     `Repository ready: ${result.repository}`,
     `Status: ${result.status}`,
