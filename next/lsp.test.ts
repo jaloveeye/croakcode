@@ -1,12 +1,30 @@
-import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { LspError, lspTool, serverForFile } from "./lsp"
+import { detectLspRoot, LspError, lspTool, resolveLspCommand, serverForFile } from "./lsp"
 
 const dirs: string[] = []
+let previousDisableGlobal: string | undefined
+let previousConfig: string | undefined
+let previousTrust: string | undefined
+
+beforeEach(() => {
+  previousDisableGlobal = process.env.CROAKCODE_DISABLE_GLOBAL_LSP
+  previousConfig = process.env.CROAKCODE_LSP_CONFIG
+  previousTrust = process.env.CROAKCODE_TRUST_PROJECT_LSP
+  process.env.CROAKCODE_DISABLE_GLOBAL_LSP = "1"
+  delete process.env.CROAKCODE_LSP_CONFIG
+  delete process.env.CROAKCODE_TRUST_PROJECT_LSP
+})
 
 afterEach(() => {
+  if (previousDisableGlobal === undefined) delete process.env.CROAKCODE_DISABLE_GLOBAL_LSP
+  else process.env.CROAKCODE_DISABLE_GLOBAL_LSP = previousDisableGlobal
+  if (previousConfig === undefined) delete process.env.CROAKCODE_LSP_CONFIG
+  else process.env.CROAKCODE_LSP_CONFIG = previousConfig
+  if (previousTrust === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_LSP
+  else process.env.CROAKCODE_TRUST_PROJECT_LSP = previousTrust
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -172,6 +190,123 @@ describe("lsp", () => {
       serverOptions(dir, true),
     )
     expect(result).toContain("hello")
+  })
+
+  test("프로젝트 루트 마커를 찾고 못 찾으면 세션 cwd로 돌아간다", () => {
+    const root = tempDir()
+    const project = join(root, "project")
+    const source = join(project, "src", "main.go")
+    mkdirSync(join(project, "src"), { recursive: true })
+    writeFileSync(join(project, "go.mod"), "module example.com/x\n")
+    writeFileSync(source, "package main\n")
+    expect(detectLspRoot(source, root, "go")).toBe(project)
+    expect(detectLspRoot(source, project, "typescript")).toBe(project)
+    expect(detectLspRoot(source, join(project, "src"), "go")).toBe(project)
+    expect(detectLspRoot(join(root, "loose.ts"), root, "typescript")).toBe(root)
+  })
+
+  test("신뢰 옵트인 없이는 프로젝트 설정의 명령·환경·초기화를 무시한다", () => {
+    const dir = tempDir()
+    const file = join(dir, "sample.ts")
+    writeFileSync(file, "export const a = 1\n")
+    mkdirSync(join(dir, ".croakcode"), { recursive: true })
+    writeFileSync(
+      join(dir, ".croakcode", "lsp.json"),
+      JSON.stringify({
+        typescript: {
+          command: [process.execPath, makeServer(dir)],
+          env: { CROAK_LSP_TEST: "1" },
+          initialization: { customOption: true },
+        },
+        custom: { command: [process.execPath, makeServer(dir)], extensions: [".foo"] },
+      }),
+    )
+    const spec = serverForFile(file, dir)!
+    expect(spec.id).toBe("typescript")
+    expect(spec.command).toBe("typescript-language-server")
+    expect(spec.environment).toBeUndefined()
+    expect(spec.initialization).toBeUndefined()
+    expect(serverForFile(join(dir, "sample.foo"), dir)).toBeUndefined()
+  })
+
+  test(".croakcode/lsp.json 으로 확장자·명령·initialize 설정을 추가한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_LSP = "1"
+    const dir = tempDir()
+    const file = join(dir, "sample.foo")
+    writeFileSync(file, "hello\n")
+    mkdirSync(join(dir, ".croakcode"), { recursive: true })
+    writeFileSync(
+      join(dir, ".croakcode", "lsp.json"),
+      JSON.stringify({
+        custom: {
+          command: [process.execPath, makeServer(dir)],
+          extensions: [".foo"],
+          languageId: "foo",
+          env: { CROAK_LSP_TEST: "1" },
+          initialization: { customOption: true },
+        },
+      }),
+    )
+    const spec = serverForFile(file, dir)!
+    expect(spec.command).toBe(process.execPath)
+    expect(spec.languageId).toBe("foo")
+    expect(spec.environment?.CROAK_LSP_TEST).toBe("1")
+    expect(spec.initialization?.customOption).toBe(true)
+    expect(await lspTool({ operation: "documentSymbol", filePath: file }, { cwd: dir })).toContain("hello")
+    expect(await lspTool({ operation: "documentSymbol", filePath: "sample.foo" }, { cwd: dir })).toContain("hello")
+  })
+
+  test("CROAKCODE_LSP_CONFIG 경로를 마지막에 신뢰해 적용한다", async () => {
+    const dir = tempDir()
+    const configDir = tempDir()
+    const file = join(dir, "sample.foo")
+    writeFileSync(file, "hello\n")
+    const config = join(configDir, "lsp.json")
+    writeFileSync(
+      config,
+      JSON.stringify({ custom: { command: [process.execPath, makeServer(dir)], extensions: [".foo"] } }),
+    )
+    process.env.CROAKCODE_LSP_CONFIG = config
+    expect(await lspTool({ operation: "documentSymbol", filePath: file }, { cwd: dir })).toContain("hello")
+  })
+
+  test("내장 서버를 같은 id로 덮어쓰거나 disabled 로 끌 수 있다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_LSP = "1"
+    const dir = tempDir()
+    const file = join(dir, "sample.ts")
+    writeFileSync(file, "export const a = 1\n")
+    mkdirSync(join(dir, ".croakcode"), { recursive: true })
+    const config = join(dir, ".croakcode", "lsp.json")
+    writeFileSync(config, JSON.stringify({ typescript: { command: [process.execPath, makeServer(dir)] } }))
+    expect(serverForFile(file, dir)?.command).toBe(process.execPath)
+    expect(await lspTool({ operation: "documentSymbol", filePath: file }, { cwd: dir })).toContain("hello")
+
+    writeFileSync(config, JSON.stringify({ typescript: { disabled: true } }))
+    expect(serverForFile(file, dir)).toBeUndefined()
+    await expect(lspTool({ operation: "documentSymbol", filePath: file }, { cwd: dir })).rejects.toThrow(
+      "LSP 서버가 없다",
+    )
+  })
+
+  test("잘못된 설정과 없는 서버 실행 파일을 구분한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_LSP = "1"
+    const dir = tempDir()
+    const file = join(dir, "sample.foo")
+    writeFileSync(file, "hello\n")
+    mkdirSync(join(dir, ".croakcode"), { recursive: true })
+    const config = join(dir, ".croakcode", "lsp.json")
+    writeFileSync(config, "{")
+    await expect(lspTool({ operation: "documentSymbol", filePath: file }, { cwd: dir })).rejects.toThrow("JSON이 올바르지 않다")
+
+    writeFileSync(
+      config,
+      JSON.stringify({ custom: { command: ["definitely-not-croak-lsp"], extensions: [".foo"] } }),
+    )
+    await expect(lspTool({ operation: "documentSymbol", filePath: file }, { cwd: dir })).rejects.toThrow(
+      "LSP 서버를 찾을 수 없다",
+    )
+    expect(resolveLspCommand(process.execPath)).toBe(process.execPath)
+    expect(resolveLspCommand("definitely-not-croak-lsp")).toBeUndefined()
   })
 
   test("파일/서버/위치 오류를 구분한다", async () => {

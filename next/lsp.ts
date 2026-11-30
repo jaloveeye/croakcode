@@ -1,13 +1,16 @@
 /**
  * 로컬 LSP 서버에 코드 인텔리전스를 요청하는 `lsp` 도구.
  *
- * 서버 명령은 파일 확장자별 고정 표에서만 고르고, 셸을 거치지 않는다.
+ * 서버 명령은 내장 표와 사용자 설정에서 고르고, 셸을 거치지 않는다. 프로젝트 설정의
+ * 임의 명령·환경·초기화 값은 신뢰 옵트인 없이는 무시한다.
  * 요청마다 서버를 띄워 initialize → didOpen → 요청 → 종료 순서로 처리한다.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { existsSync, lstatSync, readFileSync, statSync } from "node:fs"
-import { basename, extname } from "node:path"
+import { accessSync, constants, existsSync, lstatSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import { configDir } from "./auth"
 
 
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -37,7 +40,14 @@ export type LspArgs = {
   query?: string
 }
 
-type ServerSpec = { command: string; args: string[]; languageId: string }
+type ServerSpec = {
+  id: string
+  command: string
+  args: string[]
+  languageId: string
+  environment?: Record<string, string>
+  initialization?: Record<string, unknown>
+}
 
 export type LspOptions = {
   server?: ServerSpec
@@ -59,28 +69,28 @@ function fail(code: string, message: string): never {
 }
 
 const SERVERS: Record<string, ServerSpec> = {
-  ".ts": { command: "typescript-language-server", args: ["--stdio"], languageId: "typescript" },
-  ".tsx": { command: "typescript-language-server", args: ["--stdio"], languageId: "typescriptreact" },
-  ".js": { command: "typescript-language-server", args: ["--stdio"], languageId: "javascript" },
-  ".jsx": { command: "typescript-language-server", args: ["--stdio"], languageId: "javascriptreact" },
-  ".mjs": { command: "typescript-language-server", args: ["--stdio"], languageId: "javascript" },
-  ".cjs": { command: "typescript-language-server", args: ["--stdio"], languageId: "javascript" },
-  ".py": { command: "pyright-langserver", args: ["--stdio"], languageId: "python" },
-  ".pyi": { command: "pyright-langserver", args: ["--stdio"], languageId: "python" },
-  ".go": { command: "gopls", args: [], languageId: "go" },
-  ".rs": { command: "rust-analyzer", args: [], languageId: "rust" },
-  ".c": { command: "clangd", args: [], languageId: "c" },
-  ".h": { command: "clangd", args: [], languageId: "c" },
-  ".cc": { command: "clangd", args: [], languageId: "cpp" },
-  ".cpp": { command: "clangd", args: [], languageId: "cpp" },
-  ".hpp": { command: "clangd", args: [], languageId: "cpp" },
-  ".lua": { command: "lua-language-server", args: [], languageId: "lua" },
-  ".json": { command: "vscode-json-language-server", args: ["--stdio"], languageId: "json" },
-  ".jsonc": { command: "vscode-json-language-server", args: ["--stdio"], languageId: "jsonc" },
-  ".yaml": { command: "yaml-language-server", args: ["--stdio"], languageId: "yaml" },
-  ".yml": { command: "yaml-language-server", args: ["--stdio"], languageId: "yaml" },
-  ".html": { command: "vscode-html-language-server", args: ["--stdio"], languageId: "html" },
-  ".css": { command: "vscode-css-language-server", args: ["--stdio"], languageId: "css" },
+  ".ts": { id: "typescript", command: "typescript-language-server", args: ["--stdio"], languageId: "typescript" },
+  ".tsx": { id: "typescript", command: "typescript-language-server", args: ["--stdio"], languageId: "typescriptreact" },
+  ".js": { id: "typescript", command: "typescript-language-server", args: ["--stdio"], languageId: "javascript" },
+  ".jsx": { id: "typescript", command: "typescript-language-server", args: ["--stdio"], languageId: "javascriptreact" },
+  ".mjs": { id: "typescript", command: "typescript-language-server", args: ["--stdio"], languageId: "javascript" },
+  ".cjs": { id: "typescript", command: "typescript-language-server", args: ["--stdio"], languageId: "javascript" },
+  ".py": { id: "python", command: "pyright-langserver", args: ["--stdio"], languageId: "python" },
+  ".pyi": { id: "python", command: "pyright-langserver", args: ["--stdio"], languageId: "python" },
+  ".go": { id: "go", command: "gopls", args: [], languageId: "go" },
+  ".rs": { id: "rust", command: "rust-analyzer", args: [], languageId: "rust" },
+  ".c": { id: "clangd", command: "clangd", args: [], languageId: "c" },
+  ".h": { id: "clangd", command: "clangd", args: [], languageId: "c" },
+  ".cc": { id: "clangd", command: "clangd", args: [], languageId: "cpp" },
+  ".cpp": { id: "clangd", command: "clangd", args: [], languageId: "cpp" },
+  ".hpp": { id: "clangd", command: "clangd", args: [], languageId: "cpp" },
+  ".lua": { id: "lua", command: "lua-language-server", args: [], languageId: "lua" },
+  ".json": { id: "json", command: "vscode-json-language-server", args: ["--stdio"], languageId: "json" },
+  ".jsonc": { id: "json", command: "vscode-json-language-server", args: ["--stdio"], languageId: "jsonc" },
+  ".yaml": { id: "yaml", command: "yaml-language-server", args: ["--stdio"], languageId: "yaml" },
+  ".yml": { id: "yaml", command: "yaml-language-server", args: ["--stdio"], languageId: "yaml" },
+  ".html": { id: "html", command: "vscode-html-language-server", args: ["--stdio"], languageId: "html" },
+  ".css": { id: "css", command: "vscode-css-language-server", args: ["--stdio"], languageId: "css" },
 }
 
 function readSource(filePath: string): string {
@@ -97,9 +107,288 @@ function readSource(filePath: string): string {
   }
 }
 
-/** 파일 확장자에 맞는 LSP 서버를 고른다. 없으면 undefined. */
-export function serverForFile(filePath: string): ServerSpec | undefined {
-  return SERVERS[extname(filePath).toLowerCase()]
+type LspConfigEntry = {
+  disabled?: boolean
+  command?: string[]
+  extensions?: string[]
+  languageId?: string
+  environment?: Record<string, string>
+  initialization?: Record<string, unknown>
+}
+
+type LspConfig = {
+  disabledAll: boolean
+  entries: Record<string, LspConfigEntry>
+  files: string[]
+}
+
+const CONFIG_MAX_BYTES = 64 * 1024
+const SERVER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+const ROOT_MARKERS: Record<string, string[]> = {
+  typescript: ["tsconfig.json", "jsconfig.json", "package.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock"],
+  python: ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "poetry.lock"],
+  go: ["go.mod", "go.work"],
+  rust: ["Cargo.toml", "rust-project.json"],
+  clangd: ["compile_commands.json", "CMakeLists.txt", ".clangd"],
+  lua: [".luarc.json"],
+  json: ["package.json"],
+  yaml: [".git"],
+  html: [".git"],
+  css: [".git"],
+}
+
+const INSTALL_HINTS: Record<string, string> = {
+  typescript: "npm i -g typescript-language-server typescript",
+  python: "npm i -g pyright (또는 pip install pyright)",
+  go: "go install golang.org/x/tools/gopls@latest",
+  rust: "rustup component add rust-analyzer",
+  clangd: "apt install clangd (또는 brew install llvm)",
+  lua: "설치 안내: https://github.com/LuaLS/lua-language-server",
+  json: "npm i -g vscode-langservers-extracted",
+  yaml: "npm i -g yaml-language-server",
+  html: "npm i -g vscode-langservers-extracted",
+  css: "npm i -g vscode-langservers-extracted",
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function readConfigFile(file: string): unknown {
+  const stat = lstatSync(file)
+  if (stat.isSymbolicLink() || !stat.isFile()) fail("config_invalid", `LSP 설정이 일반 파일이 아니다: ${file}`)
+  if (stat.size > CONFIG_MAX_BYTES) fail("config_invalid", `LSP 설정이 너무 크다: ${file}`)
+  const bytes = readFileSync(file)
+  if (bytes.includes(0)) fail("config_invalid", `LSP 설정에 NUL 문자가 있다: ${file}`)
+  let text: string
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  } catch {
+    fail("config_invalid", `LSP 설정을 UTF-8로 읽을 수 없다: ${file}`)
+  }
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    fail("config_invalid", `LSP 설정 JSON이 올바르지 않다: ${file} (${(error as Error).message})`)
+  }
+}
+
+function parseEntry(id: string, raw: unknown, file: string): LspConfigEntry {
+  if (!SERVER_ID_RE.test(id)) fail("config_invalid", `LSP 서버 id가 올바르지 않다: ${id} (${file})`)
+  if (!isRecord(raw)) fail("config_invalid", `LSP 설정 항목이 객체가 아니다: ${id} (${file})`)
+  const entry: LspConfigEntry = {}
+  if (raw.disabled !== undefined) {
+    if (typeof raw.disabled !== "boolean") fail("config_invalid", `disabled 는 불리언이어야 한다: ${id} (${file})`)
+    entry.disabled = raw.disabled
+  }
+  if (raw.command !== undefined) {
+    if (!Array.isArray(raw.command) || raw.command.length === 0) {
+      fail("config_invalid", `command 는 비어 있지 않은 문자열 배열이어야 한다: ${id} (${file})`)
+    }
+    entry.command = raw.command.map((part) => {
+      if (typeof part !== "string" || !part.trim() || part.includes("\0")) {
+        fail("config_invalid", `command 인자가 올바르지 않다: ${id} (${file})`)
+      }
+      return part
+    })
+  }
+  if (raw.extensions !== undefined) {
+    if (!Array.isArray(raw.extensions) || raw.extensions.length === 0) {
+      fail("config_invalid", `extensions 는 비어 있지 않은 배열이어야 한다: ${id} (${file})`)
+    }
+    entry.extensions = raw.extensions.map((value) => {
+      if (typeof value !== "string" || !value.trim() || value.includes("\0") || value.includes("/")) {
+        fail("config_invalid", `확장자가 올바르지 않다: ${id} (${file})`)
+      }
+      const extension = value.trim().toLowerCase()
+      return extension.startsWith(".") ? extension : `.${extension}`
+    })
+  }
+  if (raw.languageId !== undefined) {
+    if (typeof raw.languageId !== "string" || !raw.languageId.trim()) {
+      fail("config_invalid", `languageId 가 올바르지 않다: ${id} (${file})`)
+    }
+    entry.languageId = raw.languageId.trim()
+  }
+  const rawEnvironment = raw.env
+  if (rawEnvironment !== undefined) {
+    if (!isRecord(rawEnvironment)) fail("config_invalid", `env 는 객체여야 한다: ${id} (${file})`)
+    const environment: Record<string, string> = {}
+    for (const [key, value] of Object.entries(rawEnvironment)) {
+      if (typeof value !== "string" || value.includes("\0")) {
+        fail("config_invalid", `env 값은 문자열이어야 한다: ${id} (${file})`)
+      }
+      environment[key] = value
+    }
+    entry.environment = environment
+  }
+  if (raw.initialization !== undefined) {
+    if (!isRecord(raw.initialization)) fail("config_invalid", `initialization 은 객체여야 한다: ${id} (${file})`)
+    entry.initialization = { ...raw.initialization }
+  }
+  if (entry.disabled === undefined && !entry.command && !entry.extensions) {
+    fail("config_invalid", `command 또는 extensions 가 필요하다: ${id} (${file})`)
+  }
+  return entry
+}
+
+type ConfigFile = { file: string; trusted: boolean }
+
+function globalConfigFiles(): string[] {
+  const home = homedir()
+  const files = [join(home, ".config", "croakcode", "lsp.json"), join(home, ".croakcode", "lsp.json")]
+  if (process.env.CROAK_CONFIG_DIR) files.push(join(configDir(), "lsp.json"))
+  return files
+}
+
+function configFiles(cwd: string): ConfigFile[] {
+  const files: ConfigFile[] = []
+  const env = process.env
+  if (env["CROAKCODE_DISABLE_GLOBAL_LSP"] !== "1") {
+    for (const file of globalConfigFiles()) files.push({ file, trusted: true })
+  }
+  files.push({ file: join(cwd, ".opencode", "lsp.json"), trusted: false })
+  const ancestors: string[] = []
+  let dir = resolve(cwd)
+  while (true) {
+    ancestors.push(join(dir, ".croakcode", "lsp.json"))
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  for (const file of ancestors.reverse()) {
+    if (!files.some((item) => item.file === file)) files.push({ file, trusted: false })
+  }
+  const explicit = env["CROAKCODE_LSP_CONFIG"]
+  if (explicit) {
+    const file = isAbsolute(explicit) ? explicit : resolve(cwd, explicit)
+    if (!files.some((item) => item.file === file)) files.push({ file, trusted: true })
+  }
+  return files
+}
+
+function projectConfigTrusted(): boolean {
+  return process.env.CROAKCODE_TRUST_PROJECT_LSP === "1"
+}
+
+/** 신뢰하지 않는 프로젝트 설정에서는 프로세스 실행에 영향을 주는 값을 버린다. */
+function restrictProjectEntry(entry: LspConfigEntry): LspConfigEntry {
+  const restricted: LspConfigEntry = {}
+  if (entry.disabled !== undefined) restricted.disabled = entry.disabled
+  if (entry.languageId !== undefined) restricted.languageId = entry.languageId
+  return restricted
+}
+
+/** `.croakcode/lsp.json` 등에서 서버 재정의를 읽는다. 잘못된 설정은 LspError 로 알린다. */
+export function loadLspConfig(cwd = process.cwd()): LspConfig {
+  const config: LspConfig = { disabledAll: false, entries: {}, files: [] }
+  const trustProject = projectConfigTrusted()
+  for (const { file, trusted } of configFiles(cwd)) {
+    if (!existsSync(file)) continue
+    const raw = readConfigFile(file)
+    config.files.push(file)
+    if (typeof raw === "boolean") {
+      if (!raw) config.disabledAll = true
+      continue
+    }
+    if (!isRecord(raw)) fail("config_invalid", `LSP 설정은 객체 또는 불리언이어야 한다: ${file}`)
+    for (const [id, value] of Object.entries(raw)) {
+      const parsed = parseEntry(id, value, file)
+      const entry = trusted || trustProject ? parsed : restrictProjectEntry(parsed)
+      if (Object.keys(entry).length === 0) continue
+      config.entries[id] = { ...config.entries[id], ...entry }
+    }
+  }
+  return config
+}
+
+function specFromEntry(id: string, entry: LspConfigEntry, fallbackLanguageId: string): ServerSpec {
+  const command = entry.command ?? []
+  return {
+    id,
+    command: command[0]!,
+    args: command.slice(1),
+    languageId: entry.languageId ?? fallbackLanguageId,
+    environment: entry.environment,
+    initialization: entry.initialization,
+  }
+}
+
+/** 파일 확장자와 설정을 반영해 LSP 서버를 고른다. 없거나 비활성화면 undefined. */
+export function serverForFile(filePath: string, cwd = process.cwd()): ServerSpec | undefined {
+  const config = loadLspConfig(cwd)
+  if (config.disabledAll) return undefined
+  const extension = extname(filePath).toLowerCase()
+  const builtin = SERVERS[extension]
+  if (builtin) {
+    const entry = config.entries[builtin.id]
+    if (!entry?.disabled) {
+      if (entry?.command) return specFromEntry(builtin.id, entry, builtin.languageId)
+      return builtin
+    }
+  }
+  for (const [id, entry] of Object.entries(config.entries)) {
+    if (entry.disabled || !entry.command) continue
+    if (!entry.extensions?.includes(extension)) continue
+    return specFromEntry(id, entry, extension.replace(/^\./, "") || "plaintext")
+  }
+  return undefined
+}
+
+/** 파일에서 위로 올라가 프로젝트 루트 마커를 찾는다. 못 찾으면 세션 cwd(안에 있을 때)를 쓴다. */
+export function detectLspRoot(filePath: string, cwd = process.cwd(), id?: string): string {
+  const absoluteFile = resolve(filePath)
+  const absoluteCwd = resolve(cwd)
+  const rel = relative(absoluteCwd, absoluteFile)
+  const inside = rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
+  const fallback = inside ? absoluteCwd : dirname(absoluteFile)
+  const markers = (id ? ROOT_MARKERS[id] : undefined) ?? [".git"]
+  let dir = dirname(absoluteFile)
+  while (true) {
+    if (markers.some((marker) => existsSync(join(dir, marker)))) return dir
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return fallback
+}
+
+function executable(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false
+    accessSync(file, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** PATH 에서 실행 파일을 찾는다. 셸을 쓰지 않고 절대 경로만 돌려준다. */
+export function resolveLspCommand(command: string, cwd = process.cwd()): string | undefined {
+  const hasSeparator = command.includes("/") || command.includes("\\")
+  if (hasSeparator) {
+    const file = isAbsolute(command) ? command : resolve(cwd, command)
+    return executable(file) ? file : undefined
+  }
+  const env = process.env
+  const extensions =
+    process.platform === "win32"
+      ? (env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM").split(";").map((item) => item.toLowerCase())
+      : [""]
+  for (const dir of (env["PATH"] ?? "").split(delimiter)) {
+    if (!dir) continue
+    for (const extension of extensions) {
+      const file = join(dir, command + extension)
+      if (executable(file)) return file
+    }
+  }
+  return undefined
+}
+
+function installHint(id: string): string {
+  const hint = INSTALL_HINTS[id]
+  return hint ? ` 설치: ${hint}` : ""
 }
 
 type JsonRpcMessage = {
@@ -122,14 +411,21 @@ class LspClient {
     return this.folders
   }
 
-  constructor(command: string, args: string[], cwd: string, private timeoutMs: number) {
+  constructor(
+    command: string,
+    args: string[],
+    cwd: string,
+    private timeoutMs: number,
+    private environment?: Record<string, string>,
+    private initialization?: Record<string, unknown>,
+  ) {
     this.folders = [{ uri: pathToFileURL(cwd).href, name: basename(cwd) }]
     try {
       this.child = spawn(command, args, {
         cwd,
         shell: false,
         stdio: ["pipe", "pipe", "pipe"],
-        env: process.env,
+        env: { ...process.env, ...(environment ?? {}) },
       }) as ChildProcessWithoutNullStreams
     } catch {
       fail("server_missing", "사용 가능한 LSP 서버가 없다")
@@ -333,14 +629,17 @@ function isEmptyResult(result: unknown): boolean {
 /** LSP 요청을 수행하고 JSON 결과를 모델용 텍스트로 만든다. */
 export async function lspTool(args: LspArgs, options: LspOptions = {}): Promise<string> {
   if (!LSP_OPERATIONS.includes(args.operation)) fail("operation_invalid", "지원하지 않는 LSP operation 이다")
-  const filePath = (args.filePath ?? "").trim()
-  if (!filePath) fail("path_invalid", "filePath가 비어 있다")
-  if (!existsSync(filePath)) fail("file_missing", `파일을 찾을 수 없다: ${filePath}`)
-  const spec = options.server ?? serverForFile(filePath)
+  const requestedPath = (args.filePath ?? "").trim()
+  if (!requestedPath) fail("path_invalid", "filePath가 비어 있다")
+  const cwd = options.cwd ?? process.cwd()
+  const filePath = isAbsolute(requestedPath) ? requestedPath : resolve(cwd, requestedPath)
+  if (!existsSync(filePath)) fail("file_missing", `파일을 찾을 수 없다: ${requestedPath}`)
+  const spec = options.server ?? serverForFile(filePath, cwd)
   if (!spec) fail("server_missing", "이 파일 형식에 사용할 LSP 서버가 없다")
   if (args.query !== undefined && typeof args.query !== "string") fail("query_invalid", "query는 문자열이어야 한다")
+  const command = resolveLspCommand(spec.command, cwd)
+  if (!command) fail("server_missing", `LSP 서버를 찾을 수 없다: ${spec.command}.${installHint(spec.id)}`)
   const pos = POSITION_OPERATIONS.has(args.operation) ? position(args) : { line: 0, character: 0 }
-  const cwd = options.cwd ?? process.cwd()
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   let content: string
   try {
@@ -349,14 +648,15 @@ export async function lspTool(args: LspArgs, options: LspOptions = {}): Promise<
     fail("file_unreadable", (error as Error).message)
   }
 
-  const client = new LspClient(spec.command, spec.args, cwd, timeoutMs)
+  const root = detectLspRoot(filePath, cwd, spec.id)
+  const client = new LspClient(command, spec.args, root, timeoutMs, spec.environment, spec.initialization)
   const uri = pathToFileURL(filePath).href
   try {
     await client.request("initialize", {
       processId: process.pid,
       clientInfo: { name: "croakcode-next" },
-      rootUri: pathToFileURL(cwd).href,
-      rootPath: cwd,
+      rootUri: pathToFileURL(root).href,
+      rootPath: root,
       workspaceFolders: client.workspaceFolders,
       capabilities: {
         textDocument: {
@@ -371,6 +671,7 @@ export async function lspTool(args: LspArgs, options: LspOptions = {}): Promise<
         workspace: { symbol: {}, workspaceFolders: true },
         general: { positionEncodings: ["utf-16"] },
       },
+      initializationOptions: spec.initialization ? { ...spec.initialization } : undefined,
     })
     client.notify("initialized", {})
     client.notify("textDocument/didOpen", {

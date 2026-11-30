@@ -47,6 +47,12 @@ describe("agents", () => {
     }
   })
 
+  test("개발 제한 역할은 셸·위임과 함께 LSP 실행도 금지한다", () => {
+    const agent = resolveAgent("developer-restricted")
+    for (const tool of ["shell", "task", "lsp"]) expect(agentAllows(agent, tool)).toBe(false)
+    expect(agentAllows(agent, "read")).toBe(true)
+  })
+
   test("위임 가능 여부는 역할과 깊이 상한을 함께 본다", () => {
     const orchestrator = resolveAgent("orchestrator")
     expect(canDelegate(orchestrator, 0)).toBe(true)

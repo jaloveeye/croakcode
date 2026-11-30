@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Unit tests (next)
+        run: bun run test:next
+
+      - name: Unit tests (existing suite)
+        run: bun run test
+
+      - name: Build next binary
+        run: bun run build:next
+
+      - name: TUI E2E (PTY)
+        run: python3 next/e2e-tui.py --bin ./dist/croakcode-next
