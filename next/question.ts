@@ -168,14 +168,25 @@ export function resolveQuestionAnswer(question: Question, raw: string): Resolved
   return { error: `선택지에 없는 답이다: ${answer}` }
 }
 
+export type AskedQuestion = {
+  question: string
+  header?: string
+  answer: string
+}
+
+export type AskOutcome =
+  | { error: string; text?: undefined; answers?: undefined }
+  | { error?: undefined; text: string; answers: AskedQuestion[] }
+
 /**
- * 질문을 순서대로 물어 최종 도구 결과 문자열을 만든다.
+ * 질문을 순서대로 물어 구조화된 응답과 도구 결과 문자열을 함께 만든다.
  * 선택지가 있는데 잘못 입력하면 두 번 더 다시 묻는다.
  */
-export async function askQuestions(raw: unknown, ask: Ask): Promise<string> {
+export async function askQuestionsOutcome(raw: unknown, ask: Ask): Promise<AskOutcome> {
   const parsed = parseQuestionArgs(raw)
-  if ("error" in parsed) return parsed.error
-  const answers: string[] = []
+  if ("error" in parsed) return { error: parsed.error }
+  const lines: string[] = []
+  const answers: AskedQuestion[] = []
   for (let index = 0; index < parsed.questions.length; index++) {
     const question = parsed.questions[index]!
     const base = formatQuestionPrompt(question, index, parsed.questions.length)
@@ -186,15 +197,22 @@ export async function askQuestions(raw: unknown, ask: Ask): Promise<string> {
       try {
         reply = await ask(prompt)
       } catch {
-        return "오류: 질문에 대한 응답을 받지 못했다"
+        return { error: "오류: 질문에 대한 응답을 받지 못했다" }
       }
       resolved = resolveQuestionAnswer(question, reply)
       if ("answer" in resolved) break
       prompt = `${base}\n(다시) ${resolved.error}`
     }
-    if (!resolved || "error" in resolved) return `오류: ${resolved?.error ?? "응답을 받지 못했다"}`
+    if (!resolved || "error" in resolved) return { error: `오류: ${resolved?.error ?? "응답을 받지 못했다"}` }
     const prefix = question.header ? `${question.header}: ` : ""
-    answers.push(`${index + 1}. ${prefix}${question.question} => ${resolved.answer}`)
+    lines.push(`${index + 1}. ${prefix}${question.question} => ${resolved.answer}`)
+    answers.push({ question: question.question, ...(question.header ? { header: question.header } : {}), answer: resolved.answer })
   }
-  return `사용자 응답:\n${answers.join("\n")}`
+  return { text: `사용자 응답:\n${lines.join("\n")}`, answers }
+}
+
+/** 질문 도구가 모델에 돌려줄 최종 문자열. */
+export async function askQuestions(raw: unknown, ask: Ask): Promise<string> {
+  const outcome = await askQuestionsOutcome(raw, ask)
+  return outcome.error ?? outcome.text
 }

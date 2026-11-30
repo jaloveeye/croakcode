@@ -40,7 +40,7 @@ import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
-import { askQuestions, type Ask } from "./question"
+import { askQuestionsOutcome, type Ask } from "./question"
 import { applyPatch, parsePatch } from "./patch"
 import {
   agentAllows,
@@ -72,6 +72,7 @@ const PERMISSION_TOOLS = [
   "skill",
   "repo_overview",
   "question",
+  "plan",
 ]
 
 /** 로그인 주소를 기본 브라우저로 연다. 실패해도 주소는 따로 출력한다. */
@@ -425,6 +426,19 @@ export const SESSION_TOOLS: unknown[] = [
   {
     type: "function",
     function: {
+      name: "plan",
+      description:
+        "계획을 마쳤을 때 구현 에이전트(orchestrator)로 전환할지 사용자에게 묻는다. planner 역할에서만 쓸 수 있고, 승인되면 이후 턴부터 파일 편집·셸 도구가 열린다.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "task",
       description: `하위 에이전트에게 작업을 위임하고 최종 텍스트만 돌려받는다(역할이 허용할 때, 최대 ${MAX_DELEGATION_DEPTH}단계). 하위 에이전트는 부모와 자기 역할의 공통 도구만 쓰고, 게이트·정책을 다시 통과한다.`,
       parameters: {
@@ -475,6 +489,8 @@ export function toolsForAgent(agent: AgentDefinition, depth = 0, includeSessionT
     if (!agentAllows(agent, name)) return false
     if (!includeSessionTools && SESSION_ONLY_TOOLS.includes(name)) return false
     if (name === "task" && !canDelegate(agent, depth)) return false
+    // plan 은 계획 에이전트가 구현 전환을 승인받을 때만 쓴다. 하위 에이전트에는 주지 않는다.
+    if (name === "plan" && (agent.name !== "planner" || depth > 0)) return false
     return true
   })
 }
@@ -670,9 +686,40 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     } catch {
       return "오류: 도구 인자가 JSON이 아니다"
     }
+    if (name === "plan") {
+      if (agent.name !== "planner" || depth > 0) return "오류: plan 도구는 planner 역할에서만 쓸 수 있다"
+      if (hasPolicyDeny(inbox.info.id, "plan")) return "오류: 로컬 정책이 plan 도구를 금지한다"
+      const outcome = await askQuestionsOutcome(
+        [
+          {
+            header: "구현 전환",
+            question: "계획이 완성되었다. 구현 에이전트(orchestrator)로 전환해 구현을 시작할까?",
+            custom: false,
+            options: [
+              { label: "예", description: "orchestrator로 전환하고 구현을 시작한다" },
+              { label: "아니오", description: "planner에 남아 계획을 더 다듬는다" },
+            ],
+          },
+        ],
+        askUser,
+      )
+      if (outcome.error) return outcome.error
+      if (outcome.answers[0]?.answer !== "예") return "사용자가 계획을 계속 다듬기를 선택했다."
+      const next = resolveAgent("orchestrator")
+      activeAgent = next
+      try {
+        options.onAgent?.(next.name)
+      } catch {
+        // 역할 저장 실패가 전환을 막지 않는다
+      }
+      emit(`에이전트: ${next.name} — ${next.description}`)
+      emit(`이 역할의 도구: ${toolsForAgent(next, 0).map(toolName).join(", ")}`)
+      return "사용자가 구현 전환을 승인했다. orchestrator 역할로 전환했으므로 다음 사용자 지시를 기다려라."
+    }
     if (name === "question") {
       if (hasPolicyDeny(inbox.info.id, "question")) return "오류: 로컬 정책이 question 도구를 금지한다"
-      return await askQuestions(args.questions, askUser)
+      const outcome = await askQuestionsOutcome(args.questions, askUser)
+      return outcome.error ?? outcome.text
     }
     if (name === "todowrite") {
       return await todoTool(args.todos)

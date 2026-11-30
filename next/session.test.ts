@@ -788,6 +788,57 @@ describe("question", () => {
   })
 })
 
+describe("plan", () => {
+  test("planner 가 plan 도구로 승인받아 orchestrator 로 전환한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const agents: string[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("plan", {})
+      return textEvents(index === 1 ? "계획을 마쳤다" : "구현을 시작한다")
+    })
+    const session = await openWith("plan", out, {
+      agent: "planner",
+      gate,
+      onAgent: (name) => agents.push(name),
+      ask: async () => "예",
+    })
+
+    await session.handleLine("계획을 세워")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("plan")
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("write")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("승인했다")
+    expect(agents).toEqual(["orchestrator"])
+    expect(out.join("")).toContain("에이전트: orchestrator")
+
+    await session.handleLine("이제 구현해")
+    expect(names(bodies[2] ?? { messages: [] })).toContain("write")
+    expect(names(bodies[2] ?? { messages: [] })).not.toContain("plan")
+    expect(out.join("")).toContain("구현을 시작한다")
+  })
+
+  test("거절하면 planner 에 남는다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const agents: string[] = []
+    const gate = scriptGate(bodies, (body, index) =>
+      index === 0 ? tool("plan", {}) : textEvents("계획을 더 다듬는다"),
+    )
+    const session = await openWith("plan-no", out, {
+      agent: "planner",
+      gate,
+      onAgent: (name) => agents.push(name),
+      ask: async () => "아니오",
+    })
+
+    await session.handleLine("계획을 세워")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("계속 다듬기")
+    expect(agents).toEqual([])
+    expect(out.join("")).not.toContain("에이전트: orchestrator")
+  })
+})
+
 describe("agent roles", () => {
   test("기본 역할은 orchestrator이고 시스템 프롬프트에 반영된다", async () => {
     const bodies: CapturedBody[] = []
@@ -802,6 +853,7 @@ describe("agent roles", () => {
     expect(bodies[0]?.messages[0]).toMatchObject({ role: "system" })
     expect(bodies[0]?.messages[0]?.content).toContain("orchestrator")
     expect(names(bodies[0] ?? { messages: [] })).toContain("task")
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("plan")
   })
 
   test("/agents 는 역할을 바꾸고 이후 도구와 시스템 프롬프트를 제한한다", async () => {
