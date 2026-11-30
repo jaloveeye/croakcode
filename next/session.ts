@@ -40,6 +40,7 @@ import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
+import { askQuestions, type Ask } from "./question"
 import { applyPatch, parsePatch } from "./patch"
 import {
   agentAllows,
@@ -70,6 +71,7 @@ const PERMISSION_TOOLS = [
   "webfetch",
   "skill",
   "repo_overview",
+  "question",
 ]
 
 /** 로그인 주소를 기본 브라우저로 연다. 실패해도 주소는 따로 출력한다. */
@@ -123,6 +125,8 @@ export type SessionOptions = {
   onAgent?: (name: string) => void
   /** 지정하면 라인 REPL 대신 전체화면 TUI로 출력/입력을 처리한다. */
   tui?: Tui
+  /** 테스트용: question 도구의 사용자 입력을 주입할 수 있다. */
+  ask?: Ask
 }
 
 
@@ -375,6 +379,52 @@ export const SESSION_TOOLS: unknown[] = [
   {
     type: "function",
     function: {
+      name: "question",
+      description:
+        "사용자에게 직접 묻고 선택지를 받는다. 꼭 필요한 결정·확인에만 쓰고, 가능한 한 선택지를 제공한다. 사용자의 응답을 기다리므로 대화가 멈춘다.",
+      parameters: {
+        type: "object",
+        properties: {
+          questions: {
+            type: "array",
+            minItems: 1,
+            maxItems: 5,
+            description: "순서대로 물을 질문(최대 5개)",
+            items: {
+              type: "object",
+              properties: {
+                question: { type: "string", description: "질문 본문" },
+                header: { type: "string", description: "선택: 짧은 제목" },
+                options: {
+                  type: "array",
+                  maxItems: 8,
+                  description: "선택지. 없으면 직접 입력만 받는다.",
+                  items: {
+                    type: "object",
+                    properties: {
+                      label: { type: "string", description: "선택지 라벨" },
+                      description: { type: "string", description: "선택: 선택지 설명" },
+                    },
+                    required: ["label"],
+                    additionalProperties: false,
+                  },
+                },
+                multiple: { type: "boolean", description: "선택: 복수 선택 허용" },
+                custom: { type: "boolean", description: "선택: 직접 입력 허용(기본 true)" },
+              },
+              required: ["question"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["questions"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "task",
       description: `하위 에이전트에게 작업을 위임하고 최종 텍스트만 돌려받는다(역할이 허용할 때, 최대 ${MAX_DELEGATION_DEPTH}단계). 하위 에이전트는 부모와 자기 역할의 공통 도구만 쓰고, 게이트·정책을 다시 통과한다.`,
       parameters: {
@@ -442,6 +492,38 @@ export type Session = {
   transcript(): string[]
 }
 
+type LineQueue = {
+  next(): Promise<string | null>
+  close(): void
+}
+
+/** readline 입력을 큐로 바꾼다. 도구가 질문하는 동안에도 다음 줄을 읽어 둘 수 있다. */
+function createLineQueue(input: NodeJS.ReadableStream): LineQueue {
+  const rl = createInterface({ input, terminal: false })
+  const buffered: string[] = []
+  const waiting: ((line: string | null) => void)[] = []
+  let done = false
+  rl.on("line", (line) => {
+    const waiter = waiting.shift()
+    if (waiter) waiter(line)
+    else buffered.push(line)
+  })
+  rl.on("close", () => {
+    done = true
+    for (const waiter of waiting.splice(0)) waiter(null)
+  })
+  return {
+    next() {
+      if (buffered.length > 0) return Promise.resolve(buffered.shift()!)
+      if (done) return Promise.resolve(null)
+      return new Promise((resolve) => waiting.push(resolve))
+    },
+    close() {
+      rl.close()
+    },
+  }
+}
+
 export async function startSession(options: SessionOptions): Promise<Session> {
   const cwd = options.cwd ?? process.cwd()
   const token = randomUUID()
@@ -467,6 +549,22 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     lines.push(line)
     if (options.tui) options.tui.writeLine(line)
     else options.output.write(`${line}\n`)
+  }
+
+  let lineQueue: LineQueue | null = null
+  let pendingQuestion: ((answer: string) => void) | null = null
+
+  /** TUI는 다음 handleLine 입력을, REPL은 입력 큐의 다음 줄을 질문 답으로 쓴다. */
+  const askUser = async (prompt: string): Promise<string> => {
+    for (const line of prompt.split("\n")) emit(line)
+    if (options.ask) return options.ask(prompt)
+    if (options.tui) {
+      return new Promise((resolve) => {
+        pendingQuestion = resolve
+      })
+    }
+    if (!lineQueue) return ""
+    return (await lineQueue.next()) ?? ""
   }
 
   const syncStatus = (activity?: "idle" | "busy") => {
@@ -571,6 +669,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       args = JSON.parse(call.function.arguments) as Record<string, unknown>
     } catch {
       return "오류: 도구 인자가 JSON이 아니다"
+    }
+    if (name === "question") {
+      if (hasPolicyDeny(inbox.info.id, "question")) return "오류: 로컬 정책이 question 도구를 금지한다"
+      return await askQuestions(args.questions, askUser)
     }
     if (name === "todowrite") {
       return await todoTool(args.todos)
@@ -1346,6 +1448,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const shutdown = async () => {
     if (stopping) return
     stopping = true
+    if (pendingQuestion) {
+      const resolve = pendingQuestion
+      pendingQuestion = null
+      resolve("")
+    }
+    lineQueue?.close()
     saveHeld(heldName, held)
     await inbox.close()
     resolveClosed()
@@ -1513,6 +1621,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const handleLine = async (raw: string): Promise<void> => {
     const line = raw.replace(/\r$/, "")
+    if (pendingQuestion) {
+      const resolve = pendingQuestion
+      pendingQuestion = null
+      resolve(line)
+      return
+    }
     const trimmed = line.trim()
     if (!trimmed) return
     if (trimmed[0] !== "/") {
@@ -1652,20 +1766,20 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   })
 
   let loop: Promise<void> = Promise.resolve()
-  let rl: ReturnType<typeof createInterface> | null = null
 
   if (options.tui) {
     // TUI가 입력을 대신 처리한다. /quit → shutdown 이 closed를 완료한다.
     loop = closed
   } else {
-    rl = createInterface({ input: options.input, terminal: false })
-    const lineReader = rl
+    const queue = createLineQueue(options.input)
+    lineQueue = queue
     loop = (async () => {
-      for await (const line of lineReader) {
+      while (!stopping) {
+        const line = await queue.next()
+        if (line === null) break
         await handleLine(line)
-        if (stopping) break
       }
-      lineReader.close()
+      queue.close()
       await shutdown()
     })()
   }
@@ -1680,7 +1794,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     },
     // 외부 신호(SIGINT 등)로 입력을 닫아 루프를 끝낸다.
     async interrupt() {
-      if (rl) rl.close()
+      lineQueue?.close()
       await shutdown()
       await loop
       await closed

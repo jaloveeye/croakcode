@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { startSession, type Session } from "./session"
 import type { Gate } from "./gate"
 import type { Message } from "./chat"
+import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 
 let root = ""
@@ -664,6 +665,7 @@ async function openWith(
     onAgent?: (name: string) => void
     history?: Message[]
     onReplace?: (messages: Message[]) => void
+    ask?: Ask
   },
 ): Promise<Session> {
   const session = await startSession({
@@ -676,10 +678,115 @@ async function openWith(
     history: options.history,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
+    ask: options.ask,
   })
   opened.push(session)
   return session
 }
+
+describe("question", () => {
+  test("질문 도구가 선택지를 보여주고 사용자 응답을 도구 결과로 돌려준다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = scriptGate(bodies, (body, index) =>
+      index === 0
+        ? tool("question", {
+            questions: [
+              {
+                header: "색상",
+                question: "어떤 색으로 할까?",
+                options: [{ label: "빨강" }, { label: "파랑", description: "차분함" }],
+              },
+            ],
+          })
+        : textEvents("선택을 반영했다"),
+    )
+    const session = await openWith("question", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "2"
+      },
+    })
+
+    await session.handleLine("색을 골라줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("question")
+    expect(prompts[0]).toContain("[질문 1/1] 색상")
+    expect(prompts[0]).toContain("2. 파랑 — 차분함")
+    expect(out.join("")).toContain("어떤 색으로 할까?")
+    const toolResult = bodies[1]?.messages.findLast((message) => message.role === "tool")
+    expect(toolResult?.content).toContain("=> 파랑")
+    expect(out.join("")).toContain("선택을 반영했다")
+  })
+
+  test("TUI는 다음 제출 줄을 질문 답으로 넘긴다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(`${line}\n`),
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const gate = scriptGate(bodies, (body, index) =>
+      index === 0
+        ? tool("question", {
+            questions: [{ question: "진행할까?", options: [{ label: "예" }, { label: "아니오" }], custom: false }],
+          })
+        : textEvents("진행한다"),
+    )
+    const session = await startSession({
+      name: "question-tui",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    const pending = session.handleLine("진행할까 물어봐")
+    for (let i = 0; i < 50 && !out.join("").includes("[질문 1/1]"); i++) await sleep(5)
+    await session.handleLine("1")
+    await pending
+
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("=> 예")
+    expect(out.join("")).toContain("진행한다")
+  })
+
+  test("REPL 입력 큐가 질문 답을 도구로 넘긴다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const input = new PassThrough()
+    const gate = scriptGate(bodies, (body, index) =>
+      index === 0
+        ? tool("question", {
+            questions: [{ question: "계속할까?", options: [{ label: "예" }, { label: "아니오" }], custom: false }],
+          })
+        : textEvents("계속한다"),
+    )
+    const session = await startSession({
+      name: "question-repl",
+      input: input as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+    })
+    opened.push(session)
+
+    input.write("계속할까 물어봐\n")
+    for (let i = 0; i < 50 && !out.join("").includes("[질문 1/1]"); i++) await sleep(5)
+    input.write("1\n")
+    for (let i = 0; i < 50 && !out.join("").includes("계속한다"); i++) await sleep(5)
+
+    expect(out.join("")).toContain("계속할까?")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("=> 예")
+  })
+})
 
 describe("agent roles", () => {
   test("기본 역할은 orchestrator이고 시스템 프롬프트에 반영된다", async () => {

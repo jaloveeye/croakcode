@@ -65,7 +65,8 @@
 | `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep` | △ |
 | `shell` | ✗ | ✅ argv 허용목록·60초·출력 16KB·permit | △ |
 | `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책) | △ |
-| `plan`, `question` | ✗ | ✗ | ✗ |
+| `plan` | ✗ | ✗ | ✗ |
+| `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
 | `skill` | ✗ | △ 프로젝트·전역 `SKILL.md` 탐색·`/skills`·시스템 프롬프트 | △ |
 | `lsp` | ✗ | ✗ | ✗ |
@@ -110,6 +111,10 @@
 스크립트와 깊이 1~6(기본 3)의 구조 트리를 최대 200줄까지 보여준다. 절대 경로·상위 경로·비밀 경로·심볼릭 링크
 디렉터리를 거부하며, `node_modules`/`dist`/`.git` 등은 건너뛴다. `/overview [디렉터리]`로 사용자가 직접 실행할 수 있다.
 캐시된 저장소 참조와 `repo_clone`은 아직 지원하지 않는다.
+
+`question`은 모델이 사용자에게 직접 묻고 응답을 도구 결과로 받는다. 질문은 1~5개, 선택지는 8개까지이며
+번호·라벨·직접 입력과 복수 선택(`multiple`)을 지원한다. REPL은 입력 큐에서 다음 줄을, TUI는 다음 제출 줄을 답으로
+넘겨 대화를 멈추지 않고 이어간다. 관리 정책이 `question`을 금지하면 실행하지 않는다.
 
 `apply_patch`는 upstream과 같은 `*** Begin Patch` … `*** End Patch` 형식만 받는다. `*** Add File:`,
 `*** Update File:`(+`*** Move to:`), `*** Delete File:`를 지원하고, 수정 hunk는 `@@` 컨텍스트와 `+`/`-`/공백
@@ -177,7 +182,7 @@
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **204 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact·timeline·계보 트리·새 세션 영속 단위 |
+| `bun run test:next` | **212 pass / 0 fail** | next CLI·store·fsafe·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·skill·overview·read·undo·compact·timeline·계보 트리·question·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
