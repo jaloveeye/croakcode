@@ -48,6 +48,19 @@ export const AGENTS: readonly AgentDefinition[] = [
     ].join(" "),
   },
   {
+    name: "general",
+    description: "명령·작업을 하위 에이전트로 실행한다(할 일 목록 제외).",
+    mode: "subagent",
+    deny: ["todowrite"],
+    ask: [],
+    prompt: [
+      "You are the general-purpose subagent. Work in the user's language. Respect existing permissions and project",
+      "instructions; do not circumvent policy. Never expose secrets. Complete the assigned command or task end to end",
+      "using the available tools. Report the final result concisely; do not ask the user for extra input unless a",
+      "question tool is available and the answer is required.",
+    ].join(" "),
+  },
+  {
     name: "planner",
     description: "파일을 바꾸지 않고 구현 계획과 검증 기준을 세운다.",
     mode: "all",

@@ -13,7 +13,7 @@ export type Message = {
   tool_call_id?: string
 }
 
-const MODEL = "croak"
+export const DEFAULT_MODEL = "croak"
 const TIMEOUT_MS = 90_000
 const MAX_BUFFER_BYTES = 512 * 1024
 
@@ -202,13 +202,13 @@ export async function completion(
   ids: { sid: string; rid: string },
   messages: Message[],
   first: boolean,
-  options?: { tools?: unknown[]; toolChoice?: unknown; expect?: "tool" | "stop" | "any" },
+  options?: { tools?: unknown[]; toolChoice?: unknown; expect?: "tool" | "stop" | "any"; model?: string },
 ): Promise<{ text: string; calls: Call[] }> {
   const tools = options?.tools ?? TOOLS
   const toolChoice = options?.toolChoice ?? TOOL_CHOICE
   const expect = options?.expect ?? (first ? "tool" : "stop")
   const body: Record<string, unknown> = {
-    model: MODEL,
+    model: options?.model ?? DEFAULT_MODEL,
     stream: true,
     messages,
   }
@@ -261,6 +261,7 @@ export async function chatTurn(
   tools: unknown[],
   execute: (call: Call) => Promise<string>,
   maxRounds = 8,
+  model?: string,
 ): Promise<{ text: string; messages: Message[] }> {
   const history = [...messages]
   for (let round = 0; round < maxRounds; round++) {
@@ -268,6 +269,7 @@ export async function chatTurn(
       tools,
       toolChoice: "auto",
       expect: "any",
+      model,
     })
     const assistant: Message = {
       role: "assistant",

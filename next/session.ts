@@ -7,6 +7,7 @@ import { authorizeTool, openGate, type Gate } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { chatTurn, type Call, type Message } from "./chat"
+import { DEFAULT_MODEL, normalizeModelId } from "./models"
 import {
   editFileBounded,
   readFileBounded,
@@ -130,6 +131,8 @@ export type SessionOptions = {
   onReplace?: (messages: Message[]) => void
   /** 세션 에이전트 역할. 없으면 기본 역할(orchestrator)을 쓴다. */
   agent?: string
+  /** 세션에서 쓸 모델 별칭. 없으면 기본값(croak)을 쓴다. */
+  model?: string
   /** `/agents <역할>`로 역할을 바꿀 때 호출된다(이력 영속용). */
   onAgent?: (name: string) => void
   /** 지정하면 라인 REPL 대신 전체화면 TUI로 출력/입력을 처리한다. */
@@ -625,6 +628,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   } catch (error) {
     const code = (error as { code?: unknown }).code
     throw new SessionError(typeof code === "string" ? code : "agent_unknown", (error as Error).message)
+  }
+  let activeModel = DEFAULT_MODEL
+  if (options.model !== undefined) {
+    const model = normalizeModelId(options.model)
+    if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${options.model}`)
+    activeModel = model
   }
   const settings = loadSettings()
   let inbound: Inbound = settings.inbound
@@ -1327,7 +1336,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const chat = async (text: string): Promise<void> => {
+  const chat = async (text: string, model?: string): Promise<void> => {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
     redoStack.length = 0
     inbox.setStatus("busy")
@@ -1343,6 +1352,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         [{ role: "system", content: activeAgent.prompt + skillPrompt() }, ...conversation, user],
         toolsForAgent(activeAgent, 0),
         runTool(activeAgent, 0),
+        8,
+        model,
       )
       const produced = result.messages.slice(1 + before)
       history = result.messages.slice(1)
@@ -1857,10 +1868,85 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit(`되돌린 대화 ${restored.length}개 메시지를 복구했다.`)
   }
 
+  /** `subtask: true` 명령을 하위 에이전트로 실행하고 결과를 대화 이력에 남긴다. */
+  const runSubtaskCommand = async (command: Command, prompt: string, model: string): Promise<void> => {
+    let child: AgentDefinition
+    try {
+      child = resolveAgent(command.agent ?? "general")
+    } catch (error) {
+      emit(`오류: ${(error as Error).message}`)
+      return
+    }
+    const childSystem = [
+      child.prompt,
+      "",
+      `[명령 컨텍스트] 사용자가 /${command.name} 명령을 하위 에이전트로 실행했다.`,
+      "게이트 승인과 사용자 정책을 우회하지 말고, 최종 결과 텍스트만 돌려줘라.",
+      skillPrompt(),
+    ].join("\n")
+
+    redoStack.length = 0
+    inbox.setStatus("busy")
+    syncStatus("busy")
+    emit(`(명령 위임) /${command.name}: ${child.name}`)
+    try {
+      const result = await chatTurn(
+        getGate(),
+        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        [
+          { role: "system", content: childSystem },
+          { role: "user", content: prompt },
+        ],
+        toolsForAgent(child, 1, false),
+        runTool(child, 1),
+        CHILD_MAX_ROUNDS,
+        model,
+      )
+      const text = result.text.trim()
+      const messages: Message[] = [
+        { role: "user", content: `[명령 /${command.name}]\n${prompt}` },
+        { role: "assistant", content: text.length > 0 ? text : "(결과 없음)" },
+      ]
+      history = [...history.filter((message) => message.role !== "system"), ...messages]
+      if (options.onAppend) {
+        for (const message of messages) {
+          try {
+            options.onAppend(message)
+          } catch {
+            // 이력 저장 실패가 대화를 막지 않는다
+          }
+        }
+      }
+      const firstLine = text.split("\n")[0]?.slice(0, 120) || "(결과 없음)"
+      emit(`(명령 완료) /${command.name}: ${firstLine}`)
+      if (text) emitBlock(text)
+    } catch (error) {
+      const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
+      emit(`오류: /${command.name} 명령을 실행하지 못했다: ${reason}`)
+    } finally {
+      inbox.setStatus("idle")
+      syncStatus("idle")
+      await announceIdle()
+    }
+  }
+
   /** `/init`, `/review`, 사용자 명령을 프롬프트로 바꿔 현재 대화에 보낸다. */
   const runSlashCommand = async (name: string, argumentText: string): Promise<boolean> => {
     const command = getCommands().find((item) => item.name === name)
     if (!command) return false
+    let model: string | undefined
+    if (command.model !== undefined) {
+      model = normalizeModelId(command.model) ?? undefined
+      if (!model) {
+        emit(`오류: /${command.name} 명령의 모델 별칭이 올바르지 않다: ${command.model}`)
+        return true
+      }
+    }
+    const prompt = expandCommand(command.template, argumentText)
+    if (command.subtask) {
+      await runSubtaskCommand(command, prompt, model ?? activeModel)
+      return true
+    }
     let previous: AgentDefinition | null = null
     if (command.agent) {
       try {
@@ -1873,7 +1959,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
     }
     try {
-      await chat(expandCommand(command.template, argumentText))
+      await chat(prompt, model ?? activeModel)
     } finally {
       if (previous) activeAgent = previous
     }

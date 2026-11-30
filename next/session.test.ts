@@ -481,6 +481,64 @@ describe("slash command", () => {
     expect(user?.content).toContain("문서에 집중해")
   })
 
+  test("명령의 model 은 그 실행의 요청 본문에 반영된다", async () => {
+    const file = join(root, ".croakcode", "command", "fast.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\ndescription: 빠른 명령\nmodel: croak-small\n---\n빠르게 답해\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("빨리 답했다"))
+    const session = await openWith("command-model", [], { gate })
+
+    await session.handleLine("/fast")
+
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.model).toBe("croak-small")
+  })
+
+  test("subtask 명령은 하위 에이전트로 실행하고 결과를 대화 이력에 남긴다", async () => {
+    const file = join(root, ".croakcode", "command", "scan.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(
+      file,
+      "---\ndescription: 탐색 명령\nagent: explorer\nmodel: croak-small\nsubtask: true\n---\n$ARGUMENTS 를 찾아라\n",
+    )
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("찾은 파일: README.md"))
+    const out: string[] = []
+    const appended: Message[] = []
+    const session = await openWith("subtask-command", out, { gate, onAppend: (message) => appended.push(message) })
+
+    await session.handleLine("/scan 문서")
+
+    const text = out.join("")
+    expect(text).toContain("(명령 위임) /scan: explorer")
+    expect(text).toContain("(명령 완료) /scan: 찾은 파일: README.md")
+    expect(text).toContain("찾은 파일: README.md")
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.model).toBe("croak-small")
+    expect(bodies[0]?.messages.find((message) => message.role === "user")?.content).toBe("문서 를 찾아라")
+    expect(bodies[0]?.messages.find((message) => message.role === "system")?.content).toContain("[명령 컨텍스트]")
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("task")
+    expect(appended.map((message) => message.role)).toEqual(["user", "assistant"])
+    expect(appended[0]?.content).toContain("문서 를 찾아라")
+    expect(appended[1]?.content).toBe("찾은 파일: README.md")
+  })
+
+  test("잘못된 model 을 지정한 명령은 요청 없이 오류를 보여준다", async () => {
+    const file = join(root, ".croakcode", "command", "bad-model.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\nmodel: \"bad model!\"\n---\nHello\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("실행되면 안 된다"))
+    const out: string[] = []
+    const session = await openWith("bad-model-command", out, { gate })
+
+    await session.handleLine("/bad-model")
+
+    expect(out.join("")).toContain("모델 별칭이 올바르지 않다")
+    expect(bodies).toHaveLength(0)
+  })
+
   test("알 수 없는 에이전트를 지정한 명령은 대화 없이 오류를 보여준다", async () => {
     const file = join(root, ".croakcode", "command", "bad.md")
     mkdirSync(join(file, ".."), { recursive: true })
@@ -774,6 +832,7 @@ describe("session history", () => {
 })
 
 type CapturedBody = {
+  model?: string
   messages: Message[]
   tools?: Array<{ function?: { name?: string; description?: string } }>
 }
@@ -847,9 +906,11 @@ async function openWith(
   sink: string[],
   options: {
     agent?: string
+    model?: string
     gate: Gate
     onAgent?: (name: string) => void
     history?: Message[]
+    onAppend?: (message: Message) => void
     onReplace?: (messages: Message[]) => void
     ask?: Ask
   },
@@ -861,7 +922,9 @@ async function openWith(
     cwd: root,
     gate: options.gate,
     agent: options.agent,
+    model: options.model,
     history: options.history,
+    onAppend: options.onAppend,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
     ask: options.ask,
