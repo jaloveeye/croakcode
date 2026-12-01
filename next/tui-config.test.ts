@@ -1,17 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   EDITOR_ACTIONS,
   defaultKeybinds,
+  hexTo256,
   keyFromSequence,
+  loadThemeFiles,
   loadTuiConfig,
   matchAction,
   parseKeybind,
   parseTuiConfig,
   resolveTheme,
   stripJsonComments,
+  themeColorsFromJson,
 } from "./tui-config"
 
 const dirs: string[] = []
@@ -95,5 +98,85 @@ describe("tui-config 파일", () => {
 
   test("문자열 안의 //는 주석으로 지우지 않는다", () => {
     expect(stripJsonComments('{"url":"https://example.com"}')).toBe('{"url":"https://example.com"}')
+  })
+})
+
+describe("tui-config 사용자 테마", () => {
+  test("hex 색을 가장 가까운 256색으로 바꾼다", () => {
+    expect(hexTo256("#000000")).toBe(16)
+    expect(hexTo256("#fff")).toBe(231)
+    expect(hexTo256("#ff0000")).toBe(196)
+    expect(hexTo256("#00ff00")).toBe(46)
+    expect(hexTo256("not-a-color")).toBeUndefined()
+  })
+
+  test("업스트림 defs/theme 형식과 dark/light 변형을 읽는다", () => {
+    const raw = {
+      defs: { darkBg: "#000000", darkText: "#ffffff", accent: "#ff0000" },
+      theme: {
+        background: "darkBg",
+        text: "darkText",
+        primary: "accent",
+        diffAdded: "accent",
+        diffRemoved: { dark: "#000000", light: "#ffffff" },
+      },
+    }
+    const dark = themeColorsFromJson(raw, "dark")
+    expect(dark?.barBg).toBe(16)
+    expect(dark?.barName).toBe(231)
+    expect(dark?.title).toBe(196)
+    expect(dark?.diffAdd).toBe(196)
+    expect(dark?.diffDel).toBe(16)
+
+    const light = themeColorsFromJson(raw, "light")
+    expect(light?.diffDel).toBe(231)
+  })
+
+  test("themes/*.json 을 읽고 같은 이름의 내장 테마를 덮어쓴다", () => {
+    const dir = mkdtempSync(join(tmpdir(), "croak-tui-themes-"))
+    dirs.push(dir)
+    writeFileSync(join(dir, "custom.json"), JSON.stringify({ colors: { barBg: 1, diffAdd: 2 } }))
+    writeFileSync(join(dir, "opencode.json"), JSON.stringify({ colors: { barBg: 3 } }))
+
+    const themes = loadThemeFiles([dir])
+    expect(themes.custom?.barBg).toBe(1)
+    expect(themes.custom?.diffAdd).toBe(2)
+    expect(resolveTheme("custom", undefined, themes).name).toBe("custom")
+    expect(resolveTheme("custom", undefined, themes).barBg).toBe(1)
+    expect(resolveTheme("opencode", undefined, themes).barBg).toBe(3)
+  })
+
+  test("깨진 테마 파일은 건너뛴다", () => {
+    const dir = mkdtempSync(join(tmpdir(), "croak-tui-themes-"))
+    dirs.push(dir)
+    writeFileSync(join(dir, "broken.json"), "{")
+    writeFileSync(join(dir, "empty.json"), "{}")
+    expect(loadThemeFiles([dir])).toEqual({})
+  })
+
+  test("tui.json 옆 themes 디렉터리를 자동으로 읽는다", () => {
+    const dir = mkdtempSync(join(tmpdir(), "croak-tui-config-"))
+    dirs.push(dir)
+    mkdirSync(join(dir, "themes"))
+    writeFileSync(join(dir, "themes", "croak-test-theme.json"), JSON.stringify({ colors: { barBg: 5 } }))
+    const file = join(dir, "tui.json")
+    writeFileSync(file, JSON.stringify({ theme: "croak-test-theme" }))
+
+    const prev = process.env.CROAKCODE_TUI_CONFIG
+    process.env.CROAKCODE_TUI_CONFIG = file
+    try {
+      const config = loadTuiConfig(file)
+      expect(config.theme).toBe("croak-test-theme")
+      expect(config.themes["croak-test-theme"]?.barBg).toBe(5)
+    } finally {
+      if (prev === undefined) delete process.env.CROAKCODE_TUI_CONFIG
+      else process.env.CROAKCODE_TUI_CONFIG = prev
+    }
+  })
+
+  test("mode 와 mouse 설정을 읽는다", () => {
+    const config = parseTuiConfig({ mode: "light", mouse: false })
+    expect(config.mode).toBe("light")
+    expect(config.mouse).toBe(false)
   })
 })

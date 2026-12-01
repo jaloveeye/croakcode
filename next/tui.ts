@@ -22,6 +22,9 @@ const CURSOR_HIDE = `${ESC}?25l`
 const CURSOR_SHOW = `${ESC}?25h`
 const CLEAR = `${ESC}2J`
 const CLEAR_LINE = `${ESC}2K`
+const MOUSE_ON = `${ESC}?1000h${ESC}?1006h`
+const MOUSE_OFF = `${ESC}?1000l${ESC}?1006l`
+const MOUSE_RE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/
 const HOME = `${ESC}H`
 const REVERSE = `${ESC}7m`
 const RESET = `${ESC}0m`
@@ -93,6 +96,19 @@ function saveStash(file: string, entries: string[]): void {
   }
 }
 
+function mouseDisabled(): boolean {
+  const value = process.env.CROAKCODE_DISABLE_MOUSE?.trim().toLowerCase()
+  return Boolean(value && value !== "0" && value !== "false" && value !== "no")
+}
+
+function incompleteEscape(text: string): boolean {
+  if (text === "\x1b") return true
+  if (text.startsWith("\x1bO")) return text.length < 3
+  if (!text.startsWith("\x1b[")) return false
+  const rest = text.slice(2)
+  return rest.length === 0 || !/[\x40-\x7e]/.test(rest)
+}
+
 export type Tui = {
   /** 출력 라인을 로그에 추가하고 다시 그린다. */
   writeLine(line: string): void
@@ -118,20 +134,22 @@ export function createTui(
   const stashFile = options.stashFile ?? join(dataDir(), "prompt-stash.jsonl")
   const readClipboard = options.readClipboard ?? readClipboardImage
   const config = options.config ?? loadTuiConfig()
-  const theme = resolveTheme(config.theme, config.colors)
+  const theme = resolveTheme(config.theme, config.colors, config.themes)
   const keybinds = config.keybinds
   const state = {
-    theme: theme as Theme,
+    theme,
     width: stdout.columns || 80,
     height: stdout.rows || 24,
     status: { ...initial } as Status,
     log: [] as LogLine[],
+    logScroll: 0,
     input: "",
     cursor: 0,
     history: [] as string[],
     historyIdx: -1,
     stash: loadStash(stashFile),
     viewer: null as Viewer | null,
+    mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
     color: colorEnabled(stdout),
@@ -141,6 +159,8 @@ export function createTui(
   const write = (s: string) => stdout.write(s)
 
   const addLog = (line: string, diff = false) => {
+    // 사용자가 위로 스크롤해 읽는 중이면 보던 줄이 밀리지 않게 앵커를 유지한다.
+    if (state.logScroll > 0) state.logScroll += 1
     state.log.push({ text: line, diff })
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
     schedule()
@@ -184,8 +204,11 @@ export function createTui(
       rows.push(`${DIM}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
     } else {
       const bodyHeight = height - 3
-      const start = Math.max(0, state.log.length - bodyHeight)
-      const visible = state.log.slice(start)
+      const maxScroll = Math.max(0, state.log.length - bodyHeight)
+      state.logScroll = clamp(state.logScroll, 0, maxScroll)
+      const end = state.log.length - state.logScroll
+      const start = Math.max(0, end - bodyHeight)
+      const visible = state.log.slice(start, end)
       for (let i = 0; i < bodyHeight; i++) {
         const line = visible[i]
         rows.push(renderLine(line?.text ?? "", width, state.color, line?.diff ?? false, state.theme))
@@ -198,7 +221,7 @@ export function createTui(
       const attached = state.session?.attachments().length ?? 0
       const attachRaw = attached > 0 ? ` · 이미지 ${attached}` : ""
       rows.push(
-        `${DIM}${truncate(` Enter 전송${attachRaw} · /help · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+O 목록 · Ctrl+C`, width)}${RESET}`,
+        `${DIM}${truncate(` Enter 전송${attachRaw} · /help · PgUp/PgDn·휠 스크롤 · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+C`, width)}${RESET}`,
       )
     }
 
@@ -229,6 +252,7 @@ export function createTui(
     state.input = ""
     state.cursor = 0
     state.historyIdx = -1
+    state.logScroll = 0
     if (line.trim()) {
       // 직전 항목과 같으면 중복 저장하지 않는다(히스토리 재호출 대응).
       if (state.history[state.history.length - 1] !== line) {
@@ -369,6 +393,12 @@ export function createTui(
       case "history_next":
         historyNext()
         return
+      case "messages_page_up":
+        state.logScroll += Math.max(1, state.height - 3)
+        return
+      case "messages_page_down":
+        state.logScroll = Math.max(0, state.logScroll - Math.max(1, state.height - 3))
+        return
       case "image_paste":
         attachClipboard()
         return
@@ -398,6 +428,22 @@ export function createTui(
   let pending = ""
   const ESC_RE = /\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])/
 
+  const handleMouse = (sequence: string): boolean => {
+    const match = MOUSE_RE.exec(sequence)
+    if (!match) return false
+    if (!state.mouse || match[4] === "m") return true
+    const button = Number(match[1])
+    if (button !== 64 && button !== 65) return true
+    const amount = 3
+    if (state.viewer) {
+      state.viewer.scroll += button === 64 ? -amount : amount
+    } else {
+      state.logScroll = Math.max(0, state.logScroll + (button === 64 ? amount : -amount))
+    }
+    schedule()
+    return true
+  }
+
   const handleViewerKey = (sequence: string) => {
     const v = state.viewer
     if (!v) return
@@ -425,6 +471,16 @@ export function createTui(
 
   const handleViewerText = (text: string) => {
     while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
       const m = ESC_RE.exec(text)
       if (m && m.index === 0) {
         handleViewerKey(m[0])
@@ -462,6 +518,16 @@ export function createTui(
     }
 
     while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
       const m = ESC_RE.exec(text)
       if (m && m.index === 0) {
         handleEditKey(m[0])
@@ -509,7 +575,7 @@ export function createTui(
     stdout.off("resize", onResize)
     if (stdin.isTTY) stdin.setRawMode(false)
     stdin.pause()
-    write(`${CURSOR_SHOW}${ALT_OFF}`)
+    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_SHOW}${ALT_OFF}`)
   }
 
   return {
@@ -532,7 +598,7 @@ export function createTui(
     },
     start(session: Session) {
       state.session = session
-      write(`${ALT_ON}${CURSOR_HIDE}`)
+      write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
       if (stdin.isTTY) stdin.setRawMode(true)
       stdin.on("data", onData)
       stdout.on("resize", onResize)

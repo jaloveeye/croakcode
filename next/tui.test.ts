@@ -47,6 +47,7 @@ type Harness = {
   session: FakeSession
   send: (data: string) => void
   screen: () => string
+  frame: () => string
   dispose: () => void
 }
 
@@ -82,6 +83,11 @@ function harness(
     send: (data: string) => stdin.write(Buffer.from(data, "utf8")),
     // 전체 출력을 이어붙여 렌더 상태를 검사한다(ANSI 포함).
     screen: () => chunks.join(""),
+    // 마지막 프레임만 잘라 스크롤 위치를 검사한다.
+    frame: () => {
+      const all = chunks.join("")
+      return all.slice(all.lastIndexOf("\x1b[H\x1b[2J"))
+    },
     dispose: () => {
       tui.close()
       stdin.end()
@@ -413,5 +419,77 @@ describe("tui 색상", () => {
     expect(screen).toContain("\x1b[38;5;114m+new\x1b[0m")
     expect(screen).toContain("\x1b[38;5;203m-old\x1b[0m")
     expect(screen).toContain("\x1b[38;5;81m@@ -1,2 +1,2 @@\x1b[0m")
+  })
+})
+
+describe("tui 마우스/로그 스크롤", () => {
+  test("마우스 캡처를 켜고 끈다", async () => {
+    open = harness()
+    await sleep(20)
+    expect(open.screen()).toContain("\x1b[?1000h")
+    expect(open.screen()).toContain("\x1b[?1006h")
+    open.dispose()
+    open = null
+    const disabled = harness({ config: { theme: "opencode", keybinds: defaultKeybinds(), mouse: false } })
+    await sleep(20)
+    expect(disabled.screen()).not.toContain("\x1b[?1000h")
+    disabled.dispose()
+  })
+
+  test("휠 업으로 로그를 위로 스크롤하고 새 로그가 와도 위치를 유지한다", async () => {
+    open = harness()
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    expect(open.frame()).toContain("line 20")
+
+    open.send("\x1b[<64;1;1M") // 휠 업
+    await sleep(30)
+    expect(open.frame()).toContain("line 11")
+    expect(open.frame()).not.toContain("line 20")
+
+    open.tui.writeLine("new line")
+    await sleep(30)
+    expect(open.frame()).toContain("line 11")
+    expect(open.frame()).not.toContain("new line")
+  })
+
+  test("PgUp/PgDn 키로도 로그를 스크롤한다", async () => {
+    open = harness()
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    open.send("\x1b[5~") // PageUp
+    await sleep(30)
+    expect(open.frame()).toContain("line 07")
+    expect(open.frame()).not.toContain("line 20")
+    open.send("\x1b[6~") // PageDown
+    await sleep(30)
+    expect(open.frame()).toContain("line 20")
+  })
+
+  test("뷰어에서 휠 다운으로 스크롤한다", async () => {
+    open = harness()
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${String(i + 1).padStart(2, "0")}`)
+    open.tui.openViewer("viewer", lines.join("\n"))
+    await sleep(30)
+    expect(open.frame()).toContain("line 01")
+    open.send("\x1b[<65;1;1M") // 휠 다운
+    await sleep(30)
+    expect(open.frame()).toContain("line 04")
+    expect(open.frame()).not.toContain("line 01")
+  })
+
+  test("청크로 나뉜 마우스 시퀀스를 처리한다", async () => {
+    open = harness()
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    open.send("\x1b[<6")
+    await sleep(5)
+    open.send("4;1;1M")
+    await sleep(30)
+    expect(open.frame()).toContain("line 11")
+    // 마우스 시퀀스가 입력줄에 문자로 들어가지 않는다.
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
   })
 })

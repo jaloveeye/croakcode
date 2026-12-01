@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { dirname, join, resolve as resolvePath } from "node:path"
 import { tuiFile } from "./paths"
 
 /** TUI 색상 토큰. 값은 256색 팔레트 번호(0-255)다. */
@@ -166,13 +167,20 @@ export const THEMES: Record<string, ThemeColors> = {
   },
 }
 
-export function themeNames(): string[] {
-  return Object.keys(THEMES)
+export type ThemeMode = "dark" | "light"
+
+/** 내장 테마와 사용자 테마 이름을 합쳐 돌려준다. 사용자 테마가 같은 이름을 덮어쓴다. */
+export function themeNames(custom: Record<string, ThemeColors> = {}): string[] {
+  return [...Object.keys(THEMES), ...Object.keys(custom).filter((name) => !(name in THEMES))]
 }
 
-export function resolveTheme(name: string | undefined, overrides?: Partial<ThemeColors>): Theme {
-  const key = name && THEMES[name] ? name : "opencode"
-  return { name: key, ...THEMES[key]!, ...readColors(overrides) }
+export function resolveTheme(
+  name: string | undefined,
+  overrides?: Partial<ThemeColors>,
+  custom: Record<string, ThemeColors> = {},
+): Theme {
+  const key = name && (custom[name] || THEMES[name]) ? name : "opencode"
+  return { name: key, ...(custom[key] ?? THEMES[key]!), ...readColors(overrides) }
 }
 
 const KEYBIND_DEFINITIONS = {
@@ -189,6 +197,8 @@ const KEYBIND_DEFINITIONS = {
   input_clear_before: { default: "ctrl+u", description: "커서 앞을 지운다" },
   history_prev: { default: "up", description: "이전 입력을 불러온다" },
   history_next: { default: "down", description: "다음 입력으로 돌아간다" },
+  messages_page_up: { default: "pageup", description: "로그를 한 페이지 위로 스크롤한다" },
+  messages_page_down: { default: "pagedown", description: "로그를 한 페이지 아래로 스크롤한다" },
   image_paste: { default: "ctrl+v", description: "클립보드 이미지를 첨부한다" },
   stash_save: { default: "ctrl+s", description: "현재 입력을 stash에 보관한다" },
   stash_pop: { default: "ctrl+p", description: "마지막 stash를 복원한다" },
@@ -224,12 +234,17 @@ export function defaultKeybinds(): Keybinds {
 
 export type TuiConfig = {
   theme: string
+  mode?: ThemeMode
   colors?: Partial<ThemeColors>
   keybinds: Keybinds
+  /** `themes/*.json`에서 읽은 사용자 테마. 내장 테마를 같은 이름으로 덮어쓸 수 있다. */
+  themes?: Record<string, ThemeColors>
+  /** 마우스 캡처 사용 여부(기본 true). */
+  mouse?: boolean
 }
 
 export function defaultTuiConfig(): TuiConfig {
-  return { theme: "opencode", keybinds: defaultKeybinds() }
+  return { theme: "opencode", mode: "dark", keybinds: defaultKeybinds(), themes: {}, mouse: true }
 }
 
 const KEY_ALIASES: Record<string, string> = {
@@ -378,16 +393,20 @@ export function parseTuiConfig(raw: unknown): TuiConfig {
   const config = defaultTuiConfig()
   if (!isRecord(raw)) return config
 
+  if (raw.mode === "dark" || raw.mode === "light") config.mode = raw.mode
+
   const themeValue = raw.theme
   if (typeof themeValue === "string") {
     config.theme = themeValue
   } else if (isRecord(themeValue)) {
     if (typeof themeValue.name === "string") config.theme = themeValue.name
+    if (themeValue.mode === "dark" || themeValue.mode === "light") config.mode = themeValue.mode
     const colors = readColors(themeValue.colors)
     if (Object.keys(colors).length > 0) config.colors = colors
   }
   const colors = readColors(raw.colors)
   if (Object.keys(colors).length > 0) config.colors = { ...config.colors, ...colors }
+  if (typeof raw.mouse === "boolean") config.mouse = raw.mouse
 
   if (isRecord(raw.keybinds)) {
     for (const [action, value] of Object.entries(raw.keybinds)) {
@@ -398,11 +417,154 @@ export function parseTuiConfig(raw: unknown): TuiConfig {
   return config
 }
 
-export function loadTuiConfig(file = tuiFile()): TuiConfig {
-  if (!existsSync(file)) return defaultTuiConfig()
-  try {
-    return parseTuiConfig(JSON.parse(stripJsonComments(readFileSync(file, "utf8"))))
-  } catch {
-    return defaultTuiConfig()
+const THEME_FILE_TOKENS: ReadonlyArray<readonly [keyof ThemeColors, readonly string[]]> = [
+  ["barBg", ["backgroundPanel", "background", "barBg"]],
+  ["barName", ["text", "barName"]],
+  ["idle", ["success", "idle"]],
+  ["busy", ["warning", "busy"]],
+  ["barText", ["textMuted", "barText"]],
+  ["title", ["primary", "accent", "title"]],
+  ["prompt", ["secondary", "primary", "prompt"]],
+  ["diffFile", ["text", "diffFile"]],
+  ["diffMeta", ["textMuted", "diffMeta"]],
+  ["diffHunk", ["diffHunkHeader", "diffContext", "info", "diffHunk"]],
+  ["diffAdd", ["diffAdded", "success", "diffAdd"]],
+  ["diffDel", ["diffRemoved", "error", "diffDel"]],
+]
+
+const XTERM_CUBE = [0, 95, 135, 175, 215, 255] as const
+
+function xtermColor(index: number): [number, number, number] {
+  if (index >= 232) {
+    const level = 8 + (index - 232) * 10
+    return [level, level, level]
   }
+  const n = index - 16
+  return [XTERM_CUBE[Math.floor(n / 36)]!, XTERM_CUBE[Math.floor((n % 36) / 6)]!, XTERM_CUBE[n % 6]!]
+}
+
+/** `#rrggbb`/`#rgb`/`#rrggbbaa` 색을 xterm 256색 팔레트에서 가장 가까운 번호로 바꾼다. */
+export function hexTo256(hex: string): number | undefined {
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(hex.trim())
+  if (!match) return undefined
+  let value = match[1]!
+  if (value.length === 3) value = [...value].map((ch) => ch + ch).join("")
+  if (value.length === 8) value = value.slice(0, 6)
+  const r = Number.parseInt(value.slice(0, 2), 16)
+  const g = Number.parseInt(value.slice(2, 4), 16)
+  const b = Number.parseInt(value.slice(4, 6), 16)
+  let best = 16
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (let i = 16; i <= 255; i++) {
+    const [cr, cg, cb] = xtermColor(i)
+    const distance = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2
+    if (distance < bestDistance) {
+      best = i
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+function resolveThemeColor(
+  value: unknown,
+  defs: Record<string, unknown>,
+  mode: ThemeMode,
+  seen: Set<string> = new Set(),
+): number | undefined {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 0 && value <= 255 ? value : undefined
+  }
+  if (typeof value === "string") {
+    const token = value.trim()
+    if (!token || token === "transparent" || token === "none") return undefined
+    if (/^\d+$/.test(token)) {
+      const n = Number(token)
+      return n >= 0 && n <= 255 ? n : undefined
+    }
+    const def = defs[token]
+    if (def !== undefined && !seen.has(token)) {
+      seen.add(token)
+      return resolveThemeColor(def, defs, mode, seen)
+    }
+    return hexTo256(token)
+  }
+  if (isRecord(value)) {
+    return resolveThemeColor(value[mode] ?? value.dark ?? value.light, defs, mode, seen)
+  }
+  return undefined
+}
+
+/**
+ * 업스트림 테마 JSON(`defs` + `theme`) 또는 `colors` 형식을 256색 토큰으로 바꾼다.
+ * 인식 가능한 색이 하나도 없으면 undefined를 돌려 사용자 테마로 등록하지 않는다.
+ */
+export function themeColorsFromJson(raw: unknown, mode: ThemeMode = "dark"): ThemeColors | undefined {
+  if (!isRecord(raw)) return undefined
+  const defs = isRecord(raw.defs) ? raw.defs : {}
+  const scope = isRecord(raw.colors) ? raw.colors : isRecord(raw.theme) ? raw.theme : raw
+  const colors: ThemeColors = { ...DEFAULT_THEME }
+  let found = false
+  for (const [target, sources] of THEME_FILE_TOKENS) {
+    for (const source of sources) {
+      const value = resolveThemeColor(scope[source], defs, mode)
+      if (value !== undefined) {
+        colors[target] = value
+        found = true
+        break
+      }
+    }
+  }
+  return found ? colors : undefined
+}
+
+/** 전역 테마 디렉터리와 cwd에서 위로 올라가며 찾은 프로젝트 `.croakcode/themes`를 돌려준다. */
+export function themeDirs(cwd = process.cwd()): string[] {
+  const dirs = [join(dirname(tuiFile()), "themes")]
+  const chain: string[] = []
+  let current = resolvePath(cwd)
+  while (true) {
+    chain.push(join(current, ".croakcode", "themes"))
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return [...dirs, ...chain.reverse()]
+}
+
+export function loadThemeFiles(dirs: readonly string[], mode: ThemeMode = "dark"): Record<string, ThemeColors> {
+  const themes: Record<string, ThemeColors> = {}
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!(entry.isFile() || entry.isSymbolicLink()) || !entry.name.endsWith(".json")) continue
+      try {
+        const raw = JSON.parse(stripJsonComments(readFileSync(join(dir, entry.name), "utf8")))
+        const colors = themeColorsFromJson(raw, mode)
+        if (colors) themes[entry.name.slice(0, -5)] = colors
+      } catch {
+        // 깨진 테마 파일은 건너뛴다.
+      }
+    }
+  }
+  return themes
+}
+
+export function loadTuiConfig(file = tuiFile(), cwd = process.cwd()): TuiConfig {
+  let config = defaultTuiConfig()
+  if (existsSync(file)) {
+    try {
+      config = parseTuiConfig(JSON.parse(stripJsonComments(readFileSync(file, "utf8"))))
+    } catch {
+      config = defaultTuiConfig()
+    }
+  }
+  config.themes = loadThemeFiles(themeDirs(cwd), config.mode ?? "dark")
+  return config
 }

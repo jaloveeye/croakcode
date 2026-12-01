@@ -39,7 +39,8 @@ const USAGE = `사용법: croakcode-next <command> [args]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
     --model <별칭>           게이트 모델 별칭 선택 (기본: croak, 세션 안 /model)
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
-                             테마/키바인드는 ~/.local/share/croakcode-next/tui.json
+                             테마/키바인드는 ~/.local/share/croakcode-next/tui.json,
+                             사용자 테마는 같은 디렉터리의 themes/*.json
   session list [--max-count <n>] [--format table|json]
                             저장된 세션 목록(run 이력·기존 croakcode DB 포함)
   session timeline [id] [--last] [--limit <n>] [--tree] [--format table|json]
