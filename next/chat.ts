@@ -358,9 +358,11 @@ export async function chatTurn(
   reasoning?: string,
   plugin?: ChatPluginContext,
   parallel?: (call: Call) => boolean,
-): Promise<{ text: string; reasoning: string; messages: Message[] }> {
+): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null }> {
   const history = [...messages]
   let reasoningText = ""
+  // 마지막 라운드의 사용량이 다음 요청의 맥락 크기에 가장 가깝다.
+  let lastUsage: TokenUsage | null = null
   const emit = async (event: PluginEvent) => {
     try {
       await plugin?.onEvent?.(event)
@@ -427,6 +429,7 @@ export async function chatTurn(
     if (result.reasoning.trim()) {
       reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning
     }
+    lastUsage = result.usage
     if (plugin) {
       await emit({
         type: "message.part.updated",
@@ -464,7 +467,7 @@ export async function chatTurn(
       tool_calls: result.calls.length > 0 ? result.calls : undefined,
     }
     history.push(assistant)
-    if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history }
+    if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage }
     const parallelCalls =
       parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
         ? result.calls
@@ -492,5 +495,5 @@ export async function chatTurn(
       }
     }
   }
-  return { text: "도구 호출이 너무 많아 턴을 종료했다.", reasoning: reasoningText, messages: history }
+  return { text: "도구 호출이 너무 많아 턴을 종료했다.", reasoning: reasoningText, messages: history, usage: lastUsage }
 }

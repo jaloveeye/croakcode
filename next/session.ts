@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { authorizeTool, openGate, type Gate } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { chatTurn, type Call, type Message } from "./chat"
+import { chatTurn, type Call, type Message, type TokenUsage } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -686,6 +686,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
   let activeReasoning: string | null = null
   let knownModels: ModelInfo[] | null = null
+  // 사이드바 Context 섹션에 보여줄 마지막 모델 라운드 사용량.
+  let lastUsage: TokenUsage | null = null
   let modelsFromCache = false
   let modelsFromPlugin = false
   const settings = loadSettings()
@@ -748,6 +750,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return (await lineQueue.next()) ?? ""
   }
 
+  /** 활성 모델의 맥락 한도를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정은 쓴다. */
+  const contextLimit = (id: string): number | null => {
+    const known = knownModels?.find((model) => model.id === id)
+    if (known?.limits) return known.limits.context
+    try {
+      return modelsFromPluginConfig(plugins.config).find((model) => model.id === id)?.limits?.context ?? null
+    } catch {
+      return null
+    }
+  }
+
   const syncStatus = (activity?: "idle" | "busy") => {
     if (!options.tui) return
     let peers = 0
@@ -769,6 +782,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       thinking: thinkingMode,
       sessionId: inbox.info.id,
       cwd,
+      usage: lastUsage ?? undefined,
+      contextLimit: contextLimit(activeModel) ?? undefined,
     })
   }
 
@@ -1666,6 +1681,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         pluginContext(activeAgent),
         (call) => call.function.name === "task",
       )
+      if (result.usage) lastUsage = result.usage
       const produced = result.messages.slice(1 + before)
       history = result.messages.slice(1)
       if (options.onAppend) {

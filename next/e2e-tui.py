@@ -175,6 +175,7 @@ def main():
         side = alpha.screen()
         check("사이드바 세션 섹션", "Session" in side, side[-300:])
         check("사이드바 작업 공간", "Workspace" in side and work in side, side[-300:])
+        check("사이드바 문맥 섹션", "Context" in side and "0 tokens" in side and "0% used" in side, side[-300:])
         check("사이드바 닫기 힌트", "ctrl+b 닫기" in side, side[-300:])
         alpha.send("\x02")
         time.sleep(0.3)

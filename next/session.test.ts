@@ -1249,6 +1249,50 @@ describe("tui status", () => {
     await session.handleLine("/agents planner")
     expect(statuses[statuses.length - 1]!.agent).toBe("planner")
   })
+
+  test("마지막 턴 토큰 사용량과 맥락 한도를 상태에 싣는다", async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const events = [
+      { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+      {
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: 1200,
+          completion_tokens: 300,
+          prompt_tokens_details: { cached_tokens: 200 },
+          completion_tokens_details: { reasoning_tokens: 100 },
+        },
+      },
+    ]
+    const gate = withModelList(scriptGate([], () => events), [
+      { id: "croak", display: "Croak", levels: ["low"], default: "low", limits: { context: 20_000, output: 4096 } },
+    ])
+    const session = await startSession({
+      name: "sidebar-usage",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    await session.handleLine("/model")
+    await session.handleLine("안녕")
+
+    const last = statuses[statuses.length - 1]!
+    expect(last.usage).toEqual({ input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } })
+    expect(last.contextLimit).toBe(20_000)
+  })
 })
 
 describe("question", () => {

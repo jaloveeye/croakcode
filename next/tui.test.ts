@@ -413,6 +413,8 @@ describe("tui 사이드바", () => {
     inbound: "hold",
     peers: 2,
     thinking: "hide" as const,
+    usage: { input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } },
+    contextLimit: 20_000,
     todos: { done: 1, total: 3 },
     todoItems: [
       { status: "completed", content: "끝난 일" },
@@ -422,7 +424,7 @@ describe("tui 사이드바", () => {
   }
 
   test("Ctrl+B 로 사이드바를 열어 세션·작업 공간·할 일을 보여준다", async () => {
-    open = harness({ width: 100, height: 20 })
+    open = harness({ width: 100, height: 24 })
     open.tui.setStatus(status)
     await sleep(30)
     expect(open.frame()).not.toContain("Workspace")
@@ -437,6 +439,9 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("thinking hide")
     expect(frame).toContain("Workspace")
     expect(frame).toContain("/work/project")
+    expect(frame).toContain("Context")
+    expect(frame).toContain("1,800 tokens")
+    expect(frame).toContain("9% used")
     expect(frame).toContain("Todo")
     expect(frame).toContain("1/3 done")
     expect(frame).toContain("[x] 끝난 일")
@@ -447,7 +452,7 @@ describe("tui 사이드바", () => {
   })
 
   test("다시 누르면 사이드바를 닫는다", async () => {
-    open = harness({ width: 100, height: 20 })
+    open = harness({ width: 100, height: 24 })
     open.send("\x02")
     await sleep(30)
     expect(open.frame()).toContain("Session")
@@ -457,7 +462,7 @@ describe("tui 사이드바", () => {
   })
 
   test("열린 사이드바는 상태 변경을 즉시 반영한다", async () => {
-    open = harness({ width: 100, height: 20 })
+    open = harness({ width: 100, height: 24 })
     open.tui.setStatus(status)
     open.send("\x02")
     await sleep(30)
@@ -474,7 +479,7 @@ describe("tui 사이드바", () => {
   test("사이드바 토글 키는 설정으로 바꿀 수 있다", async () => {
     open = harness({
       width: 100,
-      height: 20,
+      height: 24,
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), sidebar_toggle: "ctrl+g" } },
     })
     open.send("\x02") // 기본 Ctrl+B 는 더 이상 열지 않는다

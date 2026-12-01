@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import type { TokenUsage } from "./chat"
 import type { Session } from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
 import { dataDir } from "./paths"
@@ -60,6 +61,8 @@ export type Status = {
   thinking?: "show" | "hide"
   sessionId?: string
   cwd?: string
+  usage?: TokenUsage
+  contextLimit?: number
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
@@ -218,6 +221,13 @@ export function createTui(
       lines.push({ text: "Workspace", bold: true })
       lines.push({ text: compactPath(s.cwd) })
     }
+    const tokens = s.usage
+      ? s.usage.input + s.usage.output + s.usage.reasoning + s.usage.cache.read + s.usage.cache.write
+      : 0
+    lines.push({ text: "" })
+    lines.push({ text: "Context", bold: true })
+    lines.push({ text: `${tokens.toLocaleString()} tokens`, muted: true })
+    lines.push({ text: `${s.contextLimit ? Math.round((tokens / s.contextLimit) * 100) : 0}% used`, muted: true })
     if (s.todos && s.todos.total > 0) {
       lines.push({ text: "" })
       lines.push({ text: "Todo", bold: true })
