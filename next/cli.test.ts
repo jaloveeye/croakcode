@@ -917,6 +917,41 @@ describe("croakcode-next cli", () => {
     }
   })
 
+  test("resume --fork --at 은 지정한 메시지까지만 복제해 분기한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+    const result = await runCli(workspace, ["resume", "--session", id, "--fork", "--at", "1", "--no-tui"], {
+      input: "/quit\n",
+    })
+    expect(result.code).toBe(0)
+
+    const db = openSessions(workspace)
+    try {
+      const forked = db.query("SELECT id FROM sessions WHERE parent_id = ?").all(id) as Array<{ id: string }>
+      expect(forked).toHaveLength(1)
+      const forkedId = forked[0]?.id as string
+      const contents = (sessionId: string) =>
+        (db.query("SELECT body FROM messages WHERE session_id = ? ORDER BY seq").all(sessionId) as Array<{ body: string }>)
+          .map((row) => (JSON.parse(row.body) as { content: string }).content)
+      expect(contents(forkedId)).toEqual(["안녕"])
+      expect(contents(id)).toEqual(["안녕", "반가워"])
+    } finally {
+      db.close()
+    }
+  })
+
+  test("resume --at 은 --fork 없이 쓰거나 범위를 벗어나면 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+    const withoutFork = await runCli(workspace, ["resume", "--session", id, "--at", "1", "--no-tui"])
+    expect(withoutFork.code).not.toBe(0)
+    expect(withoutFork.stderr).toContain("--fork")
+
+    const outOfRange = await runCli(workspace, ["resume", "--session", id, "--fork", "--at", "3", "--no-tui"])
+    expect(outOfRange.code).not.toBe(0)
+    expect(outOfRange.stderr).toContain("--at 범위를 벗어났다")
+  })
+
   test("resume 은 기존 croakcode DB 세션을 가져와 이어간다", async () => {
     const workspace = makeWorkspace()
     const id = seedLegacySession(workspace)

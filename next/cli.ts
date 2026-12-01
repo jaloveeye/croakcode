@@ -47,6 +47,7 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --list                   저장된 세션 목록
     --max-count <n>          목록 개수 제한 (기본: 20)
     --fork                   새 세션으로 복제해 이어간다(원본 보존)
+    --at <n>                 --fork 시 1부터 세는 n번째 메시지까지만 복제한다
     --name <이름>            세션 이름 (기본: resume-<pid>)
     --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
     --model <별칭>           게이트 모델 별칭 선택(기본: croak)
@@ -344,6 +345,13 @@ function parseCount(raw: string | undefined): number {
   if (raw === undefined) fail("usage", "--max-count 뒤에 숫자가 필요하다")
   const value = Number(raw)
   if (!Number.isSafeInteger(value) || value <= 0) fail("usage", "--max-count 는 1 이상의 정수여야 한다")
+  return value
+}
+
+function parseSeq(raw: string | undefined): number {
+  if (raw === undefined) fail("usage", "--at 뒤에 숫자가 필요하다")
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) fail("usage", "--at 은 1 이상의 정수여야 한다")
   return value
 }
 
@@ -777,6 +785,7 @@ async function commandResume(argv: string[]): Promise<void> {
   let byLast = false
   let list = false
   let fork = false
+  let at: number | null = null
   let maxCount = 20
   let sessionId: string | null = null
   let name: string | null = null
@@ -792,6 +801,11 @@ async function commandResume(argv: string[]): Promise<void> {
       list = true
     } else if (arg === "--fork") {
       fork = true
+    } else if (arg === "--at") {
+      at = parseSeq(argv[i + 1])
+      i++
+    } else if (arg.startsWith("--at=")) {
+      at = parseSeq(arg.slice("--at=".length))
     } else if (arg === "--max-count" || arg === "-n") {
       maxCount = parseCount(argv[i + 1])
       i++
@@ -822,6 +836,8 @@ async function commandResume(argv: string[]): Promise<void> {
     }
   }
 
+  if (at !== null && !fork) fail("usage", "--at 은 --fork 와 함께 써야 한다")
+
   if (list) {
     if (fork) fail("usage", "--fork 와 --list 는 함께 쓸 수 없다")
     const rows = listHistory(maxCount)
@@ -847,8 +863,11 @@ async function commandResume(argv: string[]): Promise<void> {
   } catch (error) {
     fail("agent_unknown", (error as Error).message)
   }
+  if (at !== null && at > loaded.messages.length) {
+    fail("usage", `--at 범위를 벗어났다: ${loaded.messages.length}개 메시지 중에서 골라야 한다`)
+  }
   const target = fork
-    ? forkHistory(loaded.id, cwd, chosenAgent)
+    ? forkHistory(loaded.id, cwd, chosenAgent, at ?? undefined)
     : loaded.source === "legacy"
       ? (importLegacyHistory(loaded.id, cwd) ?? loaded)
       : loaded

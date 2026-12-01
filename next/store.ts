@@ -484,11 +484,17 @@ export function importLegacyHistory(id: string, cwd?: string): LoadedHistory | n
 
 /**
  * 세션을 새 id로 복제한다(포크). 원본 세션과 메시지는 변경하지 않는다.
+ * `atMessage` 를 주면 1부터 세는 그 순번 메시지까지만 복제해 메시지 단위로 분기한다.
  * 기존 croakcode DB의 세션도 복제할 수 있다.
  */
-export function forkHistory(id: string, cwd?: string, agent?: string): LoadedHistory {
+export function forkHistory(id: string, cwd?: string, agent?: string, atMessage?: number): LoadedHistory {
   const source = loadHistory(id)
   if (!source) throw new Error("history_not_found")
+  const point = atMessage === undefined ? source.messages.length : atMessage
+  if (!Number.isSafeInteger(point) || point < 1 || point > source.messages.length) {
+    throw new Error("fork_point_invalid")
+  }
+  const messages = source.messages.slice(0, point)
   const db = openDb()
   const forkedId = `ses_${randomUUID()}`
   const now = Date.now()
@@ -500,7 +506,7 @@ export function forkHistory(id: string, cwd?: string, agent?: string): LoadedHis
         "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, agent) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?, ?)",
       ).run(forkedId, targetCwd, now, now, source.id, targetAgent)
       const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
-      for (const [seq, message] of source.messages.entries()) insert.run(forkedId, seq, JSON.stringify(message))
+      for (const [seq, message] of messages.entries()) insert.run(forkedId, seq, JSON.stringify(message))
     })()
   } finally {
     db.close()
@@ -509,7 +515,7 @@ export function forkHistory(id: string, cwd?: string, agent?: string): LoadedHis
     id: forkedId,
     status: "running",
     cwd: targetCwd,
-    messages: source.messages,
+    messages,
     kind: "session",
     parentId: source.id,
     agent: targetAgent,

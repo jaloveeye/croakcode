@@ -187,6 +187,24 @@ describe("history store", () => {
     expect(loadHistory(forked.id)?.parentId).toBe(first.id)
   })
 
+  test("포크는 메시지 순번을 지정하면 그 지점까지만 복제해 분기한다", () => {
+    const first = createHistoryStore(root)
+    first.persist(msg("user", "하나"))
+    first.persist(msg("assistant", "둘"))
+    first.persist(msg("user", "셋"))
+    first.setStatus("closed")
+    first.close()
+
+    const forked = forkHistory(first.id, undefined, undefined, 2)
+    expect(forked.parentId).toBe(first.id)
+    expect(forked.messages.map((m) => m.content)).toEqual(["하나", "둘"])
+    expect(loadHistory(forked.id)?.messages.map((m) => m.content)).toEqual(["하나", "둘"])
+    expect(loadHistory(first.id)?.messages.map((m) => m.content)).toEqual(["하나", "둘", "셋"])
+
+    expect(() => forkHistory(first.id, undefined, undefined, 0)).toThrow("fork_point_invalid")
+    expect(() => forkHistory(first.id, undefined, undefined, 4)).toThrow("fork_point_invalid")
+  })
+
   test("기존 croakcode DB 세션을 읽고 next DB로 가져온다", () => {
     seedLegacy(root)
 
