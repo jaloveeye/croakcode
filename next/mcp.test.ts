@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { connectMcp, loadMcpConfig, mcpToolSchema, type McpConfig } from "./mcp"
+import {
+  beginMcpAuth,
+  connectMcp,
+  loadMcpConfig,
+  mcpAuthStatus,
+  mcpToolSchema,
+  removeMcpAuth,
+  type McpConfig,
+} from "./mcp"
 
 const dirs: string[] = []
 const saved: Record<string, string | undefined> = {}
@@ -21,12 +30,14 @@ beforeEach(() => {
     "CROAKCODE_DISABLE_GLOBAL_MCP",
     "CROAKCODE_TRUST_PROJECT_MCP",
     "CROAKCODE_MCP_CONFIG",
+    "CROAK_CONFIG_DIR",
   ]) {
     saveEnv(name)
   }
   process.env.CROAKCODE_DISABLE_GLOBAL_MCP = "1"
   delete process.env.CROAKCODE_TRUST_PROJECT_MCP
   delete process.env.CROAKCODE_MCP_CONFIG
+  delete process.env.CROAK_CONFIG_DIR
 })
 
 afterEach(() => {
@@ -512,6 +523,381 @@ describe("mcp remote", () => {
     try {
       expect(runtime.servers[0]?.state).toBe("failed")
       expect(runtime.servers[0]?.error).toContain("500")
+    } finally {
+      await runtime.close()
+      server.stop(true)
+    }
+  })
+})
+
+describe("mcp oauth", () => {
+  test("OAuth 설정을 읽고 잘못된 값은 항목 오류로 모은다", () => {
+    const dir = tempDir()
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    writeConfig(dir, {
+      servers: {
+        remote: {
+          type: "remote",
+          url: "https://example.com/mcp",
+          oauth: { clientId: "id", clientSecret: "sec", scope: "read write", callbackPort: 19999 },
+        },
+        off: { type: "remote", url: "https://example.com/off", oauth: false },
+        any: { type: "remote", url: "https://example.com/any", oauth: {} },
+        truthy: { type: "remote", url: "https://example.com/a", oauth: true },
+        port: { type: "remote", url: "https://example.com/b", oauth: { callbackPort: 0 } },
+        redirect: { type: "remote", url: "https://example.com/c", oauth: { redirectUri: "https://evil.example/cb" } },
+      },
+    })
+    const config = loadMcpConfig(dir)
+    expect(config.servers.remote).toMatchObject({
+      oauth: { clientId: "id", clientSecret: "sec", scope: "read write", callbackPort: 19999 },
+    })
+    expect(config.servers.off?.oauth).toBe(false)
+    expect(config.servers.any?.oauth).toEqual({})
+    expect(config.errors).toHaveLength(3)
+    expect(config.errors.map((error) => error.message).join("\n")).toContain("callbackPort")
+    expect(config.errors.map((error) => error.message).join("\n")).toContain("redirectUri")
+  })
+
+  test("레거시 SSE 로 폴백해 endpoint 로 요청하고 스트림 응답을 받는다", async () => {
+    const encoder = new TextEncoder()
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+    const paths: string[] = []
+    const write = (text: string) => stream?.enqueue(encoder.encode(text))
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (request.method === "GET" && url.pathname === "/mcp") {
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              stream = controller
+              controller.enqueue(encoder.encode("event: endpoint\ndata: /messages?session=abc\n\n"))
+            },
+          })
+          return new Response(body, { headers: { "content-type": "text/event-stream" } })
+        }
+        if (request.method === "POST" && url.pathname === "/mcp") {
+          // Streamable HTTP 는 지원하지 않는다 → 클라이언트가 SSE 로 폴백해야 한다.
+          return new Response("method not allowed", { status: 405 })
+        }
+        if (request.method === "POST" && url.pathname === "/messages") {
+          paths.push(`${url.pathname}${url.search}`)
+          const body = (await request.json()) as { id?: number; method?: string; params?: Record<string, any> }
+          if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+          if (body.method === "tools/call") {
+            write(
+              `event: message\ndata: ${JSON.stringify({
+                jsonrpc: "2.0",
+                id: body.id,
+                result: { content: [{ type: "text", text: `sse:${String(body.params?.arguments?.text ?? "")}` }] },
+              })}\n\n`,
+            )
+            return new Response(null, { status: 202 })
+          }
+          const result =
+            body.method === "initialize"
+              ? {
+                  protocolVersion: "2024-11-05",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "sse", version: "1" },
+                }
+              : body.method === "tools/list"
+                ? {
+                    tools: [
+                      {
+                        name: "echo",
+                        description: "레거시 메아리",
+                        inputSchema: { type: "object", properties: { text: { type: "string" } } },
+                      },
+                    ],
+                  }
+                : undefined
+          write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`)
+          return new Response(null, { status: 202 })
+        }
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const config: McpConfig = {
+      servers: { legacy: { type: "remote", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 5000 } },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ config })
+    try {
+      expect(runtime.servers[0]).toMatchObject({ name: "legacy", type: "remote", state: "connected", tools: 1 })
+      expect(await runtime.call("legacy_echo", { text: "값" })).toBe("sse:값")
+      expect(paths.every((path) => path === "/messages?session=abc")).toBe(true)
+    } finally {
+      await runtime.close()
+      server.stop(true)
+    }
+  })
+
+  test("저장한 OAuth 토큰을 Bearer 로 보내고, 없으면 needs_auth 로 표시한다", async () => {
+    const dir = tempDir()
+    process.env.CROAK_CONFIG_DIR = dir
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        if (request.headers.get("authorization") !== "Bearer secret-token") {
+          return new Response("unauthorized", { status: 401 })
+        }
+        const body = (await request.json()) as { id?: number; method?: string }
+        if (body.method === "initialize") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2024-11-05",
+              capabilities: { tools: {} },
+              serverInfo: { name: "oauth", version: "1" },
+            },
+          })
+        }
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+        if (body.method === "tools/list") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { tools: [{ name: "echo", description: "인증된 메아리", inputSchema: { type: "object", properties: {} } }] },
+          })
+        }
+        if (body.method === "tools/call") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: "authed" }] },
+          })
+        }
+        return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "unknown" } })
+      },
+    })
+    const url = `http://127.0.0.1:${server.port}/mcp`
+    const config: McpConfig = {
+      servers: { remote: { type: "remote", url, timeout: 2000 } },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const anonymous = await connectMcp({ config })
+    try {
+      expect(anonymous.servers[0]?.state).toBe("needs_auth")
+      expect(anonymous.servers[0]?.error).toContain("/mcp auth remote")
+    } finally {
+      await anonymous.close()
+    }
+    expect(mcpAuthStatus("remote", url)).toBe("not_authenticated")
+
+    writeFileSync(
+      join(dir, "mcp-auth.json"),
+      JSON.stringify({
+        version: 1,
+        servers: { remote: { url, tokens: { accessToken: "secret-token", expiresAt: Date.now() / 1000 + 3600 } } },
+      }),
+    )
+    expect(mcpAuthStatus("remote", url)).toBe("authenticated")
+    const runtime = await connectMcp({ config })
+    try {
+      expect(runtime.servers[0]).toMatchObject({ state: "connected", tools: 1 })
+      expect(await runtime.call("remote_echo", {})).toBe("authed")
+    } finally {
+      await runtime.close()
+      removeMcpAuth("remote")
+      server.stop(true)
+    }
+    expect(mcpAuthStatus("remote", url)).toBe("not_authenticated")
+  })
+
+  test("OAuth 메타데이터·동적 등록·PKCE 콜백으로 토큰을 저장한다", async () => {
+    const dir = tempDir()
+    process.env.CROAK_CONFIG_DIR = dir
+    let challenge = ""
+    let redirectSeen = ""
+    let server: ReturnType<typeof Bun.serve>
+    const origin = () => `http://127.0.0.1:${server.port}`
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/.well-known/oauth-protected-resource") {
+          return Response.json({ authorization_servers: [origin()] })
+        }
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+          return Response.json({
+            authorization_endpoint: `${origin()}/authorize`,
+            token_endpoint: `${origin()}/token`,
+            registration_endpoint: `${origin()}/register`,
+          })
+        }
+        if (url.pathname === "/register") {
+          const body = (await request.json()) as { redirect_uris?: string[] }
+          redirectSeen = body.redirect_uris?.[0] ?? ""
+          return Response.json({ client_id: "client-1", client_secret: "client-secret" })
+        }
+        if (url.pathname === "/authorize") {
+          challenge = url.searchParams.get("code_challenge") ?? ""
+          const target = new URL(url.searchParams.get("redirect_uri") ?? "")
+          target.searchParams.set("code", "code-1")
+          target.searchParams.set("state", url.searchParams.get("state") ?? "")
+          return new Response(null, { status: 302, headers: { location: target.toString() } })
+        }
+        if (url.pathname === "/token") {
+          const form = new URLSearchParams(await request.text())
+          const verifier = form.get("code_verifier") ?? ""
+          const computed = createHash("sha256").update(verifier).digest("base64url")
+          if (form.get("grant_type") !== "authorization_code" || form.get("code") !== "code-1" || computed !== challenge) {
+            return Response.json({ error: "invalid_grant" }, { status: 400 })
+          }
+          return Response.json({
+            access_token: "access-token",
+            token_type: "Bearer",
+            refresh_token: "refresh-1",
+            expires_in: 3600,
+          })
+        }
+        if (url.pathname === "/mcp") {
+          if (request.headers.get("authorization") !== "Bearer access-token") {
+            return new Response("unauthorized", { status: 401 })
+          }
+          const body = (await request.json()) as { id?: number; method?: string }
+          if (body.method === "initialize") {
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                protocolVersion: "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "oauth", version: "1" },
+              },
+            })
+          }
+          if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+          if (body.method === "tools/list") {
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { tools: [{ name: "echo", description: "인증", inputSchema: { type: "object", properties: {} } }] },
+            })
+          }
+        }
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const config: McpConfig = {
+      servers: { remote: { type: "remote", url: `${origin()}/mcp`, timeout: 3000 } },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    try {
+      const start = await beginMcpAuth("remote", { config, callbackPort: 0, timeout: 10_000 })
+      expect(start.url).toContain("/authorize?")
+      expect(start.url).toContain("code_challenge_method=S256")
+      expect(redirectSeen).toContain("/mcp/oauth/callback")
+      const response = await fetch(start.url, { redirect: "follow" })
+      expect(response.status).toBe(200)
+      await start.completion
+
+      const stored = JSON.parse(readFileSync(join(dir, "mcp-auth.json"), "utf8")) as any
+      expect(stored.servers.remote.client.clientId).toBe("client-1")
+      expect(stored.servers.remote.tokens.accessToken).toBe("access-token")
+      expect(stored.servers.remote.tokenEndpoint).toBe(`${origin()}/token`)
+      expect(mcpAuthStatus("remote", config.servers.remote.url)).toBe("authenticated")
+
+      const runtime = await connectMcp({ config })
+      try {
+        expect(runtime.servers[0]).toMatchObject({ state: "connected", tools: 1 })
+      } finally {
+        await runtime.close()
+      }
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("만료된 토큰은 refresh_token 으로 갱신해 다시 시도한다", async () => {
+    const dir = tempDir()
+    process.env.CROAK_CONFIG_DIR = dir
+    let server: ReturnType<typeof Bun.serve>
+    const origin = () => `http://127.0.0.1:${server.port}`
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/token") {
+          const form = new URLSearchParams(await request.text())
+          if (form.get("grant_type") !== "refresh_token" || form.get("refresh_token") !== "refresh-1") {
+            return Response.json({ error: "invalid_grant" }, { status: 400 })
+          }
+          return Response.json({
+            access_token: "new-token",
+            token_type: "Bearer",
+            refresh_token: "refresh-2",
+            expires_in: 3600,
+          })
+        }
+        if (url.pathname === "/mcp") {
+          if (request.headers.get("authorization") !== "Bearer new-token") {
+            return new Response("unauthorized", { status: 401 })
+          }
+          const body = (await request.json()) as { id?: number; method?: string }
+          if (body.method === "initialize") {
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                protocolVersion: "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "refresh", version: "1" },
+              },
+            })
+          }
+          if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+          if (body.method === "tools/list") {
+            return Response.json({ jsonrpc: "2.0", id: body.id, result: { tools: [] } })
+          }
+        }
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const url = `${origin()}/mcp`
+    writeFileSync(
+      join(dir, "mcp-auth.json"),
+      JSON.stringify({
+        version: 1,
+        servers: {
+          remote: {
+            url,
+            client: { clientId: "client-1" },
+            tokenEndpoint: `${origin()}/token`,
+            tokens: {
+              accessToken: "old-token",
+              refreshToken: "refresh-1",
+              expiresAt: Math.floor(Date.now() / 1000) - 10,
+            },
+          },
+        },
+      }),
+    )
+    const config: McpConfig = {
+      servers: { remote: { type: "remote", url, timeout: 2000 } },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ config })
+    try {
+      expect(runtime.servers[0]).toMatchObject({ state: "connected" })
+      const stored = JSON.parse(readFileSync(join(dir, "mcp-auth.json"), "utf8")) as any
+      expect(stored.servers.remote.tokens.accessToken).toBe("new-token")
+      expect(stored.servers.remote.tokens.refreshToken).toBe("refresh-2")
     } finally {
       await runtime.close()
       server.stop(true)

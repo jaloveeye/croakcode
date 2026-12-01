@@ -8,8 +8,9 @@
  * UTF-8/NUL 검사)을 따르며, 복제 저장소의 프로젝트 설정은 신뢰 옵트인 없이는 읽지 않는다.
  */
 import { spawn, type ChildProcess } from "node:child_process"
-import { createHash } from "node:crypto"
-import { existsSync, lstatSync, readFileSync } from "node:fs"
+import { createHash, randomBytes } from "node:crypto"
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
 import { isIP } from "node:net"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
@@ -53,10 +54,19 @@ export type McpLocalConfig = {
   timeout: number
 }
 
+export type McpOAuthConfig = {
+  clientId?: string
+  clientSecret?: string
+  scope?: string
+  callbackPort?: number
+  redirectUri?: string
+}
+
 export type McpRemoteConfig = {
   type: "remote"
   url: string
   headers?: Record<string, string>
+  oauth?: false | McpOAuthConfig
   timeout: number
 }
 
@@ -106,7 +116,7 @@ export type McpPrompt = {
 export type McpServerStatus = {
   name: string
   type: "local" | "remote"
-  state: "connected" | "failed"
+  state: "connected" | "failed" | "needs_auth"
   tools: number
   resources: number
   prompts: number
@@ -224,6 +234,46 @@ function loopbackHost(hostname: string): boolean {
   return false
 }
 
+/** OAuth 설정. 값은 모두 선택이며, 없으면 동적 클라이언트 등록과 기본 콜백 포트를 쓴다. */
+function validOAuth(value: unknown, where: string): McpOAuthConfig {
+  if (!isRecord(value)) throw new McpError("config_invalid", `oauth 는 false 또는 객체여야 한다: ${where}`)
+  const oauth: McpOAuthConfig = {}
+  for (const key of ["clientId", "clientSecret", "scope"] as const) {
+    const item = value[key]
+    if (item === undefined) continue
+    if (typeof item !== "string" || !item || /[\u0000-\u001f\u007f]/u.test(item)) {
+      throw new McpError("config_invalid", `oauth.${key} 는 문자열이어야 한다: ${where}`)
+    }
+    oauth[key] = item
+  }
+  if (value.callbackPort !== undefined) {
+    const port = value.callbackPort
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new McpError("config_invalid", `oauth.callbackPort 는 1~65535 사이의 정수여야 한다: ${where}`)
+    }
+    oauth.callbackPort = port
+  }
+  if (value.redirectUri !== undefined) {
+    if (typeof value.redirectUri !== "string" || !value.redirectUri.trim()) {
+      throw new McpError("config_invalid", `oauth.redirectUri 는 문자열이어야 한다: ${where}`)
+    }
+    let redirect: URL
+    try {
+      redirect = new URL(value.redirectUri)
+    } catch {
+      throw new McpError("config_invalid", `oauth.redirectUri 가 올바르지 않다: ${where}`)
+    }
+    if (redirect.protocol !== "http:" || !loopbackHost(redirect.hostname)) {
+      throw new McpError("config_invalid", `oauth.redirectUri 는 루프백 http 주소여야 한다: ${where}`)
+    }
+    if (redirect.username || redirect.password || redirect.hash) {
+      throw new McpError("config_invalid", `oauth.redirectUri 에 자격 증명·fragment 를 넣을 수 없다: ${where}`)
+    }
+    oauth.redirectUri = redirect.toString()
+  }
+  return oauth
+}
+
 function validRemote(raw: Record<string, unknown>, where: string): McpRemoteConfig {
   if (typeof raw.url !== "string" || !raw.url.trim()) {
     throw new McpError("config_invalid", `url 이 필요하다: ${where}`)
@@ -259,10 +309,18 @@ function validRemote(raw: Record<string, unknown>, where: string): McpRemoteConf
       headers[key] = value
     }
   }
+  let oauth: McpOAuthConfig | undefined
   if (raw.oauth !== undefined && raw.oauth !== false) {
-    throw new McpError("config_invalid", `OAuth 원격 MCP는 아직 지원하지 않는다(oauth:false 로 끌 수 있다): ${where}`)
+    oauth = validOAuth(raw.oauth, where)
   }
-  return { type: "remote", url: url.toString(), ...(headers ? { headers } : {}), timeout: validTimeout(raw.timeout, where) }
+  return {
+    type: "remote",
+    url: url.toString(),
+    ...(headers ? { headers } : {}),
+    ...(oauth ? { oauth } : {}),
+    ...(raw.oauth === false ? { oauth: false as const } : {}),
+    timeout: validTimeout(raw.timeout, where),
+  }
 }
 
 function parseServer(name: string, raw: unknown, file: string): McpServerConfig | null {
@@ -470,6 +528,600 @@ async function readJsonBody(response: Response, what: string): Promise<unknown> 
   } catch {
     throw new McpError("protocol", `${what} 응답이 JSON이 아니다`)
   }
+}
+
+// --- OAuth ------------------------------------------------------------------
+//
+// 원격 MCP 서버의 OAuth(PKCE + 동적 클라이언트 등록)를 지원한다. 토큰은
+// `~/.config/croak/mcp-auth.json`(mode 600)에 서버 URL과 함께 저장하고, URL이
+// 바뀌면 이전 자격 증명을 쓰지 않는다. 로그에는 토큰을 남기지 않는다.
+
+const OAUTH_CALLBACK_PATH = "/mcp/oauth/callback"
+const OAUTH_CALLBACK_PORT = 19876
+const OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000
+const OAUTH_TOKEN_EARLY_MS = 60 * 1000
+const MCP_AUTH_FILE = "mcp-auth.json"
+const MCP_AUTH_MAX_BYTES = 256 * 1024
+
+type McpAuthTokens = {
+  accessToken: string
+  refreshToken?: string
+  /** epoch seconds */
+  expiresAt?: number
+  scope?: string
+}
+
+type McpAuthClient = { clientId: string; clientSecret?: string }
+
+type McpAuthEntry = {
+  url: string
+  client?: McpAuthClient
+  tokens?: McpAuthTokens
+  tokenEndpoint?: string
+}
+
+type McpAuthStore = { version: 1; servers: Record<string, McpAuthEntry> }
+
+export type McpAuthStatus = "authenticated" | "expired" | "not_authenticated"
+
+export function mcpAuthFile(): string {
+  return join(configDir(), MCP_AUTH_FILE)
+}
+
+function authEntry(raw: unknown): McpAuthEntry | undefined {
+  if (!isRecord(raw) || typeof raw.url !== "string" || !raw.url) return undefined
+  const entry: McpAuthEntry = { url: raw.url }
+  if (isRecord(raw.client) && typeof raw.client.clientId === "string" && raw.client.clientId) {
+    entry.client = {
+      clientId: raw.client.clientId,
+      ...(typeof raw.client.clientSecret === "string" ? { clientSecret: raw.client.clientSecret } : {}),
+    }
+  }
+  if (
+    isRecord(raw.tokens) &&
+    typeof raw.tokens.accessToken === "string" &&
+    raw.tokens.accessToken
+  ) {
+    entry.tokens = {
+      accessToken: raw.tokens.accessToken,
+      ...(typeof raw.tokens.refreshToken === "string" ? { refreshToken: raw.tokens.refreshToken } : {}),
+      ...(typeof raw.tokens.expiresAt === "number" && Number.isFinite(raw.tokens.expiresAt)
+        ? { expiresAt: raw.tokens.expiresAt }
+        : {}),
+      ...(typeof raw.tokens.scope === "string" ? { scope: raw.tokens.scope } : {}),
+    }
+  }
+  if (typeof raw.tokenEndpoint === "string") entry.tokenEndpoint = raw.tokenEndpoint
+  return entry
+}
+
+function readAuthStore(): McpAuthStore {
+  const empty: McpAuthStore = { version: 1, servers: {} }
+  const file = mcpAuthFile()
+  try {
+    const stat = lstatSync(file)
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MCP_AUTH_MAX_BYTES) return empty
+    const bytes = readFileSync(file)
+    if (bytes.includes(0)) return empty
+    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown
+    if (!isRecord(parsed) || !isRecord(parsed.servers)) return empty
+    const store: McpAuthStore = { version: 1, servers: {} }
+    for (const [name, value] of Object.entries(parsed.servers)) {
+      if (!SERVER_NAME_RE.test(name)) continue
+      const entry = authEntry(value)
+      if (entry) store.servers[name] = entry
+    }
+    return store
+  } catch {
+    return empty
+  }
+}
+
+function writeAuthStore(store: McpAuthStore): void {
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 })
+  const file = mcpAuthFile()
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", { mode: 0o600 })
+  renameSync(tmp, file)
+}
+
+function mutateAuthStore(fn: (store: McpAuthStore) => void): void {
+  const store = readAuthStore()
+  fn(store)
+  writeAuthStore(store)
+}
+
+function authEntryFor(name: string, url: string): McpAuthEntry | undefined {
+  const entry = readAuthStore().servers[name]
+  return entry && entry.url === url ? entry : undefined
+}
+
+/** `/mcp` 목록·TUI 에서 보여 줄 OAuth 상태. */
+export function mcpAuthStatus(name: string, url?: string): McpAuthStatus {
+  const entry = readAuthStore().servers[name]
+  if (!entry || (url !== undefined && entry.url !== url) || !entry.tokens) return "not_authenticated"
+  if (entry.tokens.expiresAt !== undefined && entry.tokens.expiresAt * 1000 <= Date.now()) return "expired"
+  return "authenticated"
+}
+
+export function hasMcpAuth(name: string): boolean {
+  return mcpAuthStatus(name) !== "not_authenticated"
+}
+
+export function removeMcpAuth(name: string): void {
+  mutateAuthStore((store) => {
+    delete store.servers[name]
+  })
+}
+
+function safeOAuthEndpoint(value: string): string | undefined {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined
+  if (url.protocol === "http:" && !loopbackHost(url.hostname)) return undefined
+  if (url.username || url.password || url.hash) return undefined
+  return url.toString()
+}
+
+function tokenFrom(raw: unknown, fallbackRefresh?: string): McpAuthTokens | undefined {
+  if (!isRecord(raw) || typeof raw.access_token !== "string" || !raw.access_token) return undefined
+  const refresh =
+    typeof raw.refresh_token === "string" && raw.refresh_token
+      ? raw.refresh_token
+      : fallbackRefresh
+  const expiresIn =
+    typeof raw.expires_in === "number" && Number.isFinite(raw.expires_in) ? raw.expires_in : undefined
+  return {
+    accessToken: raw.access_token,
+    ...(refresh ? { refreshToken: refresh } : {}),
+    ...(expiresIn !== undefined ? { expiresAt: Date.now() / 1000 + expiresIn } : {}),
+    ...(typeof raw.scope === "string" && raw.scope ? { scope: raw.scope } : {}),
+  }
+}
+
+type RemoteAuth = {
+  header(): Record<string, string>
+  prepare(): Promise<void>
+  refresh(): Promise<boolean>
+}
+
+class OAuthSession implements RemoteAuth {
+  private tokens: McpAuthTokens | undefined
+  private client: McpAuthClient | undefined
+  private tokenEndpoint: string | undefined
+
+  constructor(
+    private readonly name: string,
+    private readonly url: string,
+  ) {
+    const entry = authEntryFor(name, url)
+    this.tokens = entry?.tokens
+    this.client = entry?.client
+    this.tokenEndpoint = entry?.tokenEndpoint
+  }
+
+  header(): Record<string, string> {
+    return this.tokens ? { authorization: `Bearer ${this.tokens.accessToken}` } : {}
+  }
+
+  /** 만료 직전이면 연결 전에 미리 갱신한다. */
+  async prepare(): Promise<void> {
+    const tokens = this.tokens
+    if (!tokens?.expiresAt || !tokens.refreshToken) return
+    if (tokens.expiresAt * 1000 - Date.now() > OAUTH_TOKEN_EARLY_MS) return
+    await this.refresh()
+  }
+
+  async refresh(): Promise<boolean> {
+    const tokens = this.tokens
+    const client = this.client
+    const endpoint = this.tokenEndpoint ? safeOAuthEndpoint(this.tokenEndpoint) : undefined
+    if (!tokens?.refreshToken || !client || !endpoint) return false
+    const form = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokens.refreshToken,
+      client_id: client.clientId,
+    })
+    if (client.clientSecret) form.set("client_secret", client.clientSecret)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS)
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+        body: form,
+        signal: controller.signal,
+        redirect: "error",
+      })
+      if (!response.ok) return false
+      const next = tokenFrom(await readJsonBody(response, "MCP OAuth 토큰"), tokens.refreshToken)
+      if (!next) return false
+      this.tokens = next
+      mutateAuthStore((store) => {
+        const entry = store.servers[this.name]
+        if (entry && entry.url === this.url) entry.tokens = next
+      })
+      return true
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+function remoteAuth(name: string, server: McpRemoteConfig): OAuthSession | undefined {
+  if (server.oauth === false) return undefined
+  return new OAuthSession(name, server.url)
+}
+
+async function probeJson(url: string, timeout: number): Promise<Record<string, unknown> | undefined> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    const response = await fetch(url, {
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+      redirect: "error",
+    })
+    if (!response.ok) return undefined
+    const parsed = await readJsonBody(response, "MCP OAuth 메타데이터")
+    return isRecord(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+type OAuthMetadata = {
+  authorizationEndpoint: string
+  tokenEndpoint: string
+  registrationEndpoint?: string
+}
+
+function metadataEndpoints(raw: Record<string, unknown>): OAuthMetadata | undefined {
+  if (typeof raw.authorization_endpoint !== "string" || typeof raw.token_endpoint !== "string") return undefined
+  const authorizationEndpoint = safeOAuthEndpoint(raw.authorization_endpoint)
+  const tokenEndpoint = safeOAuthEndpoint(raw.token_endpoint)
+  if (!authorizationEndpoint || !tokenEndpoint) return undefined
+  const registrationEndpoint =
+    typeof raw.registration_endpoint === "string" ? safeOAuthEndpoint(raw.registration_endpoint) : undefined
+  return {
+    authorizationEndpoint,
+    tokenEndpoint,
+    ...(registrationEndpoint ? { registrationEndpoint } : {}),
+  }
+}
+
+/** 보호 리소스 메타데이터 → 인증 서버 메타데이터 순으로 찾는다. 없으면 서버 origin 을 쓴다. */
+async function discoverOAuth(serverUrl: string, timeout: number): Promise<OAuthMetadata> {
+  const server = new URL(serverUrl)
+  const resourceCandidates = [
+    new URL(`/.well-known/oauth-protected-resource${server.pathname === "/" ? "" : server.pathname}`, server),
+    new URL("/.well-known/oauth-protected-resource", server),
+  ]
+  let authorizationServer = server.origin
+  for (const candidate of resourceCandidates) {
+    const resource = await probeJson(candidate.toString(), timeout)
+    if (!resource) continue
+    const list = resource.authorization_servers
+    if (Array.isArray(list) && typeof list[0] === "string") {
+      const safe = safeOAuthEndpoint(list[0])
+      if (safe) authorizationServer = safe
+      break
+    }
+  }
+  const base = new URL(authorizationServer)
+  const path = base.pathname === "/" ? "" : base.pathname.replace(/\/$/u, "")
+  const candidates = [
+    new URL(`/.well-known/oauth-authorization-server${path}`, base),
+    new URL("/.well-known/oauth-authorization-server", base),
+    new URL(`/.well-known/openid-configuration${path}`, base),
+    new URL("/.well-known/openid-configuration", base),
+  ]
+  const seen = new Set<string>()
+  for (const candidate of candidates) {
+    const url = candidate.toString()
+    if (seen.has(url)) continue
+    seen.add(url)
+    const raw = await probeJson(url, timeout)
+    if (!raw) continue
+    const metadata = metadataEndpoints(raw)
+    if (metadata) return metadata
+  }
+  throw new McpError("auth", `MCP OAuth 메타데이터를 찾을 수 없다: ${serverUrl}`)
+}
+
+async function registerClient(
+  name: string,
+  metadata: OAuthMetadata,
+  redirectUri: string,
+  oauth: McpOAuthConfig,
+  timeout: number,
+): Promise<McpAuthClient> {
+  if (!metadata.registrationEndpoint) {
+    throw new McpError(
+      "auth_registration",
+      `MCP 서버가 동적 클라이언트 등록을 지원하지 않는다. oauth.clientId 를 설정한다: ${name}`,
+    )
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    const response = await fetch(metadata.registrationEndpoint, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "croakcode",
+        redirect_uris: [redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: oauth.clientSecret ? "client_secret_post" : "none",
+        ...(oauth.scope ? { scope: oauth.scope } : {}),
+      }),
+      signal: controller.signal,
+      redirect: "error",
+    })
+    if (!response.ok) {
+      throw new McpError("auth_registration", `MCP OAuth 클라이언트 등록 실패: HTTP ${response.status} (${name})`)
+    }
+    const raw = await readJsonBody(response, "MCP OAuth 등록")
+    if (!isRecord(raw) || typeof raw.client_id !== "string" || !raw.client_id) {
+      throw new McpError("auth_registration", `MCP OAuth 클라이언트 등록 응답에 client_id 가 없다: ${name}`)
+    }
+    return {
+      clientId: raw.client_id,
+      ...(typeof raw.client_secret === "string" ? { clientSecret: raw.client_secret } : {}),
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const escapeHtml = (value: string) =>
+  value.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;").replace(/"/gu, "&quot;")
+
+const OAUTH_HTML = (ok: boolean, detail = "") => `<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>croakcode MCP</title>
+<style>body{font-family:system-ui,sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#1a1a2e;color:#eee}.box{text-align:center;padding:2rem}h1{color:${ok ? "#4ade80" : "#f87171"}}</style>
+</head><body><div class="box"><h1>${ok ? "인증 완료" : "인증 실패"}</h1><p>${escapeHtml(detail || (ok ? "이 창을 닫고 croakcode로 돌아가세요." : ""))}</p></div></body></html>`
+
+type CallbackServer = {
+  redirectUri: string
+  code: Promise<string>
+  close(): void
+}
+
+function startCallbackServer(
+  host: string,
+  port: number,
+  path: string,
+  state: string,
+  timeout: number,
+): Promise<CallbackServer> {
+  return new Promise<CallbackServer>((resolveSetup, rejectSetup) => {
+    let resolveCode!: (code: string) => void
+    let rejectCode!: (error: Error) => void
+    const code = new Promise<string>((resolve, reject) => {
+      resolveCode = resolve
+      rejectCode = reject
+    })
+    // 호출자가 code 를 기다리지 않아도 unhandled rejection 이 되지 않게 한다.
+    code.catch(() => {})
+    let closed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const server = createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1")
+      if (url.pathname !== path) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" })
+        response.end("Not found")
+        return
+      }
+      const error = url.searchParams.get("error")
+      const got = url.searchParams.get("code")
+      const gotState = url.searchParams.get("state")
+      if (gotState !== state) {
+        response.writeHead(400, { "content-type": "text/html; charset=utf-8" })
+        response.end(OAUTH_HTML(false, "state 값이 올바르지 않다."))
+        rejectCode(new McpError("auth", "OAuth state 가 요청과 다르다"))
+        close()
+        return
+      }
+      if (error || !got) {
+        const detail = url.searchParams.get("error_description") || error || "인증 코드가 없다."
+        response.writeHead(400, { "content-type": "text/html; charset=utf-8" })
+        response.end(OAUTH_HTML(false, detail.slice(0, 500)))
+        rejectCode(new McpError("auth", `OAuth 인증 실패: ${detail.slice(0, 500)}`))
+        close()
+        return
+      }
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      response.end(OAUTH_HTML(true))
+      resolveCode(got)
+      close()
+    })
+    const close = () => {
+      if (closed) return
+      closed = true
+      if (timer) clearTimeout(timer)
+      server.close()
+    }
+    timer = setTimeout(() => {
+      rejectCode(new McpError("timeout", "OAuth 콜백 시간 초과"))
+      close()
+    }, timeout)
+    server.on("error", (error) => {
+      if (timer) clearTimeout(timer)
+      rejectSetup(new McpError("auth", `OAuth 콜백 서버를 열 수 없다: ${error.message}`))
+    })
+    server.listen(port, host, () => {
+      const address = server.address()
+      const actual = typeof address === "object" && address ? address.port : port
+      resolveSetup({ redirectUri: `http://${host}:${actual}${path}`, code, close })
+    })
+  })
+}
+
+async function exchangeCode(
+  metadata: OAuthMetadata,
+  client: McpAuthClient,
+  code: string,
+  verifier: string,
+  redirectUri: string,
+  timeout: number,
+): Promise<McpAuthTokens> {
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: redirectUri,
+    client_id: client.clientId,
+    code_verifier: verifier,
+  })
+  if (client.clientSecret) form.set("client_secret", client.clientSecret)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    const response = await fetch(metadata.tokenEndpoint, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+      body: form,
+      signal: controller.signal,
+      redirect: "error",
+    })
+    if (!response.ok) {
+      let detail = ""
+      try {
+        detail = (await readTextUpTo(response, MAX_HTTP_ERROR_BYTES)).text.trim()
+      } catch {
+        // 상태 코드만 알린다.
+      }
+      throw new McpError("auth", `MCP OAuth 토큰 교환 실패: HTTP ${response.status}${detail ? ` (${detail})` : ""}`)
+    }
+    const tokens = tokenFrom(await readJsonBody(response, "MCP OAuth 토큰"))
+    if (!tokens) throw new McpError("auth", "MCP OAuth 토큰 응답에 access_token 이 없다")
+    return tokens
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export type BeginMcpAuthOptions = {
+  cwd?: string
+  config?: McpConfig
+  /** 테스트·특수 환경에서 콜백 포트를 바꾼다. 0 이면 OS가 고른다. */
+  callbackPort?: number
+  timeout?: number
+}
+
+export type McpAuthStart = {
+  url: string
+  completion: Promise<void>
+}
+
+/** 브라우저를 열기 전에 인증 URL과 완료 Promise를 돌려준다. */
+export async function beginMcpAuth(name: string, options: BeginMcpAuthOptions = {}): Promise<McpAuthStart> {
+  const config = options.config ?? loadMcpConfig(options.cwd ?? process.cwd())
+  const server = config.servers[name]
+  if (!server || server.type !== "remote") {
+    throw new McpError("config_invalid", `OAuth 를 쓸 수 있는 원격 MCP 서버가 아니다: ${name}`)
+  }
+  if (server.oauth === false) throw new McpError("config_invalid", `OAuth 가 꺼져 있다: ${name}`)
+  const oauth = server.oauth ?? {}
+  const metadata = await discoverOAuth(server.url, server.timeout)
+  const entry = authEntryFor(name, server.url)
+  const redirect = oauth.redirectUri ? new URL(oauth.redirectUri) : undefined
+  const callbackPort = redirect
+    ? Number(redirect.port || 80)
+    : (options.callbackPort ?? oauth.callbackPort ?? OAUTH_CALLBACK_PORT)
+  const callbackPath = redirect?.pathname || OAUTH_CALLBACK_PATH
+  const callbackHost = redirect?.hostname || "127.0.0.1"
+  const state = randomBytes(32).toString("hex")
+  const callback = await startCallbackServer(
+    callbackHost,
+    callbackPort,
+    callbackPath,
+    state,
+    options.timeout ?? OAUTH_CALLBACK_TIMEOUT_MS,
+  )
+  let client: McpAuthClient
+  try {
+    client =
+      oauth.clientId !== undefined
+        ? { clientId: oauth.clientId, ...(oauth.clientSecret ? { clientSecret: oauth.clientSecret } : {}) }
+        : (entry?.client ?? (await registerClient(name, metadata, callback.redirectUri, oauth, server.timeout)))
+  } catch (error) {
+    callback.close()
+    throw error
+  }
+  const verifier = randomBytes(32).toString("base64url")
+  const challenge = createHash("sha256").update(verifier).digest("base64url")
+  const url = new URL(metadata.authorizationEndpoint)
+  url.searchParams.set("response_type", "code")
+  url.searchParams.set("client_id", client.clientId)
+  url.searchParams.set("redirect_uri", callback.redirectUri)
+  url.searchParams.set("state", state)
+  url.searchParams.set("code_challenge", challenge)
+  url.searchParams.set("code_challenge_method", "S256")
+  if (oauth.scope) url.searchParams.set("scope", oauth.scope)
+
+  const completion = (async () => {
+    try {
+      const code = await callback.code
+      const tokens = await exchangeCode(metadata, client, code, verifier, callback.redirectUri, server.timeout)
+      mutateAuthStore((store) => {
+        store.servers[name] = {
+          url: server.url,
+          client,
+          tokens,
+          tokenEndpoint: metadata.tokenEndpoint,
+        }
+      })
+    } finally {
+      callback.close()
+    }
+  })()
+  return { url: url.toString(), completion }
+}
+
+/** OAuth 기본 브라우저 열기. 실패해도 호출자가 URL을 출력할 수 있다. */
+function openAuthBrowser(url: string): boolean {
+  const windows = process.platform === "win32"
+  const wsl = !windows && existsSync("/mnt/c/Windows/System32/cmd.exe")
+  const tries: [string, string[], string | undefined][] = windows
+    ? [["cmd.exe", ["/c", "start", "", url], undefined]]
+    : wsl
+      ? [["/mnt/c/Windows/System32/cmd.exe", ["/c", "start", "", url], "/mnt/c"]]
+      : [["xdg-open", [url], undefined]]
+  for (const [command, args, cwd] of tries) {
+    try {
+      const child = spawn(command, args, { detached: true, stdio: "ignore", cwd })
+      child.on("error", () => {})
+      child.unref()
+      return true
+    } catch {
+      // 다음 방법을 시도한다.
+    }
+  }
+  return false
+}
+
+export type AuthenticateMcpOptions = BeginMcpAuthOptions & {
+  /** false 면 브라우저를 열지 않는다(URL은 onAuthorizationUrl 로 받는다). */
+  open?: boolean
+  onAuthorizationUrl?: (url: string) => void | Promise<void>
+}
+
+/** OAuth 인증을 시작하고 콜백까지 기다린 뒤 토큰을 저장한다. */
+export async function authenticateMcp(name: string, options: AuthenticateMcpOptions = {}): Promise<void> {
+  const start = await beginMcpAuth(name, options)
+  if (options.onAuthorizationUrl) await options.onAuthorizationUrl(start.url)
+  if (options.open !== false && process.env.CROAK_NO_BROWSER !== "1") openAuthBrowser(start.url)
+  await start.completion
 }
 
 type Client = {
@@ -703,6 +1355,7 @@ class HttpMcpClient implements Client {
   constructor(
     private readonly url: string,
     private readonly headers: Record<string, string> | undefined,
+    private readonly auth?: RemoteAuth,
   ) {}
 
   private baseHeaders(): Record<string, string> {
@@ -711,11 +1364,12 @@ class HttpMcpClient implements Client {
       "content-type": "application/json",
       "mcp-protocol-version": PROTOCOL_VERSION,
       ...(this.headers ?? {}),
+      ...(this.auth?.header() ?? {}),
       ...(this.sessionId ? { "mcp-session-id": this.sessionId } : {}),
     }
   }
 
-  private async send(body: unknown, timeout: number, signal: AbortSignal): Promise<Response> {
+  private async send(body: unknown, signal: AbortSignal): Promise<Response> {
     const response = await fetch(this.url, {
       method: "POST",
       headers: this.baseHeaders(),
@@ -728,7 +1382,24 @@ class HttpMcpClient implements Client {
     return response
   }
 
+  /** 401 이면 토큰을 한 번 갱신하고 같은 요청을 다시 보낸다. */
+  private async sendWithAuth(body: unknown, signal: AbortSignal): Promise<Response> {
+    let response = await this.send(body, signal)
+    if (response.status === 401 && this.auth) {
+      try {
+        await response.body?.cancel()
+      } catch {
+        // 갱신 전 응답 본문은 버린다.
+      }
+      if (await this.auth.refresh()) response = await this.send(body, signal)
+    }
+    return response
+  }
+
   private async errorOf(response: Response): Promise<McpError> {
+    if (response.status === 401 && this.auth) {
+      return new McpError("auth", "MCP OAuth 인증이 필요하다(HTTP 401)")
+    }
     let text = ""
     try {
       const value = await readTextUpTo(response, MAX_HTTP_ERROR_BYTES)
@@ -744,7 +1415,7 @@ class HttpMcpClient implements Client {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeout)
     try {
-      const response = await this.send({ jsonrpc: "2.0", id, method, params }, timeout, controller.signal)
+      const response = await this.sendWithAuth({ jsonrpc: "2.0", id, method, params }, controller.signal)
       if (!response.ok) throw await this.errorOf(response)
       const type = response.headers.get("content-type") ?? ""
       if (type.includes("text/event-stream")) return await readSseResponse(response, id, controller.signal)
@@ -771,7 +1442,7 @@ class HttpMcpClient implements Client {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeout)
     try {
-      const response = await this.send({ jsonrpc: "2.0", method, params }, timeout, controller.signal)
+      const response = await this.sendWithAuth({ jsonrpc: "2.0", method, params }, controller.signal)
       if (!response.ok && response.status !== 202 && response.status !== 204) throw await this.errorOf(response)
       try {
         await response.body?.cancel()
@@ -803,6 +1474,291 @@ class HttpMcpClient implements Client {
       clearTimeout(timer)
       this.sessionId = undefined
     }
+  }
+}
+
+class SseMcpClient implements Client {
+  private nextId = 1
+  private endpoint: string | undefined
+  private readonly ready: Promise<void>
+  private readonly controller = new AbortController()
+  private readonly pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >()
+  private closed = false
+  private total = 0
+  private resolveEndpoint!: () => void
+  private rejectEndpoint!: (error: Error) => void
+
+  constructor(
+    private readonly url: string,
+    private readonly headers: Record<string, string> | undefined,
+    private readonly auth?: RemoteAuth,
+  ) {
+    const endpoint = new Promise<void>((resolve, reject) => {
+      this.resolveEndpoint = resolve
+      this.rejectEndpoint = reject
+    })
+    // 요청이 붙기 전에 스트림이 실패해도 unhandled rejection 이 되지 않게 한다.
+    endpoint.catch(() => {})
+    this.ready = this.connect(endpoint)
+    this.ready.catch(() => {})
+  }
+
+  private async fetchStream(): Promise<Response> {
+    const auth = this.auth
+    const headers = () => ({
+      accept: "text/event-stream",
+      "cache-control": "no-cache",
+      ...(this.headers ?? {}),
+      ...(auth ? auth.header() : {}),
+    })
+    let response = await fetch(this.url, {
+      method: "GET",
+      headers: headers(),
+      signal: this.controller.signal,
+      redirect: "error",
+    })
+    if (response.status === 401 && auth) {
+      try {
+        await response.body?.cancel()
+      } catch {
+        // 갱신 전 응답 본문은 버린다.
+      }
+      if (await auth.refresh()) {
+        response = await fetch(this.url, {
+          method: "GET",
+          headers: headers(),
+          signal: this.controller.signal,
+          redirect: "error",
+        })
+      }
+    }
+    return response
+  }
+
+  private async connect(endpoint: Promise<void>): Promise<void> {
+    const response = await this.fetchStream()
+    if (!response.ok) throw await this.errorOf(response)
+    if (!response.body) throw new McpError("protocol", "MCP SSE 응답 본문이 없다")
+    void this.readLoop(response.body.getReader())
+    await endpoint
+  }
+
+  private async errorOf(response: Response): Promise<McpError> {
+    if (response.status === 401 && this.auth) {
+      return new McpError("auth", "MCP OAuth 인증이 필요하다(HTTP 401)")
+    }
+    let text = ""
+    try {
+      text = (await readTextUpTo(response, MAX_HTTP_ERROR_BYTES)).text.trim()
+    } catch {
+      // 본문을 읽지 못해도 상태 코드는 알린다.
+    }
+    return new McpError("http", `MCP SSE HTTP ${response.status}${text ? `: ${text}` : ""}`)
+  }
+
+  private async readLoop(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+    const decoder = new TextDecoder()
+    let buffer = ""
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        this.total += value.byteLength
+        if (this.total > MAX_SSE_BYTES) throw new McpError("protocol", "MCP SSE 응답이 너무 크다")
+        buffer += decoder.decode(value, { stream: true })
+        const parsed = sseEvents(buffer)
+        buffer = parsed.rest
+        for (const block of parsed.events) this.dispatch(block)
+      }
+      buffer += decoder.decode()
+      if (buffer.trim()) this.dispatch(buffer)
+      if (!this.closed) throw new McpError("transport", "MCP SSE 스트림이 끝났다")
+    } catch (error) {
+      if (this.closed) return
+      const failure = error instanceof Error ? error : new McpError("transport", messageOf(error))
+      if (!this.endpoint) this.rejectEndpoint(failure)
+      this.failAll(failure)
+    }
+  }
+
+  private dispatch(block: string): void {
+    let event = "message"
+    const data: string[] = []
+    for (const line of block.split(/\r?\n/u)) {
+      if (line.startsWith("event:")) event = line.slice(6).trim()
+      else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /u, ""))
+    }
+    const payload = data.join("\n")
+    if (!payload) return
+    if (event === "endpoint") {
+      let target: URL
+      try {
+        target = new URL(payload, this.url)
+      } catch {
+        this.rejectEndpoint(new McpError("protocol", "MCP SSE endpoint URL이 올바르지 않다"))
+        return
+      }
+      const origin = new URL(this.url).origin
+      if ((target.protocol !== "http:" && target.protocol !== "https:") || target.origin !== origin) {
+        this.rejectEndpoint(new McpError("protocol", "MCP SSE endpoint 가 서버와 다른 origin 이다"))
+        return
+      }
+      this.endpoint = target.toString()
+      this.resolveEndpoint()
+      return
+    }
+    if (event !== "message" || payload === "[DONE]") return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(payload) as unknown
+    } catch {
+      return
+    }
+    for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
+      if (!isRecord(message) || typeof message.method === "string") continue
+      const rawId = message.id
+      const id =
+        typeof rawId === "number"
+          ? rawId
+          : typeof rawId === "string" && /^\d+$/u.test(rawId)
+            ? Number(rawId)
+            : undefined
+      if (id === undefined) continue
+      const pending = this.pending.get(id)
+      if (!pending) continue
+      this.pending.delete(id)
+      clearTimeout(pending.timer)
+      if (message.error) pending.reject(rpcError(message.error as JsonRpcError))
+      else pending.resolve(message.result)
+    }
+  }
+
+  private async post(body: unknown, signal: AbortSignal): Promise<Response> {
+    if (!this.endpoint) throw new McpError("transport", "MCP SSE endpoint 를 아직 받지 못했다")
+    const auth = this.auth
+    const headers = () => ({
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      ...(this.headers ?? {}),
+      ...(auth ? auth.header() : {}),
+    })
+    const endpoint = this.endpoint
+    let response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify(body),
+      signal,
+      redirect: "error",
+    })
+    if (response.status === 401 && auth) {
+      try {
+        await response.body?.cancel()
+      } catch {
+        // 갱신 전 응답 본문은 버린다.
+      }
+      if (await auth.refresh()) {
+        response = await fetch(endpoint, {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify(body),
+          signal,
+          redirect: "error",
+        })
+      }
+    }
+    return response
+  }
+
+  private failAll(error: Error): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer)
+      pending.reject(error)
+    }
+    this.pending.clear()
+  }
+
+  async request(method: string, params: Record<string, unknown>, timeout: number): Promise<unknown> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeout)
+    const id = this.nextId++
+    const result = new Promise<unknown>((resolve, reject) => {
+      const pendingTimer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new McpError("timeout", `MCP 요청 시간 초과: ${method}`))
+      }, timeout)
+      this.pending.set(id, { resolve, reject, timer: pendingTimer })
+    })
+    result.catch(() => {})
+    try {
+      await this.ready
+      const response = await this.post({ jsonrpc: "2.0", id, method, params }, controller.signal)
+      if (!response.ok) throw await this.errorOf(response)
+      const type = response.headers.get("content-type") ?? ""
+      if (type.includes("application/json")) {
+        const parsed = await readJsonBody(response, "MCP")
+        if (!isRecord(parsed) && !Array.isArray(parsed)) {
+          throw new McpError("protocol", "MCP SSE 응답이 객체가 아니다")
+        }
+        const found = Array.isArray(parsed)
+          ? parsed.find((item) => isRecord(item) && sameId(item.id, id))
+          : parsed
+        if (!isRecord(found)) throw new McpError("protocol", "MCP SSE 응답에 요청 id가 없다")
+        const value = checkMessage(found as JsonRpcMessage, id)
+        const pending = this.pending.get(id)
+        if (pending) {
+          this.pending.delete(id)
+          clearTimeout(pending.timer)
+        }
+        return value
+      }
+      try {
+        await response.body?.cancel()
+      } catch {
+        // 본문이 없거나 이미 닫힌 경우는 무시한다.
+      }
+      return await result
+    } catch (error) {
+      const pending = this.pending.get(id)
+      if (pending) {
+        this.pending.delete(id)
+        clearTimeout(pending.timer)
+      }
+      if (error instanceof McpError) throw error
+      if (controller.signal.aborted) throw new McpError("timeout", `MCP 요청 시간 초과: ${method}`)
+      throw new McpError("transport", `MCP SSE 요청 실패: ${messageOf(error)}`)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async notify(method: string, params: Record<string, unknown>, timeout: number): Promise<void> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeout)
+    try {
+      await this.ready
+      const response = await this.post({ jsonrpc: "2.0", method, params }, controller.signal)
+      if (!response.ok && response.status !== 202 && response.status !== 204) throw await this.errorOf(response)
+      try {
+        await response.body?.cancel()
+      } catch {
+        // 본문이 없거나 이미 닫힌 경우는 무시한다.
+      }
+    } catch (error) {
+      if (error instanceof McpError) throw error
+      throw new McpError("transport", `MCP SSE 알림 실패: ${messageOf(error)}`)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    this.controller.abort()
+    this.failAll(new McpError("transport", "MCP SSE 연결이 닫혔다"))
   }
 }
 
@@ -1132,6 +2088,32 @@ export type ConnectMcpOptions = {
   config?: McpConfig
 }
 
+/**
+ * 원격 서버는 Streamable HTTP 를 먼저 시도하고, 실패하면 레거시 SSE 로 넘어간다.
+ * OAuth 401 은 다른 전송을 시도하지 않고 그대로 알린다(둘 다 같은 인증을 쓴다).
+ */
+async function openRemote(name: string, server: McpRemoteConfig, deadline: number): Promise<Client> {
+  const auth = remoteAuth(name, server)
+  await auth?.prepare()
+  const remaining = () => Math.max(1, deadline - Date.now())
+  const http = new HttpMcpClient(server.url, server.headers, auth)
+  try {
+    await initialize(http, remaining())
+    return http
+  } catch (error) {
+    await http.close()
+    if (error instanceof McpError && (error.code === "auth" || error.code === "auth_registration")) throw error
+  }
+  const sse = new SseMcpClient(server.url, server.headers, auth)
+  try {
+    await initialize(sse, remaining())
+    return sse
+  } catch (error) {
+    await sse.close()
+    throw error
+  }
+}
+
 /** 설정된 MCP 서버에 병렬로 붙고 도구 목록을 모은다. 한 서버 실패는 다른 서버를 막지 않는다. */
 export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRuntime> {
   const cwd = options.cwd ?? process.cwd()
@@ -1185,12 +2167,13 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
     Object.entries(config.servers).map(async ([name, server]) => {
       let client: Client | undefined
       try {
-        client =
-          server.type === "local"
-            ? new StdioClient(server.command, server.environment, cwd)
-            : new HttpMcpClient(server.url, server.headers)
         const deadline = Date.now() + server.timeout
-        await initialize(client, Math.max(1, deadline - Date.now()))
+        if (server.type === "local") {
+          client = new StdioClient(server.command, server.environment, cwd)
+          await initialize(client, Math.max(1, deadline - Date.now()))
+        } else {
+          client = await openRemote(name, server, deadline)
+        }
         let tools: RawTool[] = []
         try {
           tools = await listTools(client, server.timeout, deadline)
@@ -1214,21 +2197,30 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
         return { name, server, client, tools, resources, prompts, extraErrors }
       } catch (error) {
         await client?.close()
-        return { name, server, error: messageOf(error) }
+        return {
+          name,
+          server,
+          error: messageOf(error),
+          code: error instanceof McpError ? error.code : undefined,
+        }
       }
     }),
   )
 
   for (const item of settled) {
     if ("error" in item) {
+      const needsAuth = item.code === "auth" || item.code === "auth_registration"
       runtime.servers.push({
         name: item.name,
         type: item.server.type,
-        state: "failed",
+        state: needsAuth ? "needs_auth" : "failed",
         tools: 0,
         resources: 0,
         prompts: 0,
-        error: item.error,
+        error:
+          item.code === "auth"
+            ? `OAuth 인증이 필요하다. /mcp auth ${item.name} 를 실행한다.`
+            : item.error,
       })
       continue
     }

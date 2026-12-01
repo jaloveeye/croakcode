@@ -68,7 +68,7 @@ export type Status = {
   contextLimit?: number
   /** 세션 누적 추정 비용(USD). */
   cost?: number
-  mcp?: Array<{ name: string; state: "connected" | "failed"; tools: number }>
+  mcp?: Array<{ name: string; state: "connected" | "failed" | "needs_auth"; tools: number }>
   lsp?: Array<{ id: string; root: string; status: "connected" | "error" }>
   files?: Array<{ file: string; additions: number; deletions: number }>
 }
@@ -272,7 +272,8 @@ export function createTui(
       lines.push({ text: "" })
       lines.push({ text: "MCP", bold: true })
       for (const server of s.mcp) {
-        const state = server.state === "connected" ? `Connected (${server.tools})` : "Failed"
+        const state =
+          server.state === "connected" ? `Connected (${server.tools})` : server.state === "needs_auth" ? "Needs auth" : "Failed"
         lines.push({ text: `${server.name} ${state}`, muted: true })
       }
     }

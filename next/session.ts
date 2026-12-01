@@ -60,10 +60,14 @@ import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
 import { lspTool, LspError, LspManager, LSP_OPERATIONS, type LspOperation } from "./lsp"
 import {
+  authenticateMcp,
   connectMcp,
   emptyMcpRuntime,
+  loadMcpConfig,
+  mcpAuthStatus,
   mcpToolSchema,
   McpError,
+  removeMcpAuth,
   type McpRuntime,
 } from "./mcp"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
@@ -905,6 +909,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
   for (const server of mcp.servers) {
     if (server.state === "failed") emit(`(MCP 오류) ${server.name}: ${server.error ?? "연결 실패"}`)
+    else if (server.state === "needs_auth") emit(`(MCP 인증) ${server.name}: ${server.error ?? "OAuth 인증이 필요하다"}`)
   }
   for (const error of mcp.errors) emit(`(MCP 오류) ${error.server}: ${error.message}`)
 
@@ -2334,6 +2339,37 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const mcpCommand = async (argText: string): Promise<void> => {
     const [action, server, ...rest] = argText.split(/\s+/u).filter(Boolean)
+    if (action === "auth") {
+      if (!server) {
+        emit("사용법: /mcp auth <서버>")
+        return
+      }
+      const config = loadMcpConfig(cwd)
+      const target = config.servers[server]
+      if (!target || target.type !== "remote" || target.oauth === false) {
+        emit(`오류: OAuth 를 쓸 수 있는 원격 MCP 서버가 아니다: ${server}`)
+        return
+      }
+      try {
+        await authenticateMcp(server, {
+          config,
+          onAuthorizationUrl: (url) => emit(`브라우저에서 인증을 완료한다: ${url}`),
+        })
+        emit(`MCP OAuth 인증을 저장했다: ${server}. 새 세션에서 토큰을 사용한다.`)
+      } catch (error) {
+        emit(`오류: MCP OAuth 인증에 실패했다: ${(error as Error).message}`)
+      }
+      return
+    }
+    if (action === "logout") {
+      if (!server) {
+        emit("사용법: /mcp logout <서버>")
+        return
+      }
+      removeMcpAuth(server)
+      emit(`MCP OAuth 자격 증명을 지웠다: ${server}`)
+      return
+    }
     if (action === "read") {
       const uri = rest.join(" ")
       if (!server || !uri) {
@@ -2373,7 +2409,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     if (action && action !== "list") {
-      emit("사용법: /mcp [list|read <서버> <uri>|prompt <서버> <이름> [인자...]]")
+      emit("사용법: /mcp [list|auth <서버>|logout <서버>|read <서버> <uri>|prompt <서버> <이름> [인자...]]")
       return
     }
     if (
@@ -2386,10 +2422,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     for (const file of mcp.files) emit(`MCP 설정: ${file}`)
+    const mcpConfig = loadMcpConfig(cwd)
     for (const server of mcp.servers) {
-      const reason = server.state === "failed" && server.error ? ` — ${server.error}` : ""
+      const reason = server.state !== "connected" && server.error ? ` — ${server.error}` : ""
+      const label = server.state === "connected" ? "연결" : server.state === "needs_auth" ? "인증 필요" : "실패"
+      let auth = ""
+      if (server.type === "remote") {
+        const status = mcpAuthStatus(server.name, mcpConfig.servers[server.name]?.url)
+        auth = `, OAuth ${status === "authenticated" ? "인증됨" : status === "expired" ? "만료" : "없음"}`
+      }
       emit(
-        `MCP ${server.state === "connected" ? "연결" : "실패"}: ${server.name} (${server.type}, 도구 ${server.tools}, 리소스 ${server.resources}, 프롬프트 ${server.prompts})${reason}`,
+        `MCP ${label}: ${server.name} (${server.type}${auth}, 도구 ${server.tools}, 리소스 ${server.resources}, 프롬프트 ${server.prompts})${reason}`,
       )
     }
     const tools = mcp.tools.map((tool) => tool.exposedName).sort()
@@ -2775,7 +2818,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("스킬: /skills [이름] — 설치된 스킬 보기")
         emit("명령: /commands — /init, /review, 사용자 명령, MCP 프롬프트 목록을 본다")
         emit("확장: /plugins — 로드한 플러그인과 도구, 건너뛴 프로젝트 플러그인을 본다")
-        emit("확장: /mcp [list|read <서버> <uri>|prompt <서버> <이름> [인자...]] — MCP 서버·도구·리소스·프롬프트")
+        emit("확장: /mcp [list|auth <서버>|logout <서버>|read <서버> <uri>|prompt <서버> <이름> [인자...]] — MCP 서버·도구·리소스·프롬프트·OAuth")
         emit("확장: MCP 프롬프트는 /<이름> [인자...] 로도 실행한다")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
         return
