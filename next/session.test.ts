@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream"
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { startSession, type Session } from "./session"
 import type { Gate } from "./gate"
 import type { Message } from "./chat"
@@ -1784,6 +1784,26 @@ rl.on("close", () => process.exit(0))
     expect(prompts[0]).toContain("MCP 도구 'demo_echo'")
     const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
     expect(result).toBe("헬로")
+    expect(out.join("")).toContain("끝")
+  })
+
+  test("로컬 정책이 MCP 노출 도구 이름을 막으면 실행하지 않는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const policy = join(root, "data", "croak", "tool-policy.json")
+    mkdirSync(dirname(policy), { recursive: true })
+    writeFileSync(policy, JSON.stringify({ deny: ["demo_echo"] }))
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-policy-deny", out, { gate })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toContain("로컬 정책이 demo_echo 도구를 금지한다")
     expect(out.join("")).toContain("끝")
   })
 

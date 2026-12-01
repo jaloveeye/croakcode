@@ -156,12 +156,28 @@ function validEnvironment(value: unknown, where: string): Record<string, string>
   return environment
 }
 
+/** IPv4-mapped IPv6 주소를 IPv4 점 표기로 바꾼다. 해당하지 않으면 undefined. */
+function mappedIPv4(host: string): string | undefined {
+  for (const prefix of ["::ffff:", "0:0:0:0:0:ffff:"]) {
+    if (!host.startsWith(prefix)) continue
+    const tail = host.slice(prefix.length)
+    if (isIP(tail) === 4) return tail
+    const parts = tail.split(":")
+    if (parts.length !== 2 || !parts.every((part) => /^[0-9a-f]{1,4}$/u.test(part))) return undefined
+    const high = Number.parseInt(parts[0]!, 16)
+    const low = Number.parseInt(parts[1]!, 16)
+    return [high >> 8, high & 255, low >> 8, low & 255].join(".")
+  }
+  return undefined
+}
+
 function loopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/gu, "")
   if (host === "localhost") return true
   if (isIP(host) === 4) return host.startsWith("127.")
   if (isIP(host) === 6) {
-    return host === "::1" || host === "0:0:0:0:0:0:0:1" || host.startsWith("::ffff:127.")
+    if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true
+    return mappedIPv4(host)?.startsWith("127.") ?? false
   }
   return false
 }
@@ -764,6 +780,13 @@ async function initialize(client: Client, timeout: number): Promise<void> {
   await client.notify("notifications/initialized", {}, timeout)
 }
 
+function clampUtf8(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value
+  let end = Math.min(value.length, maxBytes)
+  while (end > 0 && Buffer.byteLength(value.slice(0, end), "utf8") > maxBytes) end--
+  return value.slice(0, end)
+}
+
 function parseTool(raw: unknown): RawTool | null {
   if (!isRecord(raw) || typeof raw.name !== "string" || !raw.name.trim()) return null
   const rawDescription =
@@ -773,12 +796,12 @@ function parseTool(raw: unknown): RawTool | null {
         ? raw.title
         : raw.name
   const description =
-    rawDescription.length > MAX_TOOL_DESCRIPTION_BYTES
-      ? `${rawDescription.slice(0, MAX_TOOL_DESCRIPTION_BYTES)}…`
+    Buffer.byteLength(rawDescription, "utf8") > MAX_TOOL_DESCRIPTION_BYTES
+      ? `${clampUtf8(rawDescription, MAX_TOOL_DESCRIPTION_BYTES)}…`
       : rawDescription
   let inputSchema = isRecord(raw.inputSchema) ? raw.inputSchema : { type: "object", properties: {} }
   try {
-    if (JSON.stringify(inputSchema).length > MAX_TOOL_SCHEMA_BYTES) {
+    if (Buffer.byteLength(JSON.stringify(inputSchema), "utf8") > MAX_TOOL_SCHEMA_BYTES) {
       inputSchema = { type: "object", properties: {}, additionalProperties: true }
     }
   } catch {

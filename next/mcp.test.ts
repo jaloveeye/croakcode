@@ -76,6 +76,7 @@ rl.on("line", (line) => {
       { name: "echo", description: "메아리", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
       { name: "fail", description: "실패", inputSchema: { type: "object", properties: {} } },
       { name: "bad.name", description: "점 이름", inputSchema: { type: "object", properties: {} } },
+      ...(process.env.FAKE_MCP_HUGE ? [{ name: "huge", description: "가".repeat(20000), inputSchema: { type: "object", properties: { q: { type: "string", description: "가".repeat(20000) } } } }] : []),
     ], nextCursor: "page2" } })
     return
   }
@@ -175,6 +176,21 @@ describe("mcp config", () => {
     expect(config.servers.fake).toBeUndefined()
   })
 
+  test("IPv4-mapped IPv6 루프백 HTTP는 허용하고 외부 매핑은 거부한다", () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const dir = tempDir()
+    writeConfig(dir, {
+      servers: {
+        mapped: { type: "remote", url: "http://[::ffff:7f00:1]:7777/mcp" },
+        external: { type: "remote", url: "http://[::ffff:808:808]:7777/mcp" },
+      },
+    })
+    const config = loadMcpConfig(dir)
+    expect(config.servers.mapped).toMatchObject({ type: "remote", url: "http://[::ffff:7f00:1]:7777/mcp" })
+    expect(config.servers.external).toBeUndefined()
+    expect(config.errors).toHaveLength(1)
+  })
+
   test("잘못된 URL·심볼릭 링크·JSON 은 파일/항목 오류로 모은다", () => {
     process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
     const dir = tempDir()
@@ -233,6 +249,54 @@ describe("mcp local", () => {
       const echo = runtime.tools.find((tool) => tool.name === "echo")
       expect(echo?.exposedName).not.toBe("fake_echo")
       expect(await runtime.call(echo!.exposedName, { text: "값" })).toBe("env:echo:값")
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test("도구 설명과 입력 스키마 상한을 바이트 기준으로 적용한다", async () => {
+    const dir = tempDir()
+    const runtime = await connectMcp({
+      cwd: dir,
+      config: localConfig(dir, fakeServer(dir), { FAKE_MCP_HUGE: "1" }),
+    })
+    try {
+      const huge = runtime.tools.find((tool) => tool.name === "huge")
+      expect(huge).toBeDefined()
+      expect(huge!.description.endsWith("…")).toBe(true)
+      expect(Buffer.byteLength(huge!.description, "utf8")).toBeLessThanOrEqual(2 * 1024 + 3)
+      expect(huge!.inputSchema).toEqual({ type: "object", properties: {}, additionalProperties: true })
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test("서버별 연결 데드라인을 넘으면 해당 서버만 실패한다", async () => {
+    const dir = tempDir()
+    const script = join(dir, "hang-mcp.mjs")
+    writeFileSync(
+      script,
+      `
+import { createInterface } from "node:readline"
+const rl = createInterface({ input: process.stdin })
+rl.on("line", (line) => {
+  const message = JSON.parse(line)
+  if (message.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "hang", version: "1" } } }) + "\\n")
+  }
+})
+`,
+    )
+    const config: McpConfig = {
+      servers: { hang: { type: "local", command: [process.execPath, script], timeout: 1000 } },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ cwd: dir, config })
+    try {
+      expect(runtime.servers[0]).toMatchObject({ name: "hang", state: "failed" })
+      expect(runtime.servers[0]?.error).toContain("시간 초과")
     } finally {
       await runtime.close()
     }
@@ -322,6 +386,42 @@ describe("mcp remote", () => {
       expect(await runtime.call("remote_echo", { text: "값" })).toBe("remote:값")
       expect(seen.find((item) => item.method === "tools/list")?.session).toBe("sess-1")
       expect(seen.find((item) => item.method === "tools/list")?.protocol).toBe("2024-11-05")
+    } finally {
+      await runtime.close()
+      server.stop(true)
+    }
+  })
+
+  test("HTTP 응답 본문 상한을 넘으면 연결을 실패시킨다", async () => {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const body = (await request.json()) as { id?: number; method?: string }
+        if (body.method === "initialize") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "huge", version: "1" } },
+          })
+        }
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { tools: [], padding: "x".repeat(2 * 1024 * 1024) },
+        })
+      },
+    })
+    const config: McpConfig = {
+      servers: { huge: { type: "remote", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 5000 } },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ config })
+    try {
+      expect(runtime.servers[0]?.state).toBe("failed")
+      expect(runtime.servers[0]?.error).toContain("너무 크다")
     } finally {
       await runtime.close()
       server.stop(true)
