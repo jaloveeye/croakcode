@@ -94,6 +94,7 @@ import type { Inbound } from "./paths"
 
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_NAME_LEN = 64
+const MAX_DIFF_BYTES = 1024 * 1024
 const CHILD_MAX_ROUNDS = 6
 const MCP_LIST_LINES = 50
 
@@ -1745,6 +1746,87 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit("사용법: /held [clear|rm <번호>|find <문자열>]")
   }
 
+  const runGitDiff = (args: string[]): Promise<{ ok: boolean; text: string }> =>
+    new Promise((resolve) => {
+      let out = ""
+      let err = ""
+      let overflow = false
+      let settled = false
+      const finish = (ok: boolean, text: string) => {
+        if (settled) return
+        settled = true
+        resolve({ ok, text })
+      }
+      const child = spawn("git", ["--no-pager", "diff", "--no-ext-diff", "--no-textconv", "--no-color", ...args], {
+        cwd,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      })
+      const collect = (chunk: Buffer, target: "out" | "err") => {
+        if (target === "err") {
+          if (err.length < 8192) err += chunk.toString("utf8")
+          return
+        }
+        if (overflow) return
+        out += chunk.toString("utf8")
+        if (out.length >= MAX_DIFF_BYTES) {
+          overflow = true
+          out = out.slice(0, MAX_DIFF_BYTES)
+          child.kill()
+        }
+      }
+      child.stdout.on("data", (chunk: Buffer) => collect(chunk, "out"))
+      child.stderr.on("data", (chunk: Buffer) => collect(chunk, "err"))
+      child.on("error", (error) => finish(false, (error as Error).message))
+      child.on("close", (code) => {
+        if (overflow) {
+          finish(true, `${out}\n... (diff 출력이 커서 생략됨)`)
+          return
+        }
+        if (code === 0) finish(true, out)
+        else finish(false, err.trim() || `git diff 종료 코드 ${code ?? "?"}`)
+      })
+    })
+
+  const diffCommand = async (argText: string): Promise<void> => {
+    const values = commandArguments(argText)
+    let staged = false
+    const paths: string[] = []
+    for (const value of values) {
+      if (value === "--staged" || value === "--cached") {
+        staged = true
+        continue
+      }
+      if (value.startsWith("-")) {
+        emit("사용법: /diff [--staged] [경로...]")
+        return
+      }
+      try {
+        validateReadTarget(cwd, value)
+      } catch (error) {
+        emit(`오류: ${(error as Error).message}`)
+        return
+      }
+      paths.push(value)
+    }
+    const gitArgs = staged ? ["--cached"] : []
+    if (paths.length > 0) gitArgs.push("--", ...paths)
+    const result = await runGitDiff(gitArgs)
+    if (!result.ok) {
+      emit(`오류: git diff 실패: ${result.text}`)
+      return
+    }
+    if (!result.text.trim()) {
+      emit(staged ? "스테이징된 변경 사항이 없다." : "변경 사항이 없다.")
+      return
+    }
+    if (options.tui) {
+      const suffix = `${staged ? " (staged)" : ""}${paths.length > 0 ? ` — ${paths.join(" ")}` : ""}`
+      options.tui.openViewer(`diff${suffix}`, result.text)
+      return
+    }
+    for (const line of result.text.split("\n")) emit(line)
+  }
+
   const viewAll = (target?: string) => {
     const list = target ? held.filter((m) => m.id === target) : held.length > 0 ? held : current ? [current] : []
     if (list.length === 0) {
@@ -2476,7 +2558,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "help":
         emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
-        emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리]")
+        emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리], /diff [--staged] [경로...]")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
         emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
         emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
@@ -2557,6 +2639,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "grep":
         grepCommand(argText)
+        return
+      case "diff":
+        await diffCommand(argText)
         return
       case "held":
         heldCommand(rest)

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import { PassThrough } from "node:stream"
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -577,6 +578,31 @@ describe("slash command", () => {
 
     expect(out.join("")).toContain("오류:")
     expect(bodies).toHaveLength(0)
+  })
+})
+
+describe("diff command", () => {
+  test("/diff --staged 는 git diff 를 출력한다", async () => {
+    if (spawnSync("git", ["--version"], { stdio: "ignore" }).status !== 0) return
+    expect(spawnSync("git", ["init", "-q"], { cwd: root }).status).toBe(0)
+    writeFileSync(join(root, "notes.txt"), "hello\n")
+    expect(spawnSync("git", ["add", "notes.txt"], { cwd: root }).status).toBe(0)
+
+    const out: string[] = []
+    const session = await open("diff-command", out)
+    await session.handleLine("/diff --staged")
+
+    const text = out.join("")
+    expect(text).toContain("diff --git a/notes.txt b/notes.txt")
+    expect(text).toContain("+hello")
+  })
+
+  test("/diff 경로는 cwd 밖을 거부한다", async () => {
+    const out: string[] = []
+    const session = await open("diff-outside", out)
+    await session.handleLine("/diff ../secret.txt")
+    expect(out.join("")).toContain("오류:")
+    expect(out.join("")).toContain("현재 디렉터리 밖은 허용되지 않는다")
   })
 })
 

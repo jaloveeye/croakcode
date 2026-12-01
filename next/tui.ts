@@ -1,4 +1,7 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import type { Session } from "./session"
+import { dataDir } from "./paths"
 
 const ESC = "\x1b["
 const ALT_ON = `${ESC}?1049h`
@@ -13,6 +16,7 @@ const RESET = `${ESC}0m`
 const DIM = `${ESC}2m`
 const BOLD = `${ESC}1m`
 const MAX_LOG = 5000
+const MAX_STASH = 50
 
 // 256색 팔레트 일부. 색상 코드는 패딩/절단이 끝난 평문 뒤에 감싼다.
 const FG = (n: number) => `${ESC}38;5;${n}m`
@@ -26,6 +30,11 @@ const C = {
   title: FG(81), // 뷰어 헤더(하늘색)
   prompt: FG(114), // 입력 프롬프트 '>'
   hint: DIM,
+  diffFile: `${BOLD}${FG(231)}`,
+  diffMeta: FG(244),
+  diffHunk: FG(81),
+  diffAdd: FG(114),
+  diffDel: FG(203),
 }
 
 function colorEnabled(stdout: NodeJS.WriteStream): boolean {
@@ -45,7 +54,42 @@ export type Status = {
   reasoning?: string
 }
 
-type Viewer = { title: string; lines: string[]; scroll: number }
+type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
+
+export type TuiOptions = {
+  /** stash JSONL 파일 경로. 없으면 전역 데이터 디렉터리를 쓴다. */
+  stashFile?: string
+}
+
+function loadStash(file: string): string[] {
+  if (!existsSync(file)) return []
+  try {
+    const entries: string[] = []
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue
+      try {
+        const value = JSON.parse(line) as { input?: unknown }
+        if (typeof value.input === "string" && value.input.trim()) entries.push(value.input)
+      } catch {
+        // 손상된 줄은 건너뛴다.
+      }
+    }
+    return entries.slice(-MAX_STASH)
+  } catch {
+    return []
+  }
+}
+
+function saveStash(file: string, entries: string[]): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    const body = entries.map((input) => JSON.stringify({ input })).join("\n")
+    writeFileSync(file, body ? `${body}\n` : "", { encoding: "utf8", mode: 0o600 })
+    chmodSync(file, 0o600)
+  } catch {
+    // stash 저장 실패는 입력을 막지 않는다.
+  }
+}
 
 export type Tui = {
   /** 출력 라인을 로그에 추가하고 다시 그린다. */
@@ -61,7 +105,13 @@ export type Tui = {
   close(): void
 }
 
-export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, initial: Status): Tui {
+export function createTui(
+  stdin: NodeJS.ReadStream,
+  stdout: NodeJS.WriteStream,
+  initial: Status,
+  options: TuiOptions = {},
+): Tui {
+  const stashFile = options.stashFile ?? join(dataDir(), "prompt-stash.jsonl")
   const state = {
     width: stdout.columns || 80,
     height: stdout.rows || 24,
@@ -71,6 +121,7 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     cursor: 0,
     history: [] as string[],
     historyIdx: -1,
+    stash: loadStash(stashFile),
     viewer: null as Viewer | null,
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
@@ -112,7 +163,7 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
       const title = truncate(` ${v.title}`, width)
       rows.push(state.color ? `${BOLD}${C.title}${title}${RESET}` : `${BOLD}${title}${RESET}`)
       for (let i = 0; i < bodyHeight; i++) {
-        rows.push(truncate(v.lines[v.scroll + i] ?? "", width))
+        rows.push(renderLine(v.lines[v.scroll + i] ?? "", width, state.color, v.diff))
       }
       rows.push(`${C.hint}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
     } else {
@@ -120,14 +171,14 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
       const start = Math.max(0, state.log.length - bodyHeight)
       const visible = state.log.slice(start)
       for (let i = 0; i < bodyHeight; i++) {
-        rows.push(truncate(visible[i] ?? "", width))
+        rows.push(renderLine(visible[i] ?? "", width, state.color, false))
       }
       const promptText = "> "
       const room = Math.max(0, width - displayWidth(promptText))
       const input = truncate(state.input, room)
       const prompt = state.color ? `${C.prompt}>${RESET} ` : promptText
       rows.push(`${prompt}${input}`)
-      rows.push(`${C.hint}${truncate(" Enter 전송 · /help 명령 · Ctrl+C 종료", width)}${RESET}`)
+      rows.push(`${C.hint}${truncate(" Enter 전송 · /help · Ctrl+S/P stash · Ctrl+O 목록 · Ctrl+C 종료", width)}${RESET}`)
     }
 
     while (rows.length < height) rows.push("")
@@ -205,6 +256,36 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     setInput(value, value.length)
   }
 
+  const persistStash = () => saveStash(stashFile, state.stash)
+
+  const stashPrompt = () => {
+    if (!state.input.trim()) return
+    state.stash.push(state.input)
+    if (state.stash.length > MAX_STASH) state.stash.splice(0, state.stash.length - MAX_STASH)
+    persistStash()
+    setInput("", 0)
+    state.historyIdx = -1
+  }
+
+  const popStash = () => {
+    const value = state.stash.pop()
+    if (value === undefined) return
+    persistStash()
+    setInput(value, value.length)
+    state.historyIdx = -1
+  }
+
+  const listStash = () => {
+    if (state.stash.length === 0) return
+    const lines: string[] = []
+    state.stash.forEach((entry, index) => {
+      const parts = entry.split("\n")
+      lines.push(`[${index + 1}] ${parts[0]}`)
+      for (const part of parts.slice(1)) lines.push(`    ${part}`)
+    })
+    state.viewer = { title: `Stash (${state.stash.length})`, lines, scroll: 0, diff: false }
+  }
+
   // 입력 편집용 키 처리. 이스케이프 시퀀스는 완성된 단위로 전달된다.
   const handleEditKey = (key: string): boolean => {
     switch (key) {
@@ -264,6 +345,15 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
         return true
       case "\x1b[B": // down
         historyNext()
+        return true
+      case "\x13": // Ctrl+S: 현재 입력을 stash 에 보관
+        stashPrompt()
+        return true
+      case "\x10": // Ctrl+P: 마지막 stash 복원
+        popStash()
+        return true
+      case "\x0f": // Ctrl+O: stash 목록
+        listStash()
         return true
       default:
         return false
@@ -370,7 +460,7 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
       state.statusProvider = fn
     },
     openViewer(title: string, text: string) {
-      state.viewer = { title, lines: text.split("\n"), scroll: 0 }
+      state.viewer = { title, lines: text.split("\n"), scroll: 0, diff: title.startsWith("diff") }
       schedule()
     },
     start(session: Session) {
@@ -391,6 +481,23 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     },
     close,
   }
+}
+
+function diffColor(line: string, color: boolean): string | null {
+  if (!color) return null
+  if (line.startsWith("diff --git ")) return C.diffFile
+  if (line.startsWith("+++ ") || line.startsWith("--- ")) return C.diffMeta
+  if (line.startsWith("@@")) return C.diffHunk
+  if (line.startsWith("+")) return C.diffAdd
+  if (line.startsWith("-")) return C.diffDel
+  if (/^(index |new file mode |deleted file mode |similarity index |rename (from|to) )/.test(line)) return C.diffMeta
+  return null
+}
+
+function renderLine(line: string, width: number, color: boolean, diff: boolean): string {
+  const text = truncate(line, width)
+  const code = diff ? diffColor(line, color) : null
+  return code ? `${code}${text}${RESET}` : text
 }
 
 function clamp(value: number, min: number, max: number): number {

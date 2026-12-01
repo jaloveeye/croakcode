@@ -128,6 +128,10 @@ def main():
         f.write("needle deep\n")
     with open(os.path.join(work, ".env"), "w") as f:
         f.write("SECRET=needle\n")
+    git = shutil.which("git")
+    if git:
+        subprocess.call([git, "init", "-q"], cwd=work)
+        subprocess.call([git, "add", "a.ts"], cwd=work)
 
     alpha = beta = None
     try:
@@ -190,6 +194,38 @@ def main():
         time.sleep(0.4)
         beta.read(0.3)
         check("beta /grep 파일:줄:내용", "a.ts:2: // Needle here" in beta.screen())
+
+        print("[4c] beta diff 뷰어")
+        if git:
+            beta.send("/diff --staged\r")
+            time.sleep(0.5)
+            beta.read(0.4)
+            diff_screen = beta.screen()
+            check("diff 뷰어 헤더", "diff (staged)" in diff_screen, diff_screen[-300:])
+            check("diff 뷰어 추가 줄", "+const a = 1" in diff_screen)
+            beta.send("q")
+            time.sleep(0.2)
+            beta.read(0.2)
+        else:
+            print("  [SKIP] git 이 없어 diff 뷰어 확인 생략")
+
+        print("[4d] beta 프롬프트 stash")
+        beta.send("임시 보관 텍스트")
+        beta.send("\x13")  # Ctrl+S
+        time.sleep(0.2)
+        beta.read(0.2)
+        beta.send("\x0f")  # Ctrl+O
+        time.sleep(0.4)
+        beta.read(0.3)
+        stash_screen = beta.screen()
+        check("stash 뷰어 헤더", "Stash (1)" in stash_screen, stash_screen[-300:])
+        check("stash 뷰어 내용", "임시 보관 텍스트" in stash_screen)
+        beta.send("q")
+        time.sleep(0.2)
+        beta.send("\x10")  # Ctrl+P
+        beta.send("\x15")  # Ctrl+U
+        time.sleep(0.2)
+        beta.read(0.2)
 
         print("[5] 정상 종료(/quit)")
         alpha.send("/quit\r")

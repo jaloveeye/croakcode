@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
 import { createTui } from "./tui"
 import type { Session } from "./session"
@@ -32,10 +36,11 @@ type Harness = {
   dispose: () => void
 }
 
-function harness(): Harness {
+function harness(options: { stashFile?: string } = {}): Harness {
   const stdin = new PassThrough()
   const chunks: string[] = []
   const out = new PassThrough()
+  const stashFile = options.stashFile ?? join(tmpdir(), `croak-tui-stash-${randomUUID()}.jsonl`)
   ;(out as unknown as { columns: number }).columns = 40
   ;(out as unknown as { rows: number }).rows = 10
   out.on("data", (b: Buffer) => chunks.push(b.toString("utf8")))
@@ -43,6 +48,7 @@ function harness(): Harness {
     stdin as unknown as NodeJS.ReadStream,
     out as unknown as NodeJS.WriteStream,
     { name: "t1", inbound: "hold", activity: "idle", peers: 1 },
+    { stashFile },
   )
   const session = fakeSession()
   tui.start(session)
@@ -55,6 +61,7 @@ function harness(): Harness {
     dispose: () => {
       tui.close()
       stdin.end()
+      rmSync(stashFile, { force: true })
     },
   }
 }
@@ -165,6 +172,46 @@ describe("tui 입력 편집", () => {
   })
 })
 
+describe("tui stash", () => {
+  test("Ctrl+S 로 입력을 보관하고 Ctrl+P 로 복원한다", async () => {
+    open = harness()
+    open.send("보관할 메시지")
+    open.send("\x13") // Ctrl+S
+    await sleep(10)
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+
+    open.send("\x10") // Ctrl+P
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["보관할 메시지"])
+  })
+
+  test("Ctrl+O 로 stash 목록을 뷰어에 보여준다", async () => {
+    open = harness()
+    open.send("첫 번째")
+    open.send("\x13")
+    open.send("두 번째")
+    open.send("\x13")
+    open.send("\x0f") // Ctrl+O
+    await sleep(30)
+    const screen = open.screen()
+    expect(screen).toContain("Stash (2)")
+    expect(screen).toContain("[1] 첫 번째")
+    open.send("q")
+  })
+
+  test("stash 는 JSONL 파일에 저장된다", async () => {
+    const stashFile = join(tmpdir(), `croak-tui-stash-${randomUUID()}.jsonl`)
+    open = harness({ stashFile })
+    open.send("파일에 저장")
+    open.send("\x13")
+    await sleep(10)
+    expect(readFileSync(stashFile, "utf8")).toContain('"input":"파일에 저장"')
+  })
+})
+
 describe("tui 상태/뷰어", () => {
   test("setStatus 가 상태줄에 반영된다", async () => {
     open = harness()
@@ -226,5 +273,20 @@ describe("tui 색상", () => {
     const screen = open.screen()
     expect(screen).not.toContain("\x1b[48;5;24m")
     expect(screen).not.toContain("\x1b[38;5;")
+  })
+
+  test("diff 뷰어는 추가/삭제/헤더 색상으로 렌더링된다", async () => {
+    process.env.FORCE_COLOR = "1"
+    delete process.env.NO_COLOR
+    open = harness()
+    open.tui.openViewer(
+      "diff (staged)",
+      ["diff --git a/a.txt b/a.txt", "@@ -1 +1 @@", "+추가", "-삭제"].join("\n"),
+    )
+    await sleep(30)
+    const screen = open.screen()
+    expect(screen).toContain("\x1b[38;5;114m+추가\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;203m-삭제\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;81m@@ -1 +1 @@\x1b[0m")
   })
 })
