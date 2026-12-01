@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
 import { createTui } from "./tui"
+import { defaultKeybinds, resolveTheme, type TuiConfig } from "./tui-config"
 import type { Session } from "./session"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -53,6 +54,7 @@ function harness(
   options: {
     stashFile?: string
     readClipboard?: () => { mime: string; data: string; size: number; filename?: string } | null
+    config?: TuiConfig
   } = {},
 ): Harness {
   const stdin = new PassThrough()
@@ -66,7 +68,11 @@ function harness(
     stdin as unknown as NodeJS.ReadStream,
     out as unknown as NodeJS.WriteStream,
     { name: "t1", inbound: "hold", activity: "idle", peers: 1 },
-    { stashFile, readClipboard: options.readClipboard },
+    {
+      stashFile,
+      readClipboard: options.readClipboard,
+      config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
+    },
   )
   const session = fakeSession()
   tui.start(session)
@@ -296,6 +302,49 @@ describe("tui 상태/뷰어", () => {
   })
 })
 
+describe("tui 설정", () => {
+  test("tui.json 키바인드가 기본 키를 대체한다", async () => {
+    open = harness({
+      config: {
+        theme: "opencode",
+        keybinds: { ...defaultKeybinds(), stash_save: "ctrl+x", stash_pop: "ctrl+y" },
+      },
+    })
+    open.send("보관할 메시지")
+    open.send("\x13") // 기본 Ctrl+S 는 더 이상 저장하지 않는다
+    open.send("\x15") // 입력을 지운다
+    await sleep(10)
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+
+    open.send("보관할 메시지")
+    open.send("\x18") // Ctrl+X 로 저장
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+
+    open.send("\x19") // Ctrl+Y 로 복원
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["보관할 메시지"])
+  })
+
+  test("뷰어 닫기 키도 설정으로 바꿀 수 있다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), viewer_close: "x" } },
+    })
+    open.tui.openViewer("보낸이: a1", "내용")
+    await sleep(30)
+    open.send("q")
+    await sleep(30)
+    expect(open.screen()).toContain("내용")
+    open.send("x")
+    await sleep(30)
+    expect(open.screen().lastIndexOf(">")).toBeGreaterThan(-1)
+  })
+})
+
 describe("tui 색상", () => {
   const prev = { FORCE_COLOR: process.env.FORCE_COLOR, NO_COLOR: process.env.NO_COLOR }
   afterEach(() => {
@@ -337,6 +386,19 @@ describe("tui 색상", () => {
     expect(screen).toContain("\x1b[38;5;114m+추가\x1b[0m")
     expect(screen).toContain("\x1b[38;5;203m-삭제\x1b[0m")
     expect(screen).toContain("\x1b[38;5;81m@@ -1 +1 @@\x1b[0m")
+  })
+
+  test("설정한 테마의 색상으로 렌더링된다", async () => {
+    process.env.FORCE_COLOR = "1"
+    delete process.env.NO_COLOR
+    open = harness({ config: { theme: "nord", keybinds: defaultKeybinds() } })
+    open.tui.writeDiff(["+new", "-old"].join("\n"))
+    await sleep(30)
+    const theme = resolveTheme("nord")
+    const screen = open.screen()
+    expect(screen).toContain(`\x1b[38;5;${theme.diffAdd}m+new\x1b[0m`)
+    expect(screen).toContain(`\x1b[38;5;${theme.diffDel}m-old\x1b[0m`)
+    expect(screen).toContain(`\x1b[48;5;${theme.barBg}m`)
   })
 
   test("writeDiff 로 들어온 도구 diff 도 색상으로 렌더링된다", async () => {

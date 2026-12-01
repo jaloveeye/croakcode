@@ -239,7 +239,7 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 | 편집 컨텍스트 | `write`·`edit`·`apply_patch` 결과에 파일 경로·요약과 바뀐 줄 앞뒤 3줄 unified diff(최대 120줄/64KiB)를 붙이고 TUI에 추가/삭제 색상으로 표시 | △ |
 | 프롬프트 stash | Ctrl+S 보관·Ctrl+P 복원·Ctrl+O 목록(JSONL, 최대 50개, 재시작 유지) | △ |
 | 이미지 첨부/붙여넣기, 클립보드 | `/image <경로>\|list\|clear`, Ctrl+V 클립보드(png/jpeg/gif/webp, 5MiB, 메시지당 4개) — 다음 메시지에 `image_url` 파트로 전송 | △ |
-| 테마/키바인드 설정 | 색상 테마(고정) | △ |
+| 테마/키바인드 설정 | `tui.json`(기본: `~/.local/share/croakcode-next/tui.json`, `CROAKCODE_TUI_CONFIG`로 변경) — 9개 내장 테마, `colors` 토큰 override, 동작별 `keybinds` 교체, JSON 주석 허용 | △ 업스트림 테마 팩·커스텀 테마 파일은 아직 없음 |
 | 플러그인 시스템 | `.croakcode` 로더·훅·도구, `/plugins`, event/experimental.compacting·autocontinue 훅 | △ 부분 |
 | 입력 편집·히스토리·커서 | ←/→, Home/End, Delete, Ctrl+A/E/K/U, ↑/↓ | ✅ |
 | 메시지 전체화면 뷰어 | `/view` 뷰어(j/k, PgUp/PgDn, q/esc) | ＋ 신규 |
@@ -296,7 +296,7 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **390 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·TUI·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트 단위 |
+| `bun run test:next` | **402 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·TUI·TUI 테마/키바인드·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -321,8 +321,8 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
    한 턴 다중 도구 호출과 `task` 병렬 실행(최대 4)까지 완료. 감사·영속 태스크 등 Phase 4 나머지는 남음.
 5. **TUI 동등**: 모델/에이전트 전환, 상태줄 모델·수준 표시, 압축, undo/redo, 공유/export 완료.
-   `/diff` 뷰어, 프롬프트 stash(Ctrl+S/P/O), 이미지 첨부(`/image`, Ctrl+V), 편집 도구 diff 컨텍스트까지 완료.
-   남음: 마우스·테마·키맵 등 시각/조작 세부 동등.
+   `/diff` 뷰어, 프롬프트 stash(Ctrl+S/P/O), 이미지 첨부(`/image`, Ctrl+V), 편집 도구 diff 컨텍스트,
+   `tui.json` 테마/키바인드 설정까지 완료. 남음: 마우스, 업스트림 테마 팩·커스텀 테마 파일 등 시각/조작 세부 동등.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/
    permission.ask/command/tool 훅, experimental.compacting/autocontinue, 플러그인 도구, config 모델 목록 반영) 완료.

@@ -28,6 +28,7 @@ import { startSession, SessionError } from "./session"
 import { listAgents, resolveAgent } from "./agents"
 import { DEFAULT_MODEL, listModels } from "./models"
 import { createTui } from "./tui"
+import { loadTuiConfig } from "./tui-config"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
 
@@ -38,6 +39,7 @@ const USAGE = `사용법: croakcode-next <command> [args]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
     --model <별칭>           게이트 모델 별칭 선택 (기본: croak, 세션 안 /model)
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
+                             테마/키바인드는 ~/.local/share/croakcode-next/tui.json
   session list [--max-count <n>] [--format table|json]
                             저장된 세션 목록(run 이력·기존 croakcode DB 포함)
   session timeline [id] [--last] [--limit <n>] [--tree] [--format table|json]
@@ -768,14 +770,19 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     return
   }
 
-  const tui = createTui(process.stdin, process.stdout, {
-    name: options.name,
-    inbound: "hold",
-    activity: "idle",
-    peers: 1,
-    todos: { done: 0, total: 0 },
-    model: options.model ?? DEFAULT_MODEL,
-  })
+  const tui = createTui(
+    process.stdin,
+    process.stdout,
+    {
+      name: options.name,
+      inbound: "hold",
+      activity: "idle",
+      peers: 1,
+      todos: { done: 0, total: 0 },
+      model: options.model ?? DEFAULT_MODEL,
+    },
+    { config: loadTuiConfig() },
+  )
   // 상태줄의 피어 수는 주기적으로 레지스트리에서 다시 센다.
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))
   const session = await startSession({ ...common, tui })

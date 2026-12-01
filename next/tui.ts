@@ -3,6 +3,17 @@ import { dirname, join } from "node:path"
 import type { Session } from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
 import { dataDir } from "./paths"
+import {
+  EDITOR_ACTIONS,
+  VIEWER_ACTIONS,
+  keyFromSequence,
+  loadTuiConfig,
+  matchAction,
+  resolveTheme,
+  type KeybindAction,
+  type Theme,
+  type TuiConfig,
+} from "./tui-config"
 
 const ESC = "\x1b["
 const ALT_ON = `${ESC}?1049h`
@@ -22,21 +33,6 @@ const MAX_STASH = 50
 // 256색 팔레트 일부. 색상 코드는 패딩/절단이 끝난 평문 뒤에 감싼다.
 const FG = (n: number) => `${ESC}38;5;${n}m`
 const BG = (n: number) => `${ESC}48;5;${n}m`
-const C = {
-  barBg: BG(24), // 상태줄 배경(어두운 파랑)
-  barName: FG(231), // 세션 이름(흰색)
-  idle: FG(114), // idle(연두)
-  busy: FG(221), // busy(노랑)
-  barText: FG(189), // 나머지 상태 텍스트(연한 회청)
-  title: FG(81), // 뷰어 헤더(하늘색)
-  prompt: FG(114), // 입력 프롬프트 '>'
-  hint: DIM,
-  diffFile: `${BOLD}${FG(231)}`,
-  diffMeta: FG(244),
-  diffHunk: FG(81),
-  diffAdd: FG(114),
-  diffDel: FG(203),
-}
 
 function colorEnabled(stdout: NodeJS.WriteStream): boolean {
   if (process.env.NO_COLOR) return false
@@ -63,6 +59,8 @@ export type TuiOptions = {
   stashFile?: string
   /** 클립보드 이미지 읽기. 테스트에서 바꿔 끼운다. */
   readClipboard?: () => ImageAttachment | null
+  /** 테마/키바인드 설정. 없으면 `tui.json`을 읽는다. */
+  config?: TuiConfig
 }
 
 function loadStash(file: string): string[] {
@@ -119,7 +117,11 @@ export function createTui(
 ): Tui {
   const stashFile = options.stashFile ?? join(dataDir(), "prompt-stash.jsonl")
   const readClipboard = options.readClipboard ?? readClipboardImage
+  const config = options.config ?? loadTuiConfig()
+  const theme = resolveTheme(config.theme, config.colors)
+  const keybinds = config.keybinds
   const state = {
+    theme: theme as Theme,
     width: stdout.columns || 80,
     height: stdout.rows || 24,
     status: { ...initial } as Status,
@@ -160,10 +162,11 @@ export function createTui(
     const rightRaw = `${actRaw}${restRaw}`
     const gap = Math.max(0, width - displayWidth(leftRaw) - displayWidth(rightRaw))
     if (state.color) {
-      const seg = (fg: string, text: string) => `${C.barBg}${fg}${text}${RESET}`
+      const t = state.theme
+      const seg = (fg: string, text: string) => `${BG(t.barBg)}${fg}${text}${RESET}`
       rows.push(
-        `${C.barBg}${seg(C.barName, truncate(leftRaw, width))}${" ".repeat(gap)}` +
-          `${seg(s.activity === "busy" ? C.busy : C.idle, actRaw)}${seg(C.barText, restRaw)}${RESET}`,
+        `${BG(t.barBg)}${seg(FG(t.barName), truncate(leftRaw, width))}${" ".repeat(gap)}` +
+          `${seg(FG(s.activity === "busy" ? t.busy : t.idle), actRaw)}${seg(FG(t.barText), restRaw)}${RESET}`,
       )
     } else {
       rows.push(`${REVERSE}${truncate(leftRaw, width)}${" ".repeat(gap)}${rightRaw}${RESET}`)
@@ -174,28 +177,28 @@ export function createTui(
       const bodyHeight = height - 3
       v.scroll = clamp(v.scroll, 0, Math.max(0, v.lines.length - bodyHeight))
       const title = truncate(` ${v.title}`, width)
-      rows.push(state.color ? `${BOLD}${C.title}${title}${RESET}` : `${BOLD}${title}${RESET}`)
+      rows.push(state.color ? `${BOLD}${FG(state.theme.title)}${title}${RESET}` : `${BOLD}${title}${RESET}`)
       for (let i = 0; i < bodyHeight; i++) {
-        rows.push(renderLine(v.lines[v.scroll + i] ?? "", width, state.color, v.diff))
+        rows.push(renderLine(v.lines[v.scroll + i] ?? "", width, state.color, v.diff, state.theme))
       }
-      rows.push(`${C.hint}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
+      rows.push(`${DIM}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
     } else {
       const bodyHeight = height - 3
       const start = Math.max(0, state.log.length - bodyHeight)
       const visible = state.log.slice(start)
       for (let i = 0; i < bodyHeight; i++) {
         const line = visible[i]
-        rows.push(renderLine(line?.text ?? "", width, state.color, line?.diff ?? false))
+        rows.push(renderLine(line?.text ?? "", width, state.color, line?.diff ?? false, state.theme))
       }
       const promptText = "> "
       const room = Math.max(0, width - displayWidth(promptText))
       const input = truncate(state.input, room)
-      const prompt = state.color ? `${C.prompt}>${RESET} ` : promptText
+      const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
       rows.push(`${prompt}${input}`)
       const attached = state.session?.attachments().length ?? 0
       const attachRaw = attached > 0 ? ` · 이미지 ${attached}` : ""
       rows.push(
-        `${C.hint}${truncate(` Enter 전송${attachRaw} · /help · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+O 목록 · Ctrl+C`, width)}${RESET}`,
+        `${DIM}${truncate(` Enter 전송${attachRaw} · /help · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+O 목록 · Ctrl+C`, width)}${RESET}`,
       )
     }
 
@@ -319,95 +322,144 @@ export function createTui(
     state.viewer = { title: `Stash (${state.stash.length})`, lines, scroll: 0, diff: false }
   }
 
-  // 입력 편집용 키 처리. 이스케이프 시퀀스는 완성된 단위로 전달된다.
-  const handleEditKey = (key: string): boolean => {
-    switch (key) {
-      case "\r":
-      case "\n":
-        submit()
-        return true
-      case "\x7f":
-      case "\b":
-        backspace()
-        return true
-      case "\x03": // Ctrl+C
+  const runEditAction = (action: KeybindAction): void => {
+    switch (action) {
+      case "app_exit":
         void state.session?.interrupt()
         close()
-        return true
-      case "\x04": // Ctrl+D
+        return
+      case "input_submit":
+        submit()
+        return
+      case "input_backspace":
+        backspace()
+        return
+      case "input_delete":
+        deleteForward()
+        return
+      case "input_delete_or_exit":
         if (state.input.length === 0) {
           void state.session?.interrupt()
           close()
         } else {
           deleteForward()
         }
-        return true
-      case "\x01": // Ctrl+A
-        setInput(state.input, 0)
-        return true
-      case "\x05": // Ctrl+E
-        setInput(state.input, state.input.length)
-        return true
-      case "\x0b": // Ctrl+K: 줄 끝까지 삭제
-        setInput(state.input.slice(0, state.cursor), state.cursor)
-        return true
-      case "\x15": // Ctrl+U: 줄 시작까지 삭제
-        setInput(state.input.slice(state.cursor), 0)
-        return true
-      case "\x1b[D": // left
+        return
+      case "input_move_left":
         setInput(state.input, state.cursor - 1)
-        return true
-      case "\x1b[C": // right
+        return
+      case "input_move_right":
         setInput(state.input, state.cursor + 1)
-        return true
-      case "\x1b[H":
-      case "\x1b[1~":
-      case "\x1bOH":
+        return
+      case "input_home":
         setInput(state.input, 0)
-        return true
-      case "\x1b[F":
-      case "\x1b[4~":
-      case "\x1bOF":
+        return
+      case "input_end":
         setInput(state.input, state.input.length)
-        return true
-      case "\x1b[3~": // delete
-        deleteForward()
-        return true
-      case "\x1b[A": // up
+        return
+      case "input_clear_after":
+        setInput(state.input.slice(0, state.cursor), state.cursor)
+        return
+      case "input_clear_before":
+        setInput(state.input.slice(state.cursor), 0)
+        return
+      case "history_prev":
         historyPrev()
-        return true
-      case "\x1b[B": // down
+        return
+      case "history_next":
         historyNext()
-        return true
-      case "\x16": // Ctrl+V: 클립보드 이미지를 다음 메시지에 첨부
+        return
+      case "image_paste":
         attachClipboard()
-        return true
-      case "\x13": // Ctrl+S: 현재 입력을 stash 에 보관
+        return
+      case "stash_save":
         stashPrompt()
-        return true
-      case "\x10": // Ctrl+P: 마지막 stash 복원
+        return
+      case "stash_pop":
         popStash()
-        return true
-      case "\x0f": // Ctrl+O: stash 목록
+        return
+      case "stash_list":
         listStash()
-        return true
+        return
       default:
-        return false
+        return
     }
+  }
+
+  // 입력 편집용 키 처리. 설정에 없는 키는 일반 문자로 취급한다.
+  const handleEditKey = (sequence: string): boolean => {
+    const action = matchAction(keyFromSequence(sequence), keybinds, EDITOR_ACTIONS)
+    if (!action) return false
+    runEditAction(action)
+    return true
   }
 
   // 부분 이스케이프 시퀀스 버퍼
   let pending = ""
   const ESC_RE = /\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])/
 
+  const handleViewerKey = (sequence: string) => {
+    const v = state.viewer
+    if (!v) return
+    const action = matchAction(keyFromSequence(sequence), keybinds, VIEWER_ACTIONS)
+    switch (action) {
+      case "viewer_close":
+        state.viewer = null
+        return
+      case "viewer_scroll_down":
+        v.scroll += 1
+        return
+      case "viewer_scroll_up":
+        v.scroll -= 1
+        return
+      case "viewer_page_down":
+        v.scroll += state.height - 3
+        return
+      case "viewer_page_up":
+        v.scroll -= state.height - 3
+        return
+      default:
+        return
+    }
+  }
+
+  const handleViewerText = (text: string) => {
+    while (text.length > 0) {
+      const m = ESC_RE.exec(text)
+      if (m && m.index === 0) {
+        handleViewerKey(m[0])
+        text = text.slice(m[0].length)
+        continue
+      }
+      if (text[0] === "\x1b") {
+        if (text.length === 1) {
+          pending = text
+          break
+        }
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleViewerKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
+        handleViewerKey("\x1b")
+        text = text.slice(1)
+        continue
+      }
+      const ch = text[0] as string
+      text = text.slice(1)
+      handleViewerKey(ch)
+    }
+    schedule()
+  }
+
   const onData = (chunk: Buffer) => {
     if (state.closed) return
-    if (state.viewer) {
-      handleViewerKey(chunk.toString("utf8"))
-      return
-    }
     let text = pending + chunk.toString("utf8")
     pending = ""
+    if (state.viewer) {
+      handleViewerText(text)
+      return
+    }
 
     while (text.length > 0) {
       const m = ESC_RE.exec(text)
@@ -422,6 +474,12 @@ export function createTui(
           pending = text // 다음 청크를 기다린다
           break
         }
+        // ESC + 일반 문자는 Alt 조합으로 처리한다.
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleEditKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
         // 알 수 없는 이스케이프는 ESC 키로 간주하고 버린다.
         handleEditKey("\x1b")
         text = text.slice(1)
@@ -431,34 +489,6 @@ export function createTui(
       text = text.slice(1)
       if (handleEditKey(ch)) continue
       if (ch >= " " || ch === "\t") insert(ch)
-    }
-    schedule()
-  }
-
-  const handleViewerKey = (text: string) => {
-    const v = state.viewer
-    if (!v) return
-    // 이스케이프 시퀀스(화살표/PageUp 등)를 먼저 처리한다.
-    const seq = ESC_RE.exec(text)
-    if (seq && seq.index === 0) {
-      const s = seq[0]
-      if (s === "\x1b[A" || s === "\x1b[5~") v.scroll -= state.height - 3
-      else if (s === "\x1b[B" || s === "\x1b[6~") v.scroll += state.height - 3
-      else if (s === "\x1b[Z") v.scroll -= 1
-      schedule()
-      return
-    }
-    for (const ch of text) {
-      if (ch === "q" || ch === "\x03" || ch === "\x1b") {
-        state.viewer = null
-        break
-      } else if (ch === "j") {
-        v.scroll += 1
-      } else if (ch === "k") {
-        v.scroll -= 1
-      } else if (ch === " ") {
-        v.scroll += state.height - 3
-      }
     }
     schedule()
   }
@@ -520,20 +550,22 @@ export function createTui(
   }
 }
 
-function diffColor(line: string, color: boolean): string | null {
+function diffColor(line: string, color: boolean, theme: Theme): string | null {
   if (!color) return null
-  if (line.startsWith("diff --git ")) return C.diffFile
-  if (line.startsWith("+++ ") || line.startsWith("--- ")) return C.diffMeta
-  if (line.startsWith("@@")) return C.diffHunk
-  if (line.startsWith("+")) return C.diffAdd
-  if (line.startsWith("-")) return C.diffDel
-  if (/^(index |new file mode |deleted file mode |similarity index |rename (from|to) )/.test(line)) return C.diffMeta
+  if (line.startsWith("diff --git ")) return `${BOLD}${FG(theme.diffFile)}`
+  if (line.startsWith("+++ ") || line.startsWith("--- ")) return FG(theme.diffMeta)
+  if (line.startsWith("@@")) return FG(theme.diffHunk)
+  if (line.startsWith("+")) return FG(theme.diffAdd)
+  if (line.startsWith("-")) return FG(theme.diffDel)
+  if (/^(index |new file mode |deleted file mode |similarity index |rename (from|to) )/.test(line)) {
+    return FG(theme.diffMeta)
+  }
   return null
 }
 
-function renderLine(line: string, width: number, color: boolean, diff: boolean): string {
+function renderLine(line: string, width: number, color: boolean, diff: boolean, theme: Theme): string {
   const text = truncate(line, width)
-  const code = diff ? diffColor(line, color) : null
+  const code = diff ? diffColor(line, color, theme) : null
   return code ? `${code}${text}${RESET}` : text
 }
 

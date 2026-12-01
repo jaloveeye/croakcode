@@ -57,6 +57,12 @@ export function configFile(): string {
   return join(dataDir(), "config.json")
 }
 
+/** TUI 테마/키바인드 설정 파일. `CROAKCODE_TUI_CONFIG`로 경로를 바꿀 수 있다. */
+export function tuiFile(): string {
+  const explicit = process.env.CROAKCODE_TUI_CONFIG?.trim()
+  return explicit ? explicit : join(dataDir(), "tui.json")
+}
+
 /** 교차 세션 수신 규칙의 종류. */
 export type Inbound = "accept" | "hold" | "refuse"
 

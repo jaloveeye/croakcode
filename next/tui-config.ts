@@ -1,0 +1,408 @@
+import { existsSync, readFileSync } from "node:fs"
+import { tuiFile } from "./paths"
+
+/** TUI 색상 토큰. 값은 256색 팔레트 번호(0-255)다. */
+export type ThemeColors = {
+  barBg: number
+  barName: number
+  idle: number
+  busy: number
+  barText: number
+  title: number
+  prompt: number
+  diffFile: number
+  diffMeta: number
+  diffHunk: number
+  diffAdd: number
+  diffDel: number
+}
+
+export type Theme = ThemeColors & { name: string }
+
+export const THEME_COLOR_KEYS = [
+  "barBg",
+  "barName",
+  "idle",
+  "busy",
+  "barText",
+  "title",
+  "prompt",
+  "diffFile",
+  "diffMeta",
+  "diffHunk",
+  "diffAdd",
+  "diffDel",
+] as const satisfies readonly (keyof ThemeColors)[]
+
+const DEFAULT_THEME: ThemeColors = {
+  barBg: 24,
+  barName: 231,
+  idle: 114,
+  busy: 221,
+  barText: 189,
+  title: 81,
+  prompt: 114,
+  diffFile: 231,
+  diffMeta: 244,
+  diffHunk: 81,
+  diffAdd: 114,
+  diffDel: 203,
+}
+
+/** 내장 테마. 이름은 기존 croakcode 테마와 맞추되 256색 팔레트로 근사한다. */
+export const THEMES: Record<string, ThemeColors> = {
+  opencode: DEFAULT_THEME,
+  tokyonight: {
+    barBg: 17,
+    barName: 189,
+    idle: 114,
+    busy: 221,
+    barText: 111,
+    title: 75,
+    prompt: 114,
+    diffFile: 189,
+    diffMeta: 244,
+    diffHunk: 75,
+    diffAdd: 114,
+    diffDel: 203,
+  },
+  gruvbox: {
+    barBg: 235,
+    barName: 223,
+    idle: 142,
+    busy: 214,
+    barText: 246,
+    title: 109,
+    prompt: 142,
+    diffFile: 223,
+    diffMeta: 245,
+    diffHunk: 109,
+    diffAdd: 142,
+    diffDel: 167,
+  },
+  nord: {
+    barBg: 236,
+    barName: 231,
+    idle: 150,
+    busy: 221,
+    barText: 110,
+    title: 111,
+    prompt: 150,
+    diffFile: 231,
+    diffMeta: 243,
+    diffHunk: 111,
+    diffAdd: 150,
+    diffDel: 174,
+  },
+  dracula: {
+    barBg: 236,
+    barName: 255,
+    idle: 84,
+    busy: 228,
+    barText: 189,
+    title: 141,
+    prompt: 84,
+    diffFile: 255,
+    diffMeta: 244,
+    diffHunk: 141,
+    diffAdd: 84,
+    diffDel: 203,
+  },
+  solarized: {
+    barBg: 17,
+    barName: 230,
+    idle: 64,
+    busy: 136,
+    barText: 109,
+    title: 33,
+    prompt: 64,
+    diffFile: 230,
+    diffMeta: 240,
+    diffHunk: 33,
+    diffAdd: 64,
+    diffDel: 160,
+  },
+  github: {
+    barBg: 236,
+    barName: 255,
+    idle: 114,
+    busy: 214,
+    barText: 250,
+    title: 75,
+    prompt: 114,
+    diffFile: 255,
+    diffMeta: 244,
+    diffHunk: 75,
+    diffAdd: 114,
+    diffDel: 203,
+  },
+  monokai: {
+    barBg: 235,
+    barName: 231,
+    idle: 148,
+    busy: 208,
+    barText: 223,
+    title: 81,
+    prompt: 148,
+    diffFile: 231,
+    diffMeta: 244,
+    diffHunk: 81,
+    diffAdd: 148,
+    diffDel: 197,
+  },
+  light: {
+    barBg: 254,
+    barName: 232,
+    idle: 28,
+    busy: 130,
+    barText: 238,
+    title: 25,
+    prompt: 28,
+    diffFile: 232,
+    diffMeta: 245,
+    diffHunk: 25,
+    diffAdd: 28,
+    diffDel: 160,
+  },
+}
+
+export function themeNames(): string[] {
+  return Object.keys(THEMES)
+}
+
+export function resolveTheme(name: string | undefined, overrides?: Partial<ThemeColors>): Theme {
+  const key = name && THEMES[name] ? name : "opencode"
+  return { name: key, ...THEMES[key]!, ...readColors(overrides) }
+}
+
+const KEYBIND_DEFINITIONS = {
+  app_exit: { default: "ctrl+c", description: "세션을 중단하고 TUI를 닫는다" },
+  input_submit: { default: "enter", description: "입력한 줄을 보낸다" },
+  input_backspace: { default: "backspace", description: "커서 앞 글자를 지운다" },
+  input_delete: { default: "delete", description: "커서 뒤 글자를 지운다" },
+  input_delete_or_exit: { default: "ctrl+d", description: "커서 뒤 글자를 지우고, 빈 입력이면 종료한다" },
+  input_move_left: { default: "left", description: "커서를 왼쪽으로 옮긴다" },
+  input_move_right: { default: "right", description: "커서를 오른쪽으로 옮긴다" },
+  input_home: { default: "home,ctrl+a", description: "입력 줄 맨 앞으로 간다" },
+  input_end: { default: "end,ctrl+e", description: "입력 줄 맨 뒤로 간다" },
+  input_clear_after: { default: "ctrl+k", description: "커서 뒤를 지운다" },
+  input_clear_before: { default: "ctrl+u", description: "커서 앞을 지운다" },
+  history_prev: { default: "up", description: "이전 입력을 불러온다" },
+  history_next: { default: "down", description: "다음 입력으로 돌아간다" },
+  image_paste: { default: "ctrl+v", description: "클립보드 이미지를 첨부한다" },
+  stash_save: { default: "ctrl+s", description: "현재 입력을 stash에 보관한다" },
+  stash_pop: { default: "ctrl+p", description: "마지막 stash를 복원한다" },
+  stash_list: { default: "ctrl+o", description: "stash 목록을 연다" },
+  viewer_close: { default: "q,escape,ctrl+c", description: "뷰어를 닫는다" },
+  viewer_scroll_down: { default: "j,down", description: "뷰어를 한 줄 아래로 스크롤한다" },
+  viewer_scroll_up: { default: "k,up", description: "뷰어를 한 줄 위로 스크롤한다" },
+  viewer_page_down: { default: "space,pagedown", description: "뷰어를 한 페이지 아래로 스크롤한다" },
+  viewer_page_up: { default: "pageup", description: "뷰어를 한 페이지 위로 스크롤한다" },
+} as const
+
+export type KeybindAction = keyof typeof KEYBIND_DEFINITIONS
+export type Keybinds = Record<KeybindAction, string>
+
+export const EDITOR_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter(
+  (action) => !action.startsWith("viewer_"),
+) as KeybindAction[]
+export const VIEWER_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter((action) =>
+  action.startsWith("viewer_"),
+) as KeybindAction[]
+
+export function keybindActions(): Array<{ action: KeybindAction; default: string; description: string }> {
+  return (Object.entries(KEYBIND_DEFINITIONS) as Array<[KeybindAction, { default: string; description: string }]>).map(
+    ([action, definition]) => ({ action, ...definition }),
+  )
+}
+
+export function defaultKeybinds(): Keybinds {
+  return Object.fromEntries(
+    Object.entries(KEYBIND_DEFINITIONS).map(([action, definition]) => [action, definition.default]),
+  ) as Keybinds
+}
+
+export type TuiConfig = {
+  theme: string
+  colors?: Partial<ThemeColors>
+  keybinds: Keybinds
+}
+
+export function defaultTuiConfig(): TuiConfig {
+  return { theme: "opencode", keybinds: defaultKeybinds() }
+}
+
+const KEY_ALIASES: Record<string, string> = {
+  esc: "escape",
+  return: "enter",
+  del: "delete",
+  ins: "insert",
+  pgup: "pageup",
+  pgdn: "pagedown",
+  spacebar: "space",
+  period: ".",
+  comma: ",",
+  slash: "/",
+  minus: "-",
+  plus: "+",
+}
+
+export function normalizeKeyToken(token: string): string {
+  const value = token.trim().toLowerCase()
+  if (!value) return ""
+  if (KEY_ALIASES[value]) return KEY_ALIASES[value]
+  const parts = value.split("+").filter(Boolean)
+  if (parts.length <= 1) return KEY_ALIASES[value] ?? value
+  const key = parts[parts.length - 1]!
+  const mods = parts.slice(0, -1).map((part) => (part === "control" ? "ctrl" : part === "opt" ? "alt" : part))
+  return [...mods, KEY_ALIASES[key] ?? key].join("+")
+}
+
+/** "ctrl+s, alt+s" 같은 설정을 정규화된 키 목록으로 바꾼다. "none"은 빈 목록이다. */
+export function parseKeybind(value: string | undefined): string[] {
+  if (!value || value.trim().toLowerCase() === "none") return []
+  return value
+    .split(",")
+    .map(normalizeKeyToken)
+    .filter(Boolean)
+}
+
+const SEQUENCE_KEYS: Record<string, string> = {
+  "\x1b[A": "up",
+  "\x1b[B": "down",
+  "\x1b[C": "right",
+  "\x1b[D": "left",
+  "\x1b[H": "home",
+  "\x1b[F": "end",
+  "\x1bOH": "home",
+  "\x1bOF": "end",
+  "\x1bOA": "up",
+  "\x1bOB": "down",
+  "\x1bOC": "right",
+  "\x1bOD": "left",
+  "\x1b[1~": "home",
+  "\x1b[3~": "delete",
+  "\x1b[4~": "end",
+  "\x1b[5~": "pageup",
+  "\x1b[6~": "pagedown",
+  "\x1b[Z": "shift+tab",
+}
+
+/** 터미널 원시 시퀀스를 설정과 비교할 수 있는 키 이름으로 바꾼다. */
+export function keyFromSequence(sequence: string): string {
+  const known = SEQUENCE_KEYS[sequence]
+  if (known) return known
+  if (sequence.length === 1) {
+    const code = sequence.charCodeAt(0)
+    if (code === 0) return "ctrl+space"
+    if (code === 8 || code === 127) return "backspace"
+    if (code === 9) return "tab"
+    if (code === 10 || code === 13) return "enter"
+    if (code === 27) return "escape"
+    if (code >= 1 && code <= 26) return `ctrl+${String.fromCharCode(96 + code)}`
+    if (code >= 28 && code <= 31) return `ctrl+${["\\", "]", "^", "_"][code - 28]}`
+    if (sequence === " ") return "space"
+    if (sequence >= "A" && sequence <= "Z") return `shift+${sequence.toLowerCase()}`
+    return sequence.toLowerCase()
+  }
+  if (sequence.startsWith("\x1b") && sequence.length === 2) {
+    return `alt+${keyFromSequence(sequence[1]!)}`
+  }
+  return sequence
+}
+
+export function matchAction(
+  key: string,
+  bindings: Keybinds,
+  actions: readonly KeybindAction[] = [...EDITOR_ACTIONS, ...VIEWER_ACTIONS],
+): KeybindAction | undefined {
+  for (const action of actions) {
+    if (parseKeybind(bindings[action]).includes(key)) return action
+  }
+  return undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function readColors(value: unknown): Partial<ThemeColors> {
+  if (!isRecord(value)) return {}
+  const colors: Partial<ThemeColors> = {}
+  for (const key of THEME_COLOR_KEYS) {
+    const color = value[key]
+    if (typeof color === "number" && Number.isInteger(color) && color >= 0 && color <= 255) {
+      colors[key] = color
+    }
+  }
+  return colors
+}
+
+/** 문자열 안의 주석은 건드리지 않고 // 와 /* *\/ 주석만 제거한다. */
+export function stripJsonComments(text: string): string {
+  let out = ""
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    const next = text[i + 1]
+    if (inString) {
+      out += ch
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++
+      out += "\n"
+      continue
+    }
+    if (ch === "/" && next === "*") {
+      i += 2
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++
+      i++
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+export function parseTuiConfig(raw: unknown): TuiConfig {
+  const config = defaultTuiConfig()
+  if (!isRecord(raw)) return config
+
+  const themeValue = raw.theme
+  if (typeof themeValue === "string") {
+    config.theme = themeValue
+  } else if (isRecord(themeValue)) {
+    if (typeof themeValue.name === "string") config.theme = themeValue.name
+    const colors = readColors(themeValue.colors)
+    if (Object.keys(colors).length > 0) config.colors = colors
+  }
+  const colors = readColors(raw.colors)
+  if (Object.keys(colors).length > 0) config.colors = { ...config.colors, ...colors }
+
+  if (isRecord(raw.keybinds)) {
+    for (const [action, value] of Object.entries(raw.keybinds)) {
+      if (!(action in KEYBIND_DEFINITIONS)) continue
+      if (typeof value === "string") config.keybinds[action as KeybindAction] = value
+    }
+  }
+  return config
+}
+
+export function loadTuiConfig(file = tuiFile()): TuiConfig {
+  if (!existsSync(file)) return defaultTuiConfig()
+  try {
+    return parseTuiConfig(JSON.parse(stripJsonComments(readFileSync(file, "utf8"))))
+  } catch {
+    return defaultTuiConfig()
+  }
+}
