@@ -12,6 +12,7 @@ import {
   importHistory,
   importLegacyHistory,
   latestHistory,
+  legacySessionFile,
   listHistory,
   loadHistory,
   openDb,
@@ -235,6 +236,112 @@ describe("history store", () => {
       expect(count.n).toBe(2)
     } finally {
       legacy.close()
+    }
+  })
+
+  test("opt-in 레거시 쓰기는 새 메시지만 기존 DB에 덧붙인다", () => {
+    seedLegacy(root)
+    importLegacyHistory("ses_legacy", root)
+    const file = legacySessionFile("ses_legacy")
+    expect(file).toBe(join(root, "croakcode", "croakcode.db"))
+
+    const store = createHistoryStore(root, "ses_legacy", undefined, { legacyFile: file as string })
+    store.persist(msg("user", "새 질문"))
+    store.persist({
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        {
+          id: "call_new",
+          type: "function",
+          function: { name: "read", arguments: JSON.stringify({ filePath: "README.md" }) },
+        },
+      ],
+    } as Message)
+    store.persist({ role: "tool", content: "새 결과", tool_call_id: "call_new" } as Message)
+    store.persist(msg("assistant", "완료"))
+    store.close()
+
+    const legacy = new Database(file as string, { readonly: true })
+    try {
+      const messages = legacy
+        .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+        .all("ses_legacy") as Array<{ data: string }>
+      expect(messages.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "assistant",
+      ])
+      const parts = legacy
+        .query("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id")
+        .all("ses_legacy") as Array<{ data: string }>
+      const parsed = parts.map((row) => JSON.parse(row.data) as Record<string, unknown>)
+      expect(parsed.some((part) => part.type === "text" && part.text === "새 질문")).toBe(true)
+      expect(parsed.some((part) => part.type === "text" && part.text === "완료")).toBe(true)
+      expect(
+        parsed.some(
+          (part) =>
+            part.type === "tool" &&
+            (part.state as { status?: string; output?: string } | undefined)?.status === "completed" &&
+            (part.state as { output?: string }).output === "새 결과",
+        ),
+      ).toBe(true)
+    } finally {
+      legacy.close()
+    }
+  })
+
+  test("레거시 쓰기는 time_updated 가 있는 업스트림 스키마도 따른다", () => {
+    const dir = join(root, "croakcode")
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, "croakcode.db")
+    const legacy = new Database(file, { create: true })
+    try {
+      legacy.exec(`
+        CREATE TABLE session (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT, parent_id TEXT,
+          slug TEXT NOT NULL, directory TEXT NOT NULL, path TEXT, title TEXT NOT NULL, version TEXT NOT NULL,
+          time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL
+        );
+        CREATE TABLE message (
+          id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+          time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+        );
+        CREATE TABLE part (
+          id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+          time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+        );
+      `)
+      legacy
+        .query(
+          "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run("ses_full", "prj_full", "slug", root, "업스트림", "1.0.0", 1000, 1000)
+    } finally {
+      legacy.close()
+    }
+
+    expect(importLegacyHistory("ses_full", root)?.id).toBe("ses_full")
+    const store = createHistoryStore(root, "ses_full", undefined, { legacyFile: file })
+    store.persist(msg("user", "질문"))
+    store.persist(msg("assistant", "답"))
+    store.close()
+
+    const check = new Database(file, { readonly: true })
+    try {
+      const rows = check
+        .query("SELECT data, time_created AS created, time_updated AS updated FROM message ORDER BY time_created, id")
+        .all() as Array<{ data: string; created: number; updated: number }>
+      expect(rows.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual(["user", "assistant"])
+      expect(rows.every((row) => row.created > 0 && row.updated > 0)).toBe(true)
+      const session = check.query("SELECT time_updated AS updated FROM session WHERE id = ?").get("ses_full") as {
+        updated: number
+      }
+      expect(session.updated).toBeGreaterThan(1000)
+    } finally {
+      check.close()
     }
   })
 

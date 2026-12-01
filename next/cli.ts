@@ -16,6 +16,7 @@ import {
   importHistory,
   importLegacyHistory,
   latestHistory,
+  legacySessionFile,
   listHistory,
   loadHistory,
   migrateDb,
@@ -51,6 +52,7 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --name <이름>            세션 이름 (기본: resume-<pid>)
     --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
     --model <별칭>           게이트 모델 별칭 선택(기본: croak)
+                             CROAKCODE_LEGACY_WRITE=1이면 legacy DB에도 새 메시지를 기록한다
   models [--format table|json]
                             게이트가 제공하는 모델과 추론 수준을 보여준다
   sessions                  실행 중인 세션 목록을 보여준다
@@ -780,6 +782,11 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   tui.close()
 }
 
+function legacyWriteEnabled(): boolean {
+  const value = process.env.CROAKCODE_LEGACY_WRITE?.trim().toLowerCase()
+  return value === "1" || value === "true" || value === "yes"
+}
+
 async function commandResume(argv: string[]): Promise<void> {
   if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
   let byLast = false
@@ -871,7 +878,8 @@ async function commandResume(argv: string[]): Promise<void> {
     : loaded.source === "legacy"
       ? (importLegacyHistory(loaded.id, cwd) ?? loaded)
       : loaded
-  const store = createHistoryStore(cwd, target.id, chosenAgent)
+  const legacyFile = legacyWriteEnabled() ? legacySessionFile(target.id) : null
+  const store = createHistoryStore(cwd, target.id, chosenAgent, legacyFile ? { legacyFile } : undefined)
   // run 이력의 인공 시스템 프롬프트는 대화형 세션에 물려주지 않는다.
   const history = target.messages.filter((message) => message.role !== "system")
   try {

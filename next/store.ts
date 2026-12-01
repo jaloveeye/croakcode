@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { dataDir, dbFile, legacyDbFiles } from "./paths"
+import { createLegacyWriter, legacySessionFile, type LegacyWriter } from "./legacy_write"
 import type { Call, Message } from "./chat"
+
+export { legacySessionFile }
 
 const BUSY_TIMEOUT_MS = 5_000
 const LEGACY_TABLES = ["session", "message", "part"] as const
@@ -124,8 +127,21 @@ export type HistoryStore = {
   close(): void
 }
 
-/** 대화형 세션 이력을 기록한다. id를 주면 기존 세션을 이어 쓰고, agent를 주면 역할을 저장한다. */
-export function createHistoryStore(cwd: string, id?: string, agent?: string): HistoryStore {
+export type HistoryStoreOptions = {
+  /** opt-in: 새 메시지를 이 기존 croakcode DB에도 덧붙인다. */
+  legacyFile?: string
+}
+
+/**
+ * 대화형 세션 이력을 기록한다. id를 주면 기존 세션을 이어 쓰고, agent를 주면 역할을 저장한다.
+ * `legacyFile` 을 주면 새 메시지만 기존 croakcode DB에 append 한다(원본 이력은 고치지 않는다).
+ */
+export function createHistoryStore(
+  cwd: string,
+  id?: string,
+  agent?: string,
+  options: HistoryStoreOptions = {},
+): HistoryStore {
   const db = openDb()
   const now = Date.now()
   let sessionId = id
@@ -151,6 +167,15 @@ export function createHistoryStore(cwd: string, id?: string, agent?: string): Hi
       "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, agent) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?)",
     ).run(sessionId, cwd, now, now, agent ?? null)
   }
+  let writer: LegacyWriter | null = null
+  if (options.legacyFile) {
+    try {
+      writer = createLegacyWriter(options.legacyFile, sessionId, cwd, agent)
+    } catch (error) {
+      db.close()
+      throw error
+    }
+  }
   const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
   const clear = db.query("DELETE FROM messages WHERE session_id = ?")
   const status = db.query("UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?")
@@ -160,6 +185,7 @@ export function createHistoryStore(cwd: string, id?: string, agent?: string): Hi
     persist(body: Message) {
       insert.run(sessionId, seq, JSON.stringify(body))
       seq += 1
+      writer?.persist(body)
     },
     replace(messages) {
       db.transaction(() => {
@@ -174,12 +200,17 @@ export function createHistoryStore(cwd: string, id?: string, agent?: string): Hi
     },
     setAgent(next) {
       role.run(next, Date.now(), sessionId)
+      writer?.setAgent(next)
     },
     close() {
       try {
-        db.close()
-      } catch {
-        // 닫기 실패는 무시한다
+        writer?.close()
+      } finally {
+        try {
+          db.close()
+        } catch {
+          // 닫기 실패는 무시한다
+        }
       }
     },
   }

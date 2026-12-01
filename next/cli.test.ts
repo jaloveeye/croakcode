@@ -275,11 +275,11 @@ function makeEnv(workspace: string, deny: string[] = []): Record<string, string>
 async function runCli(
   workspace: string,
   args: string[],
-  options: { input?: string; deny?: string[] } = {},
+  options: { input?: string; deny?: string[]; env?: Record<string, string> } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([binPath, ...args], {
     cwd: workspace,
-    env: makeEnv(workspace, options.deny),
+    env: { ...makeEnv(workspace, options.deny), ...options.env },
     stdin: options.input === undefined ? "ignore" : "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -983,6 +983,50 @@ describe("croakcode-next cli", () => {
     }
   })
 
+
+  test("CROAKCODE_LEGACY_WRITE=1 이면 재개한 legacy 세션의 새 메시지를 기존 DB에도 덧붙인다", async () => {
+    startServer("success")
+    const workspace = makeWorkspace()
+    const id = seedLegacySession(workspace)
+    const resumed = await runCli(workspace, ["resume", "--session", id, "--no-tui"], {
+      input: "새 질문\n/quit\n",
+      env: { CROAKCODE_LEGACY_WRITE: "1" },
+    })
+    expect(resumed.code).toBe(0)
+
+    const legacy = new Database(join(workspace, ".data", "croakcode", "croakcode.db"), { readonly: true })
+    try {
+      const messages = legacy
+        .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+        .all(id) as Array<{ data: string }>
+      expect(messages.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual([
+        "user",
+        "user",
+        "assistant",
+        "assistant",
+      ])
+      const parts = legacy
+        .query("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id")
+        .all(id) as Array<{ data: string }>
+      const texts = parts
+        .map((row) => JSON.parse(row.data) as { type?: string; text?: string })
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+      expect(texts).toContain("기존 대화")
+      expect(texts).toContain("새 질문")
+      expect(texts).toContain(KOREAN_REPLY)
+    } finally {
+      legacy.close()
+    }
+
+    const db = openSessions(workspace)
+    try {
+      const count = (db.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ?").get(id) as { n: number }).n
+      expect(count).toBe(5)
+    } finally {
+      db.close()
+    }
+  })
 
   test("write 도구는 permit 검증 후 파일을 쓴다", async () => {
     startServer("write")
