@@ -16,8 +16,9 @@
 
 - `next/` 시제품의 기존 `run` 동작에 **회귀 없음**(테스트로 검증).
 - `next/` 시제품에 **세션 간 메시징**, **전체화면 TUI**, **에이전트 역할 선택(`/agents`)**,
-  **경량 `task` 위임**, **슬래시 커맨드(`/init`, `/review`, 사용자 `.md`)**, **LSP 설정·루트 자동 감지**,
-  **`.croakcode` 플러그인 로딩(훅·도구, 신뢰 옵트인)**, **MCP 서버(local stdio·원격 Streamable HTTP) 도구**를 추가.
+  **경량 `task` 위임(한 턴 다중 호출·병렬 실행)**, **슬래시 커맨드(`/init`, `/review`, 사용자 `.md`, MCP 프롬프트)**,
+  **LSP 설정·루트 자동 감지**, **`.croakcode` 플러그인 로딩(훅·도구, 신뢰 옵트인)**,
+  **MCP 서버(local stdio·원격 Streamable HTTP) 도구·리소스·프롬프트**를 추가.
 - 위 사실 외의 "기존 croakcode 동등성"은 **보장하지 않음**.
 
 ## 근거 출처
@@ -43,7 +44,7 @@
 | `export`, `import` | `export [id] [--sanitize]`, `import <file>` (next/ JSON 형식, URL 가져오기 없음) | △ |
 | `models` | `models [--format table\|json]` — `GET /v1/croak/models`의 별칭·화면 이름·추론 수준·한도, 실패 시 마지막 캐시 | ✅ |
 | `providers` | 없음 (프로바이더 선택 없이 게이트 별칭만 쓴다) | ✗ |
-| `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>`, 세션 `/mcp`·`/plugins` (MCP 서버 도구·플러그인 로딩) | △ |
+| `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>`, 세션 `/mcp`·`/plugins` (MCP 서버 도구·리소스·프롬프트, 플러그인 로딩) | △ |
 | `github`, `pr` | 없음 | ✗ |
 | `upgrade`, `uninstall`, `generate`, `debug`, `console`, `acp` | 없음 | ✗ |
 | `stats` | `stats [--days <n>] [--json]` (세션/메시지 집계, 토큰·비용 없음) | △ |
@@ -70,7 +71,7 @@
 | `apply_patch` | ✗ | ✅ upstream `*** Begin Patch` 형식·다중 파일·permit | △ |
 | `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep`·repo 캐시 경로 | △ |
 | `shell` | ✗ | ✅ argv 허용목록·60초·출력 16KB·permit | △ |
-| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책) | △ |
+| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책·다중 호출 병렬) | △ |
 | `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
 | `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
@@ -78,7 +79,7 @@
 | `lsp` | ✗ | △ 확장자·설정 자동 감지, PATH 탐색, 프로젝트 루트 마커, permit, 정의/참조/hover/심볼/구현/호출 계층 | △ |
 | `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
 | `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
-| MCP 서버 일반 도구 | ✗ | △ local stdio·원격 Streamable HTTP 도구·`/mcp` | △ |
+| MCP 서버 일반 도구·리소스·프롬프트 | ✗ | △ local stdio·원격 Streamable HTTP, `/mcp [read\|prompt]`, MCP 프롬프트를 `/<이름>`으로 실행 | △ |
 | `repo_overview` | ✗ | △ cwd 내 로컬 디렉터리 요약·`/overview` | △ |
 | `repo_clone` | ✗ | △ 원격 git 관리 캐시·read/glob/grep 절대 경로 | △ |
 | — | — | `ListAgents`, `SendMessage`(신규) | ＋ 신규 |
@@ -175,12 +176,16 @@ MCP 서버는 `.opencode/mcp.json`, 위로 올라가며 찾는 `.croakcode/mcp.j
 지원한다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을 거부하고 항목 오류는 모아서 알린다. 프로젝트 설정은
 `CROAKCODE_TRUST_PROJECT_MCP=1`이 없으면 읽지 않으며, `CROAKCODE_DISABLE_GLOBAL_MCP=1`은 전역 설정을 끈다.
 세션 시작 시 설정된 서버에 병렬로 붙어 `tools/list` 도구를 내장·플러그인 도구와 이름이 겹치지 않게 노출하고,
-`tools/call` 결과의 text/image/audio/resource/structuredContent를 모델이 읽을 문자열로 바꾼다. 한 서버의 연결
-실패는 다른 서버를 막지 않으며 `/mcp`로 설정·연결 상태·도구·건너뜀을 확인한다. MCP 호출은 croak-gate의
-도구 permit 대상이 아니다. 플러그인 도구와 마찬가지로 서버 설정을 신뢰한 사용자 책임으로 두고, 읽기 전용
-역할과 `tester`·`developer-restricted`는 MCP 도구를 받지 않으며 `developer`는 호출마다 사용자 승인을
-받는다. 세션 정책에서 `mcp` 또는 노출된 도구 이름으로 막을 수도 있다. OAuth, 레거시 SSE,
-resources/prompts는 아직 지원하지 않는다.
+`tools/call` 결과의 text/image/audio/resource/structuredContent를 모델이 읽을 문자열로 바꾼다. 이어서
+`resources/list`·`prompts/list`를 읽어 `/mcp`에 서버별 개수와 목록을 보여 주고, `/mcp read <서버> <uri>`는
+`resources/read` 본문을, `/<프롬프트 이름> [인자...]`는 `prompts/get`을 실행해 현재 대화에 넣는다. 목록을
+지원하지 않는 목록(`-32601`)은 조용히 건너뛰고(도구가 없는 리소스/프롬프트 전용 서버도 연결), 다른 목록
+오류는 연결을 유지한 채 `/mcp` 오류로 남긴다. 리소스·프롬프트 본문은 각각 256KB, 전체 1MB/512KB로 자른다.
+한 서버의 연결 실패는 다른 서버를 막지 않으며 `/mcp`로 설정·연결 상태·도구·리소스·프롬프트·건너뜀을 확인한다.
+MCP 호출은 croak-gate의 도구 permit 대상이 아니다. 플러그인 도구와 마찬가지로 서버 설정을 신뢰한 사용자
+책임으로 두고, 읽기 전용 역할과 `tester`·`developer-restricted`는 MCP 도구를 받지 않으며 `developer`는
+호출마다 사용자 승인을 받는다. 세션 정책에서 `mcp` 또는 노출된 도구 이름으로 막을 수도 있다.
+OAuth와 레거시 SSE는 아직 지원하지 않는다.
 
 `skill`은 `cwd`의 `.croakcode/skills`(또는 `skill`), `.claude/skills`, `.agents/skills`와 전역
 `~/.claude/skills`, `~/.agents/skills`, `~/.config/croakcode/skills`, `CROAKCODE_SKILL_PATH`에서 `SKILL.md`를 찾는다.
@@ -247,7 +252,7 @@ resources/prompts는 아직 지원하지 않는다.
 | 게이트 모드 + 서명 permit | permit-gated `read`·`lsp`(gate.ts) | △ 부분 |
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
-| 위임 런타임(Phase 4 전체: 병렬·감사·영속 태스크) | 경량 동기 `task`(깊이 3, 부모∩자식 도구) | △ |
+| 위임 런타임(Phase 4 전체: 감사·영속 태스크) | 경량 동기 `task`(깊이 3, 부모∩자식 도구, 한 턴 다중 task 병렬) | △ |
 | 에이전트 역할(`/agents`), task 위임 | `/agents [역할]`, `--agent`, `task`(역할 deny·permit·정책) | ✅ |
 
 범례: ✅ 동등 · △ 부분/다름 · ✗ 미구현 · ＋ 기존에 없는 신규
@@ -259,7 +264,7 @@ resources/prompts는 아직 지원하지 않는다.
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | `/init [지시]`, `/review [커밋\|브랜치\|PR]`, `.croakcode/command(s)/**/*.md`, `.opencode/command(s)/**/*.md`, `/commands` | △ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
 | 모델·추론 수준 선택 | `/model [별칭] [수준]`, `reasoning_effort` 전송, 상태줄 표시 | ✅ |
-| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /plugins /mcp /timeline /compact /undo /redo /help /quit` | ＋ 신규 |
+| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /plugins /mcp [read\|prompt] /timeline /compact /undo /redo /help /quit` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 내장 `init`/`review`는 upstream 템플릿을 쓰고, 사용자 명령은 프로젝트 `.croakcode`·`.opencode`와 전역
@@ -273,7 +278,9 @@ resources/prompts는 아직 지원하지 않는다.
 사용자 명령(확장된 프롬프트)과 어시스턴트 응답으로 대화 이력에 남긴다. 하위 실행도 게이트 permit·정책을
 그대로 타고 부모 역할의 `task` 허용 여부와 무관하게 사용자가 직접 시작한 명령이므로 위임 깊이 1에서 시작한다.
 본문의 `$ARGUMENTS`와 `$1`… 플레이스홀더를 입력으로 바꾸며(마지막 번호는 남은 인자 전체), 플레이스홀더가
-없으면 원문 인자를 뒤에 붙인다. 내장 `review`는 `subtask: true`로 실행한다.
+없으면 원문 인자를 뒤에 붙인다. 내장 `review`는 `subtask: true`로 실행한다. MCP 프롬프트는 같은 이름의
+`/init`·사용자 명령이 없을 때 `/<프롬프트 이름> 인자...`로 실행하며, 선언된 인자 순서에 입력을 매핑해
+`prompts/get`을 호출하고 결과 텍스트를 현재 대화에 보낸다.
 
 모델 목록은 `GET /v1/croak/models`(로그인 필요)에서 받아 `CROAK_CONFIG_DIR/models.json`에 0600으로 캐시한다.
 게이트가 닿지 않으면 캐시를 쓰고, 캐시도 없으면 `/model <별칭>`은 확인 없이 설정하되 경고를 남긴다.
@@ -287,7 +294,7 @@ resources/prompts는 아직 지원하지 않는다.
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **357 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo 단위 |
+| `bun run test:next` | **359 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -302,7 +309,7 @@ resources/prompts는 아직 지원하지 않는다.
    LSP 서버 설정 파일·확장자 자동 감지와 PATH 탐색, 프로젝트 루트 마커까지 완료. MCP 서버 일반화
    (local stdio·원격 Streamable HTTP 도구·`/mcp`·프로젝트 신뢰)까지 완료. `repo_clone` 잠금·캐시 세부 동작도
    업스트림과 정렬했다(전역 SHA-1 잠금, meta/heartbeat, breaker stale 회수, `origin/HEAD` 우선 reset). 남음:
-   MCP OAuth·레거시 SSE·resources/prompts.
+   MCP OAuth·레거시 SSE.
 2. **세션 관리**: `resume --last/--list/--session/--fork [--at]`, `session timeline [--tree]` 완료 — 메시지 순번
    분기(`--at`)와 세션 계보 트리 포함. run 이력 재개와 기존 croakcode DB(`session`/`message`/`part`) 읽기·가져오기도
    완료. legacy DB가 있으면 next 신규 세션·메시지를 자동 mirror 하고, legacy 세션 append와 undo/redo/compact 반영까지
@@ -310,7 +317,7 @@ resources/prompts는 아직 지원하지 않는다.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
 4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
-   병렬 위임·감사·영속 태스크 등 Phase 4 전체 런타임은 남음.
+   한 턴 다중 도구 호출과 `task` 병렬 실행(최대 4)까지 완료. 감사·영속 태스크 등 Phase 4 나머지는 남음.
 5. **TUI 동등**: 모델/에이전트 전환, 상태줄 모델·수준 표시, 압축, undo/redo, 공유/export 완료.
    남음: 마우스·테마·키맵 등 시각/조작 세부 동등.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
@@ -318,7 +325,7 @@ resources/prompts는 아직 지원하지 않는다.
    permission.ask/command/tool 훅, experimental.compacting/autocontinue, 플러그인 도구, config 모델 목록 반영) 완료.
 7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON), `agent list`, `models`, `stats`, `db`,
    `completion` 완료. MCP 서버 일반화와 `.croakcode` 플러그인 로딩도 완료. 남음: `serve`/`web`/`attach`/`acp`,
-   `providers`, MCP OAuth·레거시 SSE·resources/prompts, `github`/`pr`, `upgrade`/`uninstall`/`debug`/`console`,
+   `providers`, MCP OAuth·레거시 SSE, `github`/`pr`, `upgrade`/`uninstall`/`debug`/`console`,
    export의 upstream v2 형식·URL 가져오기.
 
 대안: `next/`를 `upstream/`에 통합해 세션 메시징·TUI 기능만 기존 코어에 얹는 경로.

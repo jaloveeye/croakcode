@@ -923,6 +923,43 @@ type CapturedBody = {
   tools?: Array<{ function?: { name?: string; description?: string } }>
 }
 
+function multiTool(
+  calls: Array<{ name: string; args: Record<string, unknown>; id?: string }>,
+): unknown[] {
+  return [
+    {
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: calls.map((call, index) => ({
+              index,
+              id: call.id ?? `call_${randomUUID()}`,
+              type: "function",
+              function: { name: call.name, arguments: "" },
+            })),
+          },
+        },
+      ],
+    },
+    {
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: calls.map((call, index) => ({
+              index,
+              function: { arguments: JSON.stringify(call.args) },
+            })),
+          },
+        },
+      ],
+    },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]
+}
+
 function tool(name: string, args: Record<string, unknown>, id = `call_${randomUUID()}`): unknown[] {
   const text = JSON.stringify(args)
   const split = Math.floor(text.length / 2)
@@ -1279,6 +1316,51 @@ describe("task delegation", () => {
     const toolResult = bodies[2]?.messages.find((message) => message.role === "tool")
     expect(toolResult?.content).toContain("<task agent=\"explorer\" state=\"completed\">")
     expect(toolResult?.content).toContain("탐색 결과")
+  })
+
+  test("한 턴에 여러 task 호출을 병렬 실행하고 결과 순서를 유지한다", async () => {
+    const bodies: CapturedBody[] = []
+    let active = 0
+    let maxActive = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        bodies.push(body)
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          active += 1
+          maxActive = Math.max(maxActive, active)
+          await sleep(40)
+          active -= 1
+          const prompt = String(body.messages[1]?.content ?? "")
+          return sse(textEvents(prompt.includes("A 작업") ? "A 결과" : "B 결과"))
+        }
+        if (body.messages.some((message) => message.role === "tool")) return sse(textEvents("통합 완료"))
+        return sse(
+          multiTool([
+            { name: "task", args: { description: "A 조사", prompt: "A 작업", subagent_type: "explorer" } },
+            { name: "task", args: { description: "B 조사", prompt: "B 작업", subagent_type: "explorer" } },
+          ]),
+        )
+      },
+    }
+    const session = await openWith("delegate-parallel", [], { gate })
+
+    await session.handleLine("둘 다 조사해")
+
+    expect(maxActive).toBe(2)
+    const transcript = session.transcript().join("\n")
+    expect(transcript.indexOf("(위임 완료) explorer: A 결과")).toBeLessThan(
+      transcript.indexOf("(위임 완료) explorer: B 결과"),
+    )
+    const results = (bodies.at(-1)?.messages ?? [])
+      .filter((message) => message.role === "tool")
+      .map((message) => String(message.content))
+    expect(results).toHaveLength(2)
+    expect(results[0]).toContain("A 결과")
+    expect(results[1]).toContain("B 결과")
   })
 
   test("하위 에이전트 도구는 부모와 자식 역할의 교집합이다", async () => {
@@ -1679,6 +1761,28 @@ rl.on("line", (line) => {
     send({ id: message.id, result: { tools: [{ name: "echo", description: "메아리", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } })
     return
   }
+  if (message.method === "resources/list") {
+    send({ id: message.id, result: { resources: [
+      { uri: "demo://file", name: "demo.txt", description: "샘플 리소스", mimeType: "text/plain" },
+    ] } })
+    return
+  }
+  if (message.method === "resources/read") {
+    send({ id: message.id, result: { contents: [{ uri: message.params.uri, mimeType: "text/plain", text: "리소스 본문" }] } })
+    return
+  }
+  if (message.method === "prompts/list") {
+    send({ id: message.id, result: { prompts: [
+      { name: "demo-review", description: "MCP 리뷰", arguments: [{ name: "path", description: "경로", required: true }] },
+    ] } })
+    return
+  }
+  if (message.method === "prompts/get") {
+    send({ id: message.id, result: { messages: [
+      { role: "user", content: { type: "text", text: "MCP 리뷰: " + (message.params.arguments?.path ?? "") } },
+    ] } })
+    return
+  }
   if (message.method === "tools/call") {
     send({ id: message.id, result: { content: [{ type: "text", text: message.params.arguments.text }] } })
     return
@@ -1717,8 +1821,20 @@ rl.on("close", () => process.exit(0))
 
     out.length = 0
     await session.handleLine("/mcp")
-    expect(out.join("")).toContain("MCP 연결: demo (local, 도구 1)")
+    expect(out.join("")).toContain("MCP 연결: demo (local, 도구 1, 리소스 1, 프롬프트 1)")
     expect(out.join("")).toContain("MCP 도구: demo_echo")
+    expect(out.join("")).toContain("MCP 리소스: demo/demo.txt (demo://file)")
+    expect(out.join("")).toContain("MCP 프롬프트: demo/demo-review <path>")
+
+    out.length = 0
+    await session.handleLine("/mcp read demo demo://file")
+    expect(out.join("")).toContain("리소스 본문")
+
+    out.length = 0
+    await session.handleLine("/demo-review src")
+    const promptBody = bodies.at(-1)?.messages.findLast((message) => message.role === "user")?.content
+    expect(promptBody).toBe("MCP 리뷰: src")
+    expect(out.join("")).toContain("끝")
   })
 
   test("MCP를 금지한 역할에는 도구를 노출하지 않는다", async () => {

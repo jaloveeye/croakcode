@@ -58,7 +58,7 @@ import {
   type McpRuntime,
 } from "./mcp"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
-import { discoverCommands, expandCommand, type Command } from "./commands"
+import { commandArguments, discoverCommands, expandCommand, type Command } from "./commands"
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
@@ -95,6 +95,7 @@ import type { Inbound } from "./paths"
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_NAME_LEN = 64
 const CHILD_MAX_ROUNDS = 6
+const MCP_LIST_LINES = 50
 
 /** `/agent-perm`으로 세션별로 켜고 끌 수 있는 도구. */
 const PERMISSION_TOOLS = [
@@ -1548,6 +1549,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         undefined,
         undefined,
         pluginContext(child),
+        (call) => call.function.name === "task",
       )
       const text = result.text.trim()
       const firstLine = text.split("\n")[0]?.slice(0, 120) || "(결과 없음)"
@@ -1587,6 +1589,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         useModel,
         reasoning,
         pluginContext(activeAgent),
+        (call) => call.function.name === "task",
       )
       const produced = result.messages.slice(1 + before)
       history = result.messages.slice(1)
@@ -2046,7 +2049,50 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const mcpCommand = (): void => {
+  const mcpCommand = async (argText: string): Promise<void> => {
+    const [action, server, ...rest] = argText.split(/\s+/u).filter(Boolean)
+    if (action === "read") {
+      const uri = rest.join(" ")
+      if (!server || !uri) {
+        emit("사용법: /mcp read <서버> <uri>")
+        return
+      }
+      try {
+        const text = await mcp.readResource(server, uri)
+        emit(text || "(빈 리소스)")
+      } catch (error) {
+        emit(`오류: MCP 리소스를 읽지 못했다: ${(error as Error).message}`)
+      }
+      return
+    }
+    if (action === "prompt") {
+      if (!server || !rest[0]) {
+        emit("사용법: /mcp prompt <서버> <이름> [인자...]")
+        return
+      }
+      const prompt = mcp.prompts.find((item) => item.server === server && item.name === rest[0])
+      if (!prompt) {
+        emit(`오류: MCP 프롬프트를 찾을 수 없다: ${server}/${rest[0]}`)
+        return
+      }
+      const values = commandArguments(rest.slice(1).join(" "))
+      const args = Object.fromEntries(prompt.arguments.map((argument, index) => [argument.name, values[index] ?? ""]))
+      try {
+        const text = await mcp.getPrompt(server, prompt.name, args)
+        if (!text.trim()) {
+          emit("(빈 프롬프트)")
+          return
+        }
+        await chat(text)
+      } catch (error) {
+        emit(`오류: MCP 프롬프트를 가져오지 못했다: ${(error as Error).message}`)
+      }
+      return
+    }
+    if (action && action !== "list") {
+      emit("사용법: /mcp [list|read <서버> <uri>|prompt <서버> <이름> [인자...]]")
+      return
+    }
     if (
       mcp.files.length === 0 &&
       mcp.servers.length === 0 &&
@@ -2059,10 +2105,25 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     for (const file of mcp.files) emit(`MCP 설정: ${file}`)
     for (const server of mcp.servers) {
       const reason = server.state === "failed" && server.error ? ` — ${server.error}` : ""
-      emit(`MCP ${server.state === "connected" ? "연결" : "실패"}: ${server.name} (${server.type}, 도구 ${server.tools})${reason}`)
+      emit(
+        `MCP ${server.state === "connected" ? "연결" : "실패"}: ${server.name} (${server.type}, 도구 ${server.tools}, 리소스 ${server.resources}, 프롬프트 ${server.prompts})${reason}`,
+      )
     }
     const tools = mcp.tools.map((tool) => tool.exposedName).sort()
     if (tools.length > 0) emit(`MCP 도구: ${tools.join(", ")}`)
+    for (const resource of mcp.resources.slice(0, MCP_LIST_LINES)) {
+      emit(`MCP 리소스: ${resource.server}/${resource.name} (${resource.uri})${resource.description ? ` — ${resource.description}` : ""}`)
+    }
+    if (mcp.resources.length > MCP_LIST_LINES) {
+      emit(`MCP 리소스: … 외 ${mcp.resources.length - MCP_LIST_LINES}개 (/mcp read <서버> <uri>)`)
+    }
+    for (const prompt of mcp.prompts.slice(0, MCP_LIST_LINES)) {
+      const hint = prompt.arguments.map((argument) => argument.name).join(" ")
+      emit(`MCP 프롬프트: ${prompt.server}/${prompt.name}${hint ? ` <${hint}>` : ""}${prompt.description ? ` — ${prompt.description}` : ""}`)
+    }
+    if (mcp.prompts.length > MCP_LIST_LINES) {
+      emit(`MCP 프롬프트: … 외 ${mcp.prompts.length - MCP_LIST_LINES}개 (/<이름> 또는 /mcp prompt)`)
+    }
     for (const skip of mcp.skipped) {
       emit(`건너뜀: ${skip.file} (${skip.reason === "untrusted" ? "프로젝트 신뢰 필요" : skip.reason})`)
     }
@@ -2290,6 +2351,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         model,
         model === activeModel ? (activeReasoning ?? undefined) : undefined,
         pluginContext(child),
+        (call) => call.function.name === "task",
       )
       const text = result.text.trim()
       const messages: Message[] = [
@@ -2319,10 +2381,28 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  /** `/init`, `/review`, 사용자 명령을 프롬프트로 바꿔 현재 대화에 보낸다. */
+  /** `/init`, `/review`, 사용자 명령과 MCP 프롬프트를 현재 대화에 보낸다. */
   const runSlashCommand = async (name: string, argumentText: string): Promise<boolean> => {
     const command = getCommands().find((item) => item.name === name)
-    if (!command) return false
+    if (!command) {
+      const prompt = mcp.prompts.findLast((item) => item.name === name)
+      if (!prompt) return false
+      const values = commandArguments(argumentText)
+      const args = Object.fromEntries(
+        prompt.arguments.map((argument, index) => [argument.name, values[index] ?? ""]),
+      )
+      try {
+        const text = await mcp.getPrompt(prompt.server, prompt.name, args)
+        if (!text.trim()) {
+          emit(`오류: MCP 프롬프트가 비어 있다: ${prompt.server}/${prompt.name}`)
+          return true
+        }
+        await chat(text)
+      } catch (error) {
+        emit(`오류: MCP 프롬프트를 실행하지 못했다: ${(error as Error).message}`)
+      }
+      return true
+    }
     let model: string | undefined
     if (command.model !== undefined) {
       model = normalizeModelId(command.model) ?? undefined
@@ -2405,14 +2485,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("모델: /model [별칭] [수준] — 게이트 모델 목록에서 모델과 추론 수준을 고른다")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
         emit("스킬: /skills [이름] — 설치된 스킬 보기")
-        emit("명령: /commands — /init, /review 와 사용자 명령 목록을 본다")
+        emit("명령: /commands — /init, /review, 사용자 명령, MCP 프롬프트 목록을 본다")
         emit("확장: /plugins — 로드한 플러그인과 도구, 건너뛴 프로젝트 플러그인을 본다")
-        emit("확장: /mcp — MCP 서버 연결 상태와 노출된 도구를 본다")
+        emit("확장: /mcp [list|read <서버> <uri>|prompt <서버> <이름> [인자...]] — MCP 서버·도구·리소스·프롬프트")
+        emit("확장: MCP 프롬프트는 /<이름> [인자...] 로도 실행한다")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
         return
       case "commands":
         for (const item of getCommands()) {
           emit(`/${item.name}${item.description ? ` — ${item.description}` : ""}`)
+        }
+        for (const item of mcp.prompts) {
+          const hint = item.arguments.map((argument) => argument.name).join(" ")
+          emit(`/${item.name}${hint ? ` <${hint}>` : ""} — MCP ${item.server}${item.description ? `: ${item.description}` : ""}`)
         }
         emit("사용자 명령은 .croakcode|.opencode/command(s)/**/*.md 와 전역 command(s)에서 읽는다.")
         return
@@ -2456,7 +2541,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         pluginsCommand()
         return
       case "mcp":
-        mcpCommand()
+        await mcpCommand(argText)
         return
       case "peers":
         showPeers()

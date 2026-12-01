@@ -21,6 +21,13 @@ const MIN_TIMEOUT_MS = 1_000
 const MAX_TIMEOUT_MS = 120_000
 const MAX_TOOL_PAGES = 10
 const MAX_TOOLS_PER_SERVER = 256
+const MAX_RESOURCES_PER_SERVER = 256
+const MAX_PROMPTS_PER_SERVER = 256
+const MAX_LIST_PAGES = 10
+const MAX_RESOURCE_TEXT_BYTES = 256 * 1024
+const MAX_RESOURCE_TOTAL_BYTES = 1024 * 1024
+const MAX_PROMPT_TEXT_BYTES = 256 * 1024
+const MAX_PROMPT_TOTAL_BYTES = 512 * 1024
 const MAX_HTTP_ERROR_BYTES = 4 * 1024
 const MAX_HTTP_BODY_BYTES = 2 * 1024 * 1024
 const MAX_SSE_BYTES = 4 * 1024 * 1024
@@ -75,28 +82,57 @@ export type McpTool = {
   inputSchema: Record<string, unknown>
 }
 
+export type McpResource = {
+  server: string
+  name: string
+  uri: string
+  description: string
+  mimeType?: string
+}
+
+export type McpPromptArgument = {
+  name: string
+  description: string
+  required: boolean
+}
+
+export type McpPrompt = {
+  server: string
+  name: string
+  description: string
+  arguments: McpPromptArgument[]
+}
+
 export type McpServerStatus = {
   name: string
   type: "local" | "remote"
   state: "connected" | "failed"
   tools: number
+  resources: number
+  prompts: number
   error?: string
 }
 
 export type McpRuntime = {
   tools: McpTool[]
+  resources: McpResource[]
+  prompts: McpPrompt[]
   servers: McpServerStatus[]
   files: string[]
   skipped: McpConfigSkip[]
   configErrors: McpConfigError[]
   errors: { server: string; message: string }[]
   call(exposedName: string, args: Record<string, unknown>): Promise<string>
+  readResource(server: string, uri: string): Promise<string>
+  getPrompt(server: string, name: string, args?: Record<string, string>): Promise<string>
   close(): Promise<void>
 }
 
 export function emptyMcpRuntime(): McpRuntime {
   return {
     tools: [],
+    resources: [],
+    prompts: [],
     servers: [],
     files: [],
     skipped: [],
@@ -104,6 +140,12 @@ export function emptyMcpRuntime(): McpRuntime {
     errors: [],
     async call(name) {
       throw new McpError("tool_unknown", `MCP 도구를 찾을 수 없다: ${name}`)
+    },
+    async readResource(server, uri) {
+      throw new McpError("transport", `MCP 서버가 연결되어 있지 않다: ${server} (${uri})`)
+    },
+    async getPrompt(server, name) {
+      throw new McpError("transport", `MCP 서버가 연결되어 있지 않다: ${server} (${name})`)
     },
     async close() {},
   }
@@ -834,6 +876,112 @@ async function listTools(client: Client, timeout: number, deadline = Date.now() 
   return tools
 }
 
+function unsupportedMethod(error: unknown): boolean {
+  return error instanceof McpError && error.code === "rpc" && /(?:-32601|method not found)/iu.test(error.message)
+}
+
+type RawResource = {
+  name: string
+  uri: string
+  description: string
+  mimeType?: string
+}
+
+type RawPrompt = {
+  name: string
+  description: string
+  arguments: McpPromptArgument[]
+}
+
+function clampText(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value
+  return `${clampUtf8(value, maxBytes)}…`
+}
+
+function parseResource(raw: unknown): RawResource | null {
+  if (!isRecord(raw) || typeof raw.uri !== "string" || !raw.uri.trim()) return null
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name : raw.uri
+  return {
+    name,
+    uri: raw.uri,
+    description:
+      typeof raw.description === "string" ? clampUtf8(raw.description, MAX_TOOL_DESCRIPTION_BYTES) : "",
+    ...(typeof raw.mimeType === "string" ? { mimeType: raw.mimeType } : {}),
+  }
+}
+
+function parsePrompt(raw: unknown): RawPrompt | null {
+  if (!isRecord(raw) || typeof raw.name !== "string" || !raw.name.trim()) return null
+  const args: McpPromptArgument[] = []
+  if (Array.isArray(raw.arguments)) {
+    for (const item of raw.arguments) {
+      if (!isRecord(item) || typeof item.name !== "string" || !item.name.trim()) continue
+      if (args.some((argument) => argument.name === item.name)) continue
+      args.push({
+        name: item.name,
+        description: typeof item.description === "string" ? clampUtf8(item.description, MAX_TOOL_DESCRIPTION_BYTES) : "",
+        required: item.required === true,
+      })
+    }
+  }
+  return {
+    name: raw.name,
+    description:
+      typeof raw.description === "string" ? clampUtf8(raw.description, MAX_TOOL_DESCRIPTION_BYTES) : "",
+    arguments: args,
+  }
+}
+
+async function listResources(client: Client, timeout: number, deadline = Date.now() + timeout): Promise<RawResource[]> {
+  const resources: RawResource[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw new McpError("timeout", "MCP 리소스 목록 시간 초과")
+    const result = await client.request("resources/list", cursor ? { cursor } : {}, Math.min(timeout, remaining))
+    if (!isRecord(result)) throw new McpError("protocol", "MCP resources/list 응답이 객체가 아니다")
+    if (!Array.isArray(result.resources)) {
+      throw new McpError("protocol", "MCP resources/list 응답에 resources 배열이 없다")
+    }
+    for (const item of result.resources) {
+      const resource = parseResource(item)
+      if (!resource || seen.has(resource.uri)) continue
+      seen.add(resource.uri)
+      resources.push(resource)
+      if (resources.length >= MAX_RESOURCES_PER_SERVER) return resources
+    }
+    if (typeof result.nextCursor !== "string" || !result.nextCursor || seen.has(`cursor:${result.nextCursor}`)) break
+    seen.add(`cursor:${result.nextCursor}`)
+    cursor = result.nextCursor
+  }
+  return resources
+}
+
+async function listPrompts(client: Client, timeout: number, deadline = Date.now() + timeout): Promise<RawPrompt[]> {
+  const prompts: RawPrompt[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw new McpError("timeout", "MCP 프롬프트 목록 시간 초과")
+    const result = await client.request("prompts/list", cursor ? { cursor } : {}, Math.min(timeout, remaining))
+    if (!isRecord(result)) throw new McpError("protocol", "MCP prompts/list 응답이 객체가 아니다")
+    if (!Array.isArray(result.prompts)) throw new McpError("protocol", "MCP prompts/list 응답에 prompts 배열이 없다")
+    for (const item of result.prompts) {
+      const prompt = parsePrompt(item)
+      if (!prompt || seen.has(prompt.name)) continue
+      seen.add(prompt.name)
+      prompts.push(prompt)
+      if (prompts.length >= MAX_PROMPTS_PER_SERVER) return prompts
+    }
+    if (typeof result.nextCursor !== "string" || !result.nextCursor || seen.has(`cursor:${result.nextCursor}`)) break
+    seen.add(`cursor:${result.nextCursor}`)
+    cursor = result.nextCursor
+  }
+  return prompts
+}
+
 function sanitizeName(value: string): string {
   const cleaned = value.replace(/[^A-Za-z0-9_-]+/gu, "_").replace(/^_+|_+$/gu, "")
   return cleaned || "tool"
@@ -913,6 +1061,68 @@ function toolResult(result: unknown): string {
   return text
 }
 
+function resourceResult(result: unknown): string {
+  if (!isRecord(result)) throw new McpError("protocol", "MCP resources/read 응답이 객체가 아니다")
+  const items = Array.isArray(result.contents) ? result.contents : [result.contents]
+  const parts: string[] = []
+  let total = 0
+  let truncated = false
+  for (const item of items) {
+    if (total >= MAX_RESOURCE_TOTAL_BYTES) {
+      truncated = true
+      break
+    }
+    if (!isRecord(item)) continue
+    let part = ""
+    if (typeof item.text === "string") part = clampText(item.text, MAX_RESOURCE_TEXT_BYTES)
+    else if (typeof item.blob === "string") {
+      const bytes = Math.ceil((item.blob.length * 3) / 4)
+      part = `[바이너리 리소스${typeof item.mimeType === "string" ? `: ${item.mimeType}` : ""}, ${bytes} bytes]`
+    }
+    if (!part) continue
+    const remaining = MAX_RESOURCE_TOTAL_BYTES - total
+    if (Buffer.byteLength(part, "utf8") > remaining) {
+      part = `${clampUtf8(part, remaining)}…`
+      truncated = true
+    }
+    parts.push(part)
+    total += Buffer.byteLength(part, "utf8")
+  }
+  if (truncated) parts.push("[리소스가 너무 커서 일부만 표시했다]")
+  return parts.join("\n")
+}
+
+function promptResult(result: unknown): string {
+  if (!isRecord(result)) throw new McpError("protocol", "MCP prompts/get 응답이 객체가 아니다")
+  if (!Array.isArray(result.messages)) throw new McpError("protocol", "MCP prompts/get 응답에 messages 배열이 없다")
+  const parts: string[] = []
+  let total = 0
+  let truncated = false
+  for (const message of result.messages) {
+    if (total >= MAX_PROMPT_TOTAL_BYTES) {
+      truncated = true
+      break
+    }
+    if (!isRecord(message) || !isRecord(message.content)) continue
+    const content = message.content
+    let part = ""
+    if (typeof content.text === "string") part = clampText(content.text, MAX_PROMPT_TEXT_BYTES)
+    else if (content.type === "image") part = "[이미지]"
+    else if (content.type === "audio") part = "[오디오]"
+    else if (content.type === "resource") part = contentText(content)
+    if (!part) continue
+    const remaining = MAX_PROMPT_TOTAL_BYTES - total
+    if (Buffer.byteLength(part, "utf8") > remaining) {
+      part = `${clampUtf8(part, remaining)}…`
+      truncated = true
+    }
+    parts.push(part)
+    total += Buffer.byteLength(part, "utf8")
+  }
+  if (truncated) parts.push("[프롬프트가 너무 커서 일부만 표시했다]")
+  return parts.join("\n")
+}
+
 type Connection = { client: Client; timeout: number }
 
 export type ConnectMcpOptions = {
@@ -930,6 +1140,8 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
   const used = new Set(options.reservedTools ?? [])
   const runtime: McpRuntime = {
     tools: [],
+    resources: [],
+    prompts: [],
     servers: [],
     files: [...config.files],
     skipped: [...config.skipped],
@@ -947,6 +1159,22 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
       )
       return toolResult(result)
     },
+    async readResource(server, uri) {
+      const connection = connections.get(server)
+      if (!connection) throw new McpError("transport", `MCP 서버가 연결되어 있지 않다: ${server}`)
+      const result = await connection.client.request("resources/read", { uri }, connection.timeout)
+      return resourceResult(result)
+    },
+    async getPrompt(server, name, args) {
+      const connection = connections.get(server)
+      if (!connection) throw new McpError("transport", `MCP 서버가 연결되어 있지 않다: ${server}`)
+      const result = await connection.client.request(
+        "prompts/get",
+        { name, ...(args ? { arguments: args } : {}) },
+        connection.timeout,
+      )
+      return promptResult(result)
+    },
     async close() {
       await Promise.all([...connections.values()].map((connection) => connection.client.close()))
       connections.clear()
@@ -963,8 +1191,27 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
             : new HttpMcpClient(server.url, server.headers)
         const deadline = Date.now() + server.timeout
         await initialize(client, Math.max(1, deadline - Date.now()))
-        const tools = await listTools(client, server.timeout, deadline)
-        return { name, server, client, tools }
+        let tools: RawTool[] = []
+        try {
+          tools = await listTools(client, server.timeout, deadline)
+        } catch (error) {
+          // 리소스/프롬프트만 제공하는 서버도 연결을 유지한다.
+          if (!unsupportedMethod(error)) throw error
+        }
+        const extraErrors: string[] = []
+        let resources: RawResource[] = []
+        let prompts: RawPrompt[] = []
+        try {
+          resources = await listResources(client, server.timeout, deadline)
+        } catch (error) {
+          if (!unsupportedMethod(error)) extraErrors.push(`리소스 목록: ${messageOf(error)}`)
+        }
+        try {
+          prompts = await listPrompts(client, server.timeout, deadline)
+        } catch (error) {
+          if (!unsupportedMethod(error)) extraErrors.push(`프롬프트 목록: ${messageOf(error)}`)
+        }
+        return { name, server, client, tools, resources, prompts, extraErrors }
       } catch (error) {
         await client?.close()
         return { name, server, error: messageOf(error) }
@@ -979,6 +1226,8 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
         type: item.server.type,
         state: "failed",
         tools: 0,
+        resources: 0,
+        prompts: 0,
         error: item.error,
       })
       continue
@@ -1002,14 +1251,21 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
       })
     }
     runtime.tools.push(...accepted)
+    for (const resource of item.resources) runtime.resources.push({ server: item.name, ...resource })
+    for (const prompt of item.prompts) runtime.prompts.push({ server: item.name, ...prompt })
+    for (const message of item.extraErrors) runtime.errors.push({ server: item.name, message })
     runtime.servers.push({
       name: item.name,
       type: item.server.type,
       state: "connected",
       tools: accepted.length,
+      resources: item.resources.length,
+      prompts: item.prompts.length,
     })
   }
   runtime.tools.sort((a, b) => a.exposedName.localeCompare(b.exposedName))
+  runtime.resources.sort((a, b) => `${a.server}\0${a.uri}`.localeCompare(`${b.server}\0${b.uri}`))
+  runtime.prompts.sort((a, b) => `${a.server}\0${a.name}`.localeCompare(`${b.server}\0${b.name}`))
   runtime.servers.sort((a, b) => a.name.localeCompare(b.name))
   return runtime
 }

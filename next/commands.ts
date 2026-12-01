@@ -58,9 +58,14 @@ function parseFrontmatter(raw: string): Frontmatter {
   }
 }
 
+/** 명령 인자를 셸과 비슷하게 나눈다. 따옴표로 묶은 공백은 유지한다. */
+export function commandArguments(argumentText: string): string[] {
+  return Array.from(argumentText.matchAll(ARG_RE)).map((match) => match[0].replace(/^["']|["']$/g, ""))
+}
+
 /** `$ARGUMENTS`, `$1`… 플레이스홀더를 실제 입력으로 바꾼다. 마지막 번호는 남은 인자를 모두 받는다. */
 export function expandCommand(template: string, argumentText: string): string {
-  const args = Array.from(argumentText.matchAll(ARG_RE)).map((match) => match[0].replace(/^["']|["']$/g, ""))
+  const args = commandArguments(argumentText)
   const placeholders = Array.from(template.matchAll(PLACEHOLDER_RE))
   let last = 0
   for (const match of placeholders) {

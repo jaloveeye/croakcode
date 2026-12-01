@@ -18,6 +18,8 @@ export type Message = {
 export const DEFAULT_MODEL = "croak"
 const TIMEOUT_MS = 90_000
 const MAX_BUFFER_BYTES = 512 * 1024
+const MAX_TOOL_CALLS = 32
+const MAX_PARALLEL_TOOL_CALLS = 4
 
 const TOOLS = [
   {
@@ -57,7 +59,7 @@ const EMPTY_USAGE: TokenUsage = { input: 0, output: 0, reasoning: 0, cache: { re
 
 type StreamState = {
   text: string
-  call: ToolCallState | null
+  calls: Map<number, ToolCallState>
   finishReason: string | null
   usage: TokenUsage
   started: boolean
@@ -127,10 +129,17 @@ function parseEvent(data: string, state: StreamState, onFirst?: () => void): boo
         for (const raw of toolCalls) {
           if (!raw || typeof raw !== "object") throw streamError("tool call is not an object")
           const tc = raw as Record<string, unknown>
-          if (tc.index !== 0) throw streamError("multiple tool calls are not supported")
-          if (!state.call) state.call = { id: "", name: "", args: "" }
-          const call = state.call
-          if (typeof tc.id === "string" && tc.id.length > 0) call.id += tc.id
+          const index = tc.index === undefined ? 0 : tc.index
+          if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= MAX_TOOL_CALLS) {
+            throw streamError("tool call index is invalid")
+          }
+          let call = state.calls.get(index)
+          if (!call) {
+            call = { id: "", name: "", args: "" }
+            state.calls.set(index, call)
+          }
+          // id/name은 보통 첫 조각에만 오지만, 같은 값을 반복하는 서버도 있어 비어 있을 때만 채운다.
+          if (typeof tc.id === "string" && tc.id.length > 0 && !call.id) call.id = tc.id
           const fn = tc.function
           if (fn && typeof fn === "object") {
             const f = fn as Record<string, unknown>
@@ -157,7 +166,7 @@ async function readStream(response: Response, onFirst?: () => void): Promise<Str
   const decoder = new TextDecoder("utf-8", { fatal: true })
   const state: StreamState = {
     text: "",
-    call: null,
+    calls: new Map(),
     finishReason: null,
     usage: EMPTY_USAGE,
     started: false,
@@ -225,13 +234,13 @@ async function readStream(response: Response, onFirst?: () => void): Promise<Str
   if (!sawDone && state.finishReason === null) throw streamError("stream ended without finish")
 
   const calls: Call[] = []
-  if (state.call) {
-    if (!state.call.id) throw streamError("tool call id missing")
-    if (!state.call.name) throw streamError("tool call name missing")
+  for (const [, call] of [...state.calls.entries()].sort((a, b) => a[0] - b[0])) {
+    if (!call.id) throw streamError("tool call id missing")
+    if (!call.name) throw streamError("tool call name missing")
     calls.push({
-      id: state.call.id,
+      id: call.id,
       type: "function",
-      function: { name: state.call.name, arguments: state.call.args },
+      function: { name: call.name, arguments: call.args },
     })
   }
 
@@ -320,6 +329,7 @@ export async function chatTurn(
   model?: string,
   reasoning?: string,
   plugin?: ChatPluginContext,
+  parallel?: (call: Call) => boolean,
 ): Promise<{ text: string; messages: Message[] }> {
   const history = [...messages]
   const emit = async (event: PluginEvent) => {
@@ -423,9 +433,31 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) return { text: result.text, messages: history }
-    for (const call of result.calls) {
-      const toolMessage: Message = { role: "tool", content: await execute(call), tool_call_id: call.id }
-      history.push(toolMessage)
+    const parallelCalls =
+      parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
+        ? result.calls
+        : null
+    if (parallelCalls) {
+      // 위임처럼 서로 독립적인 도구 호출은 동시에 실행하되, 대화에 남는 tool 메시지 순서는 원래 호출 순서를 유지한다.
+      const contents = new Array<string>(parallelCalls.length)
+      let next = 0
+      const worker = async (): Promise<void> => {
+        while (true) {
+          const index = next++
+          if (index >= parallelCalls.length) return
+          contents[index] = await execute(parallelCalls[index]!)
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(MAX_PARALLEL_TOOL_CALLS, parallelCalls.length) }, () => worker()),
+      )
+      for (const [index, call] of parallelCalls.entries()) {
+        history.push({ role: "tool", content: contents[index]!, tool_call_id: call.id })
+      }
+    } else {
+      for (const call of result.calls) {
+        history.push({ role: "tool", content: await execute(call), tool_call_id: call.id })
+      }
     }
   }
   return { text: "도구 호출이 너무 많아 턴을 종료했다.", messages: history }

@@ -68,6 +68,10 @@ rl.on("line", (line) => {
   }
   if (message.method === "notifications/initialized") return
   if (message.method === "tools/list") {
+    if (process.env.FAKE_MCP_NO_TOOLS) {
+      send({ id: message.id, error: { code: -32601, message: "method not found" } })
+      return
+    }
     if (message.params && message.params.cursor === "page2") {
       send({ id: message.id, result: { tools: [{ name: "echo2", description: "두 번째", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } })
       return
@@ -78,6 +82,33 @@ rl.on("line", (line) => {
       { name: "bad.name", description: "점 이름", inputSchema: { type: "object", properties: {} } },
       ...(process.env.FAKE_MCP_HUGE ? [{ name: "huge", description: "가".repeat(20000), inputSchema: { type: "object", properties: { q: { type: "string", description: "가".repeat(20000) } } } }] : []),
     ], nextCursor: "page2" } })
+    return
+  }
+  if (message.method === "resources/list") {
+    send({ id: message.id, result: { resources: [
+      { uri: "file:///a.txt", name: "a.txt", description: "첫 파일", mimeType: "text/plain" },
+      { uri: "file:///b.bin", name: "b.bin", mimeType: "application/octet-stream" },
+    ] } })
+    return
+  }
+  if (message.method === "resources/read") {
+    if (message.params.uri === "file:///b.bin") {
+      send({ id: message.id, result: { contents: [{ uri: "file:///b.bin", mimeType: "application/octet-stream", blob: "AAEC" }] } })
+      return
+    }
+    send({ id: message.id, result: { contents: [{ uri: message.params.uri, mimeType: "text/plain", text: "리소스 내용" }] } })
+    return
+  }
+  if (message.method === "prompts/list") {
+    send({ id: message.id, result: { prompts: [
+      { name: "review", description: "리뷰 프롬프트", arguments: [{ name: "path", description: "경로", required: true }] },
+    ] } })
+    return
+  }
+  if (message.method === "prompts/get") {
+    send({ id: message.id, result: { description: "리뷰", messages: [
+      { role: "user", content: { type: "text", text: "리뷰: " + (message.params.arguments?.path ?? "") } },
+    ] } })
     return
   }
   if (message.method === "tools/call") {
@@ -228,6 +259,24 @@ describe("mcp local", () => {
       expect(runtime.servers).toHaveLength(1)
       expect(runtime.servers[0]).toMatchObject({ name: "fake", type: "local", state: "connected", tools: 4 })
       expect(runtime.tools.map((tool) => tool.exposedName)).toEqual(["fake_bad_name", "fake_echo", "fake_echo2", "fake_fail"])
+      expect(runtime.servers[0]).toMatchObject({ resources: 2, prompts: 1 })
+      expect(runtime.resources).toEqual([
+        { server: "fake", name: "a.txt", uri: "file:///a.txt", description: "첫 파일", mimeType: "text/plain" },
+        { server: "fake", name: "b.bin", uri: "file:///b.bin", description: "", mimeType: "application/octet-stream" },
+      ])
+      expect(runtime.prompts).toEqual([
+        {
+          server: "fake",
+          name: "review",
+          description: "리뷰 프롬프트",
+          arguments: [{ name: "path", description: "경로", required: true }],
+        },
+      ])
+      expect(await runtime.readResource("fake", "file:///a.txt")).toBe("리소스 내용")
+      expect(await runtime.readResource("fake", "file:///b.bin")).toBe(
+        "[바이너리 리소스: application/octet-stream, 3 bytes]",
+      )
+      expect(await runtime.getPrompt("fake", "review", { path: "src" })).toBe("리뷰: src")
       expect(await runtime.call("fake_echo", { text: "헬로" })).toBe("echo:헬로")
       expect(await runtime.call("fake_echo2", {})).toBe("echo2")
       expect(await runtime.call("fake_bad_name", {})).toBe("dot")
@@ -249,6 +298,21 @@ describe("mcp local", () => {
       const echo = runtime.tools.find((tool) => tool.name === "echo")
       expect(echo?.exposedName).not.toBe("fake_echo")
       expect(await runtime.call(echo!.exposedName, { text: "값" })).toBe("env:echo:값")
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test("도구가 없는 리소스/프롬프트 전용 서버도 연결한다", async () => {
+    const dir = tempDir()
+    const runtime = await connectMcp({
+      cwd: dir,
+      config: localConfig(dir, fakeServer(dir), { FAKE_MCP_NO_TOOLS: "1" }),
+    })
+    try {
+      expect(runtime.servers[0]).toMatchObject({ name: "fake", state: "connected", tools: 0, resources: 2, prompts: 1 })
+      expect(runtime.tools).toEqual([])
+      expect(await runtime.readResource("fake", "file:///a.txt")).toBe("리소스 내용")
     } finally {
       await runtime.close()
     }
