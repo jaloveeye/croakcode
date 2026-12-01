@@ -336,6 +336,20 @@ describe("tui 설정", () => {
     expect(open.session.lines).toEqual(["보관할 메시지"])
   })
 
+  test("세션 공유 키바인드는 /share·/unshare 명령을 보낸다", async () => {
+    open = harness({
+      config: {
+        theme: "opencode",
+        keybinds: { ...defaultKeybinds(), session_share: "ctrl+x", session_unshare: "ctrl+y" },
+      },
+    })
+    open.send("\x18")
+    await sleep(10)
+    open.send("\x19")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["/share", "/unshare"])
+  })
+
   test("뷰어 닫기 키도 설정으로 바꿀 수 있다", async () => {
     open = harness({
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), viewer_close: "x" } },

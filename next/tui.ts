@@ -399,6 +399,12 @@ export function createTui(
       case "messages_page_down":
         state.logScroll = Math.max(0, state.logScroll - Math.max(1, state.height - 3))
         return
+      case "session_share":
+        void state.session?.handleLine("/share")
+        return
+      case "session_unshare":
+        void state.session?.handleLine("/unshare")
+        return
       case "image_paste":
         attachClipboard()
         return

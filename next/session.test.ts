@@ -606,6 +606,21 @@ describe("diff command", () => {
   })
 })
 
+describe("share commands", () => {
+  test("/share 와 /unshare 는 외부 업로드 없이 정책을 알린다", async () => {
+    const out: string[] = []
+    const session = await open("share-command", out)
+
+    await session.handleLine("/share")
+    expect(out.join("")).toContain("croakcode는 대화를 외부 공유 서버에 올리지 않습니다.")
+
+    out.length = 0
+    await session.handleLine("/unshare")
+    expect(out.join("")).toContain("이 세션은 공유 중이 아니다")
+    expect(out.join("")).toContain("외부 공유 서버를 사용하지 않는다")
+  })
+})
+
 describe("image command", () => {
   const PNG = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

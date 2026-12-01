@@ -199,6 +199,8 @@ const KEYBIND_DEFINITIONS = {
   history_next: { default: "down", description: "다음 입력으로 돌아간다" },
   messages_page_up: { default: "pageup", description: "로그를 한 페이지 위로 스크롤한다" },
   messages_page_down: { default: "pagedown", description: "로그를 한 페이지 아래로 스크롤한다" },
+  session_share: { default: "none", description: "세션 공유를 요청한다(외부 업로드는 거부된다)" },
+  session_unshare: { default: "none", description: "세션 공유 해제를 요청한다" },
   image_paste: { default: "ctrl+v", description: "클립보드 이미지를 첨부한다" },
   stash_save: { default: "ctrl+s", description: "현재 입력을 stash에 보관한다" },
   stash_pop: { default: "ctrl+p", description: "마지막 stash를 복원한다" },
