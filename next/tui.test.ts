@@ -55,6 +55,7 @@ function harness(
   options: {
     stashFile?: string
     readClipboard?: () => { mime: string; data: string; size: number; filename?: string } | null
+    writeClipboard?: (text: string) => void
     config?: TuiConfig
     width?: number
     height?: number
@@ -74,6 +75,7 @@ function harness(
     {
       stashFile,
       readClipboard: options.readClipboard,
+      writeClipboard: options.writeClipboard,
       config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
     },
   )
@@ -415,6 +417,7 @@ describe("tui 사이드바", () => {
     thinking: "hide" as const,
     usage: { input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } },
     contextLimit: 20_000,
+    cost: 0.00756,
     mcp: [
       { name: "demo", state: "connected" as const, tools: 1 },
       { name: "dead", state: "failed" as const, tools: 0 },
@@ -450,6 +453,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("Context")
     expect(frame).toContain("1,800 tokens")
     expect(frame).toContain("9% used")
+    expect(frame).toContain("$0.01 spent")
     expect(frame).toContain("MCP")
     expect(frame).toContain("demo Connected (1)")
     expect(frame).toContain("dead Failed")
@@ -507,7 +511,7 @@ describe("tui 사이드바", () => {
   })
 
   test("사이드바 위에서 휠을 굴리면 사이드바만 스크롤한다", async () => {
-    open = harness({ width: 100, height: 20 })
+    open = harness({ width: 100, height: 22 })
     open.tui.setStatus(status)
     open.send("\x02")
     await sleep(30)
@@ -612,6 +616,7 @@ describe("tui 마우스/로그 스크롤", () => {
     open = harness()
     await sleep(20)
     expect(open.screen()).toContain("\x1b[?1000h")
+    expect(open.screen()).toContain("\x1b[?1002h")
     expect(open.screen()).toContain("\x1b[?1006h")
     open.dispose()
     open = null
@@ -619,6 +624,23 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(20)
     expect(disabled.screen()).not.toContain("\x1b[?1000h")
     disabled.dispose()
+  })
+
+  test("드래그로 선택한 텍스트를 복사하고 선택 영역을 반전 표시한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text) })
+    open.tui.writeLine("hello world")
+    await sleep(30)
+
+    open.send("\x1b[<0;1;2M") // 2행 1열에서 누름
+    open.send("\x1b[<32;5;2M") // 5열까지 드래그
+    await sleep(30)
+    expect(open.frame()).toContain("\x1b[7mhello\x1b[27m world")
+
+    open.send("\x1b[<0;5;2m") // 놓기
+    await sleep(30)
+    expect(copied).toEqual(["hello"])
+    expect(open.frame()).not.toContain("\x1b[7mhello\x1b[27m world")
   })
 
   test("휠 업으로 로그를 위로 스크롤하고 새 로그가 와도 위치를 유지한다", async () => {

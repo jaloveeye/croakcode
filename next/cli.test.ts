@@ -552,6 +552,7 @@ describe("croakcode-next cli", () => {
       levels: ["none", "low", "high"],
       defaultLevel: "none",
       limits: { context: 200_000, output: 8_192 },
+      cost: null,
     })
   })
 

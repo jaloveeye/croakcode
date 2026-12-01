@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { configDir } from "./auth"
-import { DEFAULT_MODEL } from "./chat"
+import { DEFAULT_MODEL, type TokenUsage } from "./chat"
 import type { Gate } from "./gate"
 
 export { DEFAULT_MODEL }
@@ -13,6 +13,13 @@ const CACHE_FILE = "models.json"
 
 export type ModelLimits = { context: number; output: number }
 
+/** models.dev 형식의 100만 토큰당 USD 단가. */
+export type ModelCost = {
+  input: number
+  output: number
+  cache: { read: number; write: number }
+}
+
 export type ModelInfo = {
   /** 게이트에 보내는 별칭. */
   id: string
@@ -23,6 +30,7 @@ export type ModelInfo = {
   /** 수준을 고르지 않았을 때 게이트가 쓰는 값. */
   defaultLevel: string | null
   limits: ModelLimits | null
+  cost: ModelCost | null
 }
 
 export type ModelListSource = "gate" | "cache"
@@ -59,6 +67,49 @@ function positiveInt(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
+function nonNegative(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/** 게이트/플러그인 설정의 가격표를 읽는다. 값이 하나라도 있으면 나머지는 0으로 채운다. */
+export function parseModelCost(raw: unknown): ModelCost | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const entry = raw as Record<string, unknown>
+  const cache =
+    entry.cache && typeof entry.cache === "object" && !Array.isArray(entry.cache)
+      ? (entry.cache as Record<string, unknown>)
+      : null
+  const values = [
+    nonNegative(entry.input),
+    nonNegative(entry.output),
+    nonNegative(cache?.read) ?? nonNegative(entry.cache_read),
+    nonNegative(cache?.write) ?? nonNegative(entry.cache_write),
+  ]
+  if (values.every((value) => value === null)) return null
+  return {
+    input: values[0] ?? 0,
+    output: values[1] ?? 0,
+    cache: { read: values[2] ?? 0, write: values[3] ?? 0 },
+  }
+}
+
+/**
+ * 사용량을 USD 비용으로 바꾼다. 입력 토큰에는 캐시 토큰이 포함되므로 빼서 따로 계산하고,
+ * 추론 토큰은 출력과 같은 단가로 청구한다.
+ */
+export function estimateCost(usage: TokenUsage, cost: ModelCost | null | undefined): number {
+  if (!cost) return 0
+  const input = Math.max(0, usage.input - usage.cache.read - usage.cache.write)
+  const output = Math.max(0, usage.output - usage.reasoning)
+  const total =
+    input * cost.input +
+    output * cost.output +
+    usage.cache.read * cost.cache.read +
+    usage.cache.write * cost.cache.write +
+    usage.reasoning * cost.output
+  return total / 1_000_000
+}
+
 /** `GET /v1/croak/models` 응답을 검증하고 화면/요청에 쓸 목록으로 바꾼다. */
 export function parseModelList(raw: unknown): ModelInfo[] {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -93,6 +144,7 @@ export function parseModelList(raw: unknown): ModelInfo[] {
       levels,
       defaultLevel,
       limits: context !== null && output !== null ? { context, output } : null,
+      cost: parseModelCost(entry.cost),
     })
   }
   if (models.length === 0) throw new ModelError("models_empty", "게이트가 사용할 수 있는 모델을 주지 않았다")
@@ -134,6 +186,7 @@ export function modelsFromPluginConfig(config: unknown): ModelInfo[] {
       levels,
       defaultLevel: null,
       limits: context !== null && output !== null ? { context, output } : null,
+      cost: parseModelCost(entry.cost),
     })
   }
   return models

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -26,11 +27,12 @@ const CURSOR_HIDE = `${ESC}?25l`
 const CURSOR_SHOW = `${ESC}?25h`
 const CLEAR = `${ESC}2J`
 const CLEAR_LINE = `${ESC}2K`
-const MOUSE_ON = `${ESC}?1000h${ESC}?1006h`
-const MOUSE_OFF = `${ESC}?1000l${ESC}?1006l`
+const MOUSE_ON = `${ESC}?1000h${ESC}?1002h${ESC}?1006h`
+const MOUSE_OFF = `${ESC}?1000l${ESC}?1002l${ESC}?1006l`
 const MOUSE_RE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/
 const HOME = `${ESC}H`
 const REVERSE = `${ESC}7m`
+const REVERSE_OFF = `${ESC}27m`
 const RESET = `${ESC}0m`
 const DIM = `${ESC}2m`
 const BOLD = `${ESC}1m`
@@ -40,6 +42,7 @@ const MAX_STASH = 50
 // 256색 팔레트 일부. 색상 코드는 패딩/절단이 끝난 평문 뒤에 감싼다.
 const FG = (n: number) => `${ESC}38;5;${n}m`
 const BG = (n: number) => `${ESC}48;5;${n}m`
+const MONEY = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
 
 function colorEnabled(stdout: NodeJS.WriteStream): boolean {
   if (process.env.NO_COLOR) return false
@@ -63,6 +66,8 @@ export type Status = {
   cwd?: string
   usage?: TokenUsage
   contextLimit?: number
+  /** 세션 누적 추정 비용(USD). */
+  cost?: number
   mcp?: Array<{ name: string; state: "connected" | "failed"; tools: number }>
   lsp?: Array<{ id: string; root: string; status: "connected" | "error" }>
   files?: Array<{ file: string; additions: number; deletions: number }>
@@ -71,6 +76,8 @@ export type Status = {
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
 type LogLine = { text: string; diff: boolean }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
+type Point = { row: number; col: number }
+type Selection = { start: Point; end: Point }
 
 const SIDEBAR_MAX = 42
 const SIDEBAR_MIN = 16
@@ -92,8 +99,33 @@ export type TuiOptions = {
   stashFile?: string
   /** 클립보드 이미지 읽기. 테스트에서 바꿔 끼운다. */
   readClipboard?: () => ImageAttachment | null
+  /** 선택한 텍스트를 클립보드에 쓰기. 테스트에서 바꿔 끼운다. */
+  writeClipboard?: (text: string) => void
   /** 테마/키바인드 설정. 없으면 `tui.json`을 읽는다. */
   config?: TuiConfig
+}
+
+/** OSC 52 와 플랫폼 클립보드 도구를 함께 시도한다. 실패해도 TUI 는 계속 동작한다. */
+function defaultWriteClipboard(text: string, write: (value: string) => void): void {
+  write(`${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
+  const commands: Array<[string, string[]]> =
+    process.platform === "darwin"
+      ? [["pbcopy", []]]
+      : process.platform === "win32"
+        ? [["clip", []]]
+        : [
+            ...(process.env.WAYLAND_DISPLAY ? ([["wl-copy", []]] as Array<[string, string[]]>) : []),
+            ["xclip", ["-selection", "clipboard"]],
+            ["xsel", ["--clipboard", "--input"]],
+          ]
+  for (const [command, args] of commands) {
+    try {
+      const result = spawnSync(command, args, { input: text, timeout: 500 })
+      if (!result.error && result.status === 0) return
+    } catch {
+      // 다음 도구를 시도한다.
+    }
+  }
 }
 
 function loadStash(file: string): string[] {
@@ -182,6 +214,8 @@ export function createTui(
     whichKey: null as { scroll: number } | null,
     sidebar: false,
     sidebarScroll: 0,
+    selection: null as Selection | null,
+    screenLines: [] as string[],
     mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
@@ -190,6 +224,7 @@ export function createTui(
   }
 
   const write = (s: string) => stdout.write(s)
+  const writeClipboard = options.writeClipboard ?? ((text: string) => defaultWriteClipboard(text, write))
 
   const addLog = (line: string, diff = false) => {
     // 사용자가 위로 스크롤해 읽는 중이면 보던 줄이 밀리지 않게 앵커를 유지한다.
@@ -232,6 +267,7 @@ export function createTui(
     lines.push({ text: "Context", bold: true })
     lines.push({ text: `${tokens.toLocaleString()} tokens`, muted: true })
     lines.push({ text: `${s.contextLimit ? Math.round((tokens / s.contextLimit) * 100) : 0}% used`, muted: true })
+    lines.push({ text: `${MONEY.format(s.cost ?? 0)} spent`, muted: true })
     if (s.mcp && s.mcp.length > 0) {
       lines.push({ text: "" })
       lines.push({ text: "MCP", bold: true })
@@ -373,7 +409,17 @@ export function createTui(
     }
 
     while (rows.length < height) rows.push("")
-    const frame = rows.slice(0, height).map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
+    const visibleRows = rows.slice(0, height)
+    state.screenLines = visibleRows.map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
+    if (state.selection) {
+      const { start, end } = orderedSelection(state.selection)
+      for (let row = Math.max(0, start.row); row <= Math.min(height - 1, end.row); row++) {
+        const from = row === start.row ? start.col : 0
+        const to = row === end.row ? end.col + 1 : width
+        visibleRows[row] = highlightColumns(visibleRows[row] ?? "", from, to)
+      }
+    }
+    const frame = visibleRows.map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
     write(`${HOME}${CLEAR}${frame}`)
     if (!state.viewer && !state.whichKey) {
       const inputRow = height - 1
@@ -596,20 +642,60 @@ export function createTui(
   const handleMouse = (sequence: string): boolean => {
     const match = MOUSE_RE.exec(sequence)
     if (!match) return false
-    if (!state.mouse || match[4] === "m") return true
-    const button = Number(match[1])
-    if (button !== 64 && button !== 65) return true
-    const amount = 3
-    const x = Number(match[2])
-    if (state.whichKey) {
-      state.whichKey.scroll += button === 64 ? -amount : amount
-    } else if (state.viewer) {
-      state.viewer.scroll += button === 64 ? -amount : amount
-    } else if (state.sidebar && x <= sidebarColumns(state.width)) {
-      state.sidebarScroll = Math.max(0, state.sidebarScroll + (button === 64 ? -amount : amount))
-    } else {
-      state.logScroll = Math.max(0, state.logScroll + (button === 64 ? amount : -amount))
+    if (!state.mouse) return true
+    const code = Number(match[1])
+    const x = Number(match[2]) - 1
+    const y = Number(match[3]) - 1
+    const released = match[4] === "m"
+    const point = (): Point => ({
+      row: clamp(y, 0, state.height - 1),
+      col: clamp(x, 0, state.width - 1),
+    })
+
+    if ((code & 64) !== 0) {
+      const button = code & 3
+      if (button !== 0 && button !== 1) return true
+      state.selection = null
+      const amount = 3
+      if (state.whichKey) {
+        state.whichKey.scroll += button === 0 ? -amount : amount
+      } else if (state.viewer) {
+        state.viewer.scroll += button === 0 ? -amount : amount
+      } else if (state.sidebar && x + 1 <= sidebarColumns(state.width)) {
+        state.sidebarScroll = Math.max(0, state.sidebarScroll + (button === 0 ? -amount : amount))
+      } else {
+        state.logScroll = Math.max(0, state.logScroll + (button === 0 ? amount : -amount))
+      }
+      schedule()
+      return true
     }
+
+    if (released) {
+      const selection = state.selection
+      if (!selection) return true
+      selection.end = point()
+      state.selection = null
+      const text = selectionText(selection, state.screenLines)
+      if (text) {
+        try {
+          writeClipboard(text)
+        } catch {
+          // 클립보드 도구가 없어도 화면은 계속 쓸 수 있게 둔다.
+        }
+      }
+      schedule()
+      return true
+    }
+
+    // 왼쪽 버튼만 텍스트 선택에 쓴다. 가운데/오른쪽 버튼은 무시한다.
+    if ((code & 3) !== 0) return true
+    if ((code & 32) !== 0) {
+      if (!state.selection) return true
+      state.selection.end = point()
+      schedule()
+      return true
+    }
+    state.selection = { start: point(), end: point() }
     schedule()
     return true
   }
@@ -896,6 +982,76 @@ function charWidth(ch: string): number {
     return 2
   }
   return 1
+}
+
+function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;]*m/g, "")
+}
+
+function orderedSelection(selection: Selection): { start: Point; end: Point } {
+  const { start, end } = selection
+  if (start.row < end.row || (start.row === end.row && start.col <= end.col)) return { start, end }
+  return { start: end, end: start }
+}
+
+/** 화면 열 범위를 문자 단위로 잘라낸다. 넓은 문자는 걸친 셀을 포함한다. */
+function sliceColumns(text: string, from: number, to: number): string {
+  let out = ""
+  let col = 0
+  for (const ch of text) {
+    const w = charWidth(ch)
+    if (col + w > from && col < to) out += ch
+    col += w
+    if (col >= to) break
+  }
+  return out
+}
+
+function selectionText(selection: Selection, lines: string[]): string {
+  const { start, end } = orderedSelection(selection)
+  if (start.row === end.row && start.col === end.col) return ""
+  const picked: string[] = []
+  for (let row = Math.max(0, start.row); row <= Math.min(lines.length - 1, end.row); row++) {
+    const line = lines[row] ?? ""
+    const from = row === start.row ? start.col : 0
+    const to = row === end.row ? end.col + 1 : Number.MAX_SAFE_INTEGER
+    picked.push(sliceColumns(line, from, to).replace(/[ \t]+$/, ""))
+  }
+  return picked.join("\n").replace(/\n+$/, "")
+}
+
+/** 선택 영역을 배경/전경색을 유지한 채 반전 표시한다. */
+function highlightColumns(text: string, from: number, to: number): string {
+  if (to <= from) return text
+  let out = ""
+  let col = 0
+  let active = false
+  for (let i = 0; i < text.length; ) {
+    const escape = /^\x1b\[[0-9;]*m/.exec(text.slice(i))
+    if (escape) {
+      const sequence = escape[0]
+      out += sequence
+      if (active && (sequence === RESET || sequence === "\x1b[m")) out += REVERSE
+      i += sequence.length
+      continue
+    }
+    const code = text.codePointAt(i) ?? 0
+    const ch = String.fromCodePoint(code)
+    const w = charWidth(ch)
+    if (!active && col >= from && col < to) {
+      out += REVERSE
+      active = true
+    }
+    out += ch
+    col += w
+    if (active && col >= to) {
+      out += REVERSE_OFF
+      active = false
+    }
+    i += ch.length
+  }
+  if (active) out += REVERSE_OFF
+  return out
 }
 
 function displayWidth(text: string): number {

@@ -17,9 +17,11 @@ import {
   DEFAULT_MODEL,
   listModels,
   mergeModelLists,
+  estimateCost,
   modelsFromPluginConfig,
   normalizeLevel,
   normalizeModelId,
+  type ModelCost,
   type ModelInfo,
 } from "./models"
 import {
@@ -686,8 +688,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
   let activeReasoning: string | null = null
   let knownModels: ModelInfo[] | null = null
-  // 사이드바 Context 섹션에 보여줄 마지막 모델 라운드 사용량.
+  // 사이드바 Context 섹션에 보여줄 마지막 모델 라운드 사용량과 세션 누적 비용(USD).
   let lastUsage: TokenUsage | null = null
+  let sessionCost = 0
   // 사이드바 Modified Files 섹션. 세션에서 처음 건드린 시점의 내용을 기준으로 센다.
   const fileBaselines = new Map<string, string>()
   const changedFiles = new Map<string, { file: string; additions: number; deletions: number }>()
@@ -765,6 +768,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
+  /** 활성 모델의 가격표를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정은 쓴다. */
+  const modelCost = (id: string): ModelCost | null => {
+    const known = knownModels?.find((model) => model.id === id)
+    if (known?.cost) return known.cost
+    try {
+      return modelsFromPluginConfig(plugins.config).find((model) => model.id === id)?.cost ?? null
+    } catch {
+      return null
+    }
+  }
+
   const syncStatus = (activity?: "idle" | "busy") => {
     if (!options.tui) return
     const lspStatus = lsp.status(cwd)
@@ -789,6 +803,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       cwd,
       usage: lastUsage ?? undefined,
       contextLimit: contextLimit(activeModel) ?? undefined,
+      cost: sessionCost,
       mcp: mcp.servers.map((server) => ({ name: server.name, state: server.state, tools: server.tools })),
       lsp: lspStatus.length > 0 ? lspStatus : undefined,
       files:
@@ -1721,7 +1736,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         pluginContext(activeAgent),
         (call) => call.function.name === "task",
       )
-      if (result.usage) lastUsage = result.usage
+      if (result.usage) {
+        lastUsage = result.usage
+        sessionCost += estimateCost(result.usage, modelCost(useModel))
+      }
       const produced = result.messages.slice(1 + before)
       history = result.messages.slice(1)
       if (options.onAppend) {

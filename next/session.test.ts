@@ -1376,7 +1376,14 @@ describe("tui status", () => {
       },
     ]
     const gate = withModelList(scriptGate([], () => events), [
-      { id: "croak", display: "Croak", levels: ["low"], default: "low", limits: { context: 20_000, output: 4096 } },
+      {
+        id: "croak",
+        display: "Croak",
+        levels: ["low"],
+        default: "low",
+        limits: { context: 20_000, output: 4096 },
+        cost: { input: 3, output: 15, cache: { read: 0.3, write: 0.6 } },
+      },
     ])
     const session = await startSession({
       name: "sidebar-usage",
@@ -1394,6 +1401,7 @@ describe("tui status", () => {
     const last = statuses[statuses.length - 1]!
     expect(last.usage).toEqual({ input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } })
     expect(last.contextLimit).toBe(20_000)
+    expect(last.cost as number).toBeCloseTo(0.00756, 8)
   })
 
   test("도구가 고친 파일의 누적 변경 줄 수를 상태에 싣는다", async () => {

@@ -2,7 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fetchModelList, listModels, normalizeLevel, normalizeModelId, parseModelList } from "./models"
+import {
+  estimateCost,
+  fetchModelList,
+  listModels,
+  normalizeLevel,
+  normalizeModelId,
+  parseModelCost,
+  parseModelList,
+} from "./models"
 import type { Gate } from "./gate"
 
 let root = ""
@@ -39,6 +47,7 @@ describe("model list", () => {
           levels: ["none", "low", "high", "low", "BAD LEVEL"],
           default: "low",
           limits: { context: 200_000, output: 8_192 },
+          cost: { input: 3, output: 15, cache: { read: 0.3, write: 0.6 } },
         },
         { alias: "croak-small", levels: ["none"], default: "high" },
         { id: "bad id!" },
@@ -53,9 +62,30 @@ describe("model list", () => {
         levels: ["none", "low", "high"],
         defaultLevel: "low",
         limits: { context: 200_000, output: 8_192 },
+        cost: { input: 3, output: 15, cache: { read: 0.3, write: 0.6 } },
       },
-      { id: "croak-small", display: "croak-small", levels: ["none"], defaultLevel: null, limits: null },
+      { id: "croak-small", display: "croak-small", levels: ["none"], defaultLevel: null, limits: null, cost: null },
     ])
+  })
+
+  test("가격표를 읽고 입력/출력/캐시/추론 토큰 비용을 계산한다", () => {
+    expect(parseModelCost({ input: "3" })).toBeNull()
+    expect(parseModelCost({ input: 3, output: 15, cache_read: 0.3, cache_write: 0.6 })).toEqual({
+      input: 3,
+      output: 15,
+      cache: { read: 0.3, write: 0.6 },
+    })
+    expect(parseModelCost({ cache: { read: 0.3 } })).toEqual({
+      input: 0,
+      output: 0,
+      cache: { read: 0.3, write: 0 },
+    })
+    const usage = { input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } }
+    expect(estimateCost(usage, { input: 3, output: 15, cache: { read: 0.3, write: 0.6 } })).toBeCloseTo(
+      0.00756,
+      8,
+    )
+    expect(estimateCost(usage, null)).toBe(0)
   })
 
   test("목록이 비었거나 배열이 아니면 거부한다", () => {
