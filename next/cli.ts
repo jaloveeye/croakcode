@@ -16,6 +16,7 @@ import {
   importHistory,
   importLegacyHistory,
   latestHistory,
+  legacyMirrorFile,
   legacySessionFile,
   listHistory,
   loadHistory,
@@ -41,7 +42,7 @@ const USAGE = `사용법: croakcode-next <command> [args]
                             저장된 세션 목록(run 이력·기존 croakcode DB 포함)
   session timeline [id] [--last] [--limit <n>] [--tree] [--format table|json]
                             저장된 세션의 메시지 타임라인을 조회한다 (기본: 최근 50개, 0=전체)
-  session delete <id>       next/ DB의 세션을 지운다(기존 croakcode DB는 읽기 전용)
+  session delete <id>       next/ DB의 세션을 지운다(기존 croakcode DB의 원본은 남긴다)
   resume                    저장된 세션을 이어간다(기본: --last)
     --last                   가장 최근 세션
     --session <id>           지정한 세션
@@ -52,7 +53,8 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --name <이름>            세션 이름 (기본: resume-<pid>)
     --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
     --model <별칭>           게이트 모델 별칭 선택(기본: croak)
-                             CROAKCODE_LEGACY_WRITE=1이면 legacy DB에도 새 메시지를 기록한다
+                             legacy DB가 있으면 새 세션/메시지를 자동으로 함께 기록한다
+                             CROAKCODE_LEGACY_WRITE=0이면 이 동기화를 끈다
   models [--format table|json]
                             게이트가 제공하는 모델과 추론 수준을 보여준다
   sessions                  실행 중인 세션 목록을 보여준다
@@ -320,7 +322,13 @@ async function commandSession(argv: string[]): Promise<void> {
   }
 
   const cwd = process.cwd()
-  const store = createHistoryStore(cwd, undefined, chosenAgent)
+  const legacyFile = legacyWriteDisabled() ? null : legacyMirrorFile()
+  const store = createHistoryStore(
+    cwd,
+    undefined,
+    chosenAgent,
+    legacyFile ? { legacyFile, legacyCreate: true, legacyTitle: name } : undefined,
+  )
   try {
     await launchSession({
       name,
@@ -782,9 +790,9 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   tui.close()
 }
 
-function legacyWriteEnabled(): boolean {
+function legacyWriteDisabled(): boolean {
   const value = process.env.CROAKCODE_LEGACY_WRITE?.trim().toLowerCase()
-  return value === "1" || value === "true" || value === "yes"
+  return value === "0" || value === "false" || value === "no" || value === "off"
 }
 
 async function commandResume(argv: string[]): Promise<void> {
@@ -878,10 +886,26 @@ async function commandResume(argv: string[]): Promise<void> {
     : loaded.source === "legacy"
       ? (importLegacyHistory(loaded.id, cwd) ?? loaded)
       : loaded
-  const legacyFile = legacyWriteEnabled() ? legacySessionFile(target.id) : null
-  const store = createHistoryStore(cwd, target.id, chosenAgent, legacyFile ? { legacyFile } : undefined)
   // run 이력의 인공 시스템 프롬프트는 대화형 세션에 물려주지 않는다.
   const history = target.messages.filter((message) => message.role !== "system")
+  const disabled = legacyWriteDisabled()
+  const existingLegacy = disabled ? null : legacySessionFile(target.id)
+  const legacyFile = existingLegacy ?? (disabled ? null : legacyMirrorFile())
+  const store = createHistoryStore(
+    cwd,
+    target.id,
+    chosenAgent,
+    legacyFile
+      ? {
+          legacyFile,
+          legacyCreate: !existingLegacy,
+          legacyTitle: name ?? `resume-${target.id.replace(/^ses_/, "").slice(0, 8)}`,
+          legacyParentId:
+            target.parentId && legacySessionFile(target.parentId) ? target.parentId : null,
+          legacySeed: existingLegacy ? undefined : history,
+        }
+      : undefined,
+  )
   try {
     await launchSession({
       name: name ?? `resume-${process.pid}`,

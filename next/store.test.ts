@@ -12,6 +12,7 @@ import {
   importHistory,
   importLegacyHistory,
   latestHistory,
+  legacyMirrorFile,
   legacySessionFile,
   listHistory,
   loadHistory,
@@ -239,7 +240,7 @@ describe("history store", () => {
     }
   })
 
-  test("opt-in 레거시 쓰기는 새 메시지만 기존 DB에 덧붙인다", () => {
+  test("레거시 쓰기는 새 메시지만 기존 DB에 덧붙인다", () => {
     seedLegacy(root)
     importLegacyHistory("ses_legacy", root)
     const file = legacySessionFile("ses_legacy")
@@ -343,6 +344,180 @@ describe("history store", () => {
     } finally {
       check.close()
     }
+  })
+
+  test("업스트림 project/session 필수 컬럼이 있는 DB에도 새 세션을 만든다", () => {
+    const dir = join(root, "croakcode")
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, "croakcode.db")
+    const legacy = new Database(file, { create: true })
+    try {
+      legacy.exec(`
+        CREATE TABLE project (
+          id TEXT PRIMARY KEY, worktree TEXT NOT NULL, vcs TEXT, name TEXT,
+          sandboxes TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL
+        );
+        CREATE TABLE session (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT, parent_id TEXT,
+          slug TEXT NOT NULL, directory TEXT NOT NULL, path TEXT, title TEXT NOT NULL, version TEXT NOT NULL,
+          cost REAL NOT NULL DEFAULT 0,
+          tokens_input INTEGER NOT NULL DEFAULT 0, tokens_output INTEGER NOT NULL DEFAULT 0,
+          tokens_reasoning INTEGER NOT NULL DEFAULT 0, tokens_cache_read INTEGER NOT NULL DEFAULT 0,
+          tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+          time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL
+        );
+        CREATE TABLE message (
+          id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+          time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+        );
+        CREATE TABLE part (
+          id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+          time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+        );
+      `)
+    } finally {
+      legacy.close()
+    }
+
+    const store = createHistoryStore(root, undefined, "orchestrator", {
+      legacyFile: file,
+      legacyCreate: true,
+      legacyTitle: "새 업스트림 세션",
+    })
+    const id = store.id
+    store.persist(msg("user", "질문"))
+    store.persist(msg("assistant", "답"))
+    store.close()
+
+    const check = new Database(file, { readonly: true })
+    try {
+      const project = check.query("SELECT worktree FROM project WHERE id = 'global'").get() as {
+        worktree: string
+      } | null
+      expect(project).toEqual({ worktree: root })
+      const session = check
+        .query("SELECT project_id, directory, title, version FROM session WHERE id = ?")
+        .get(id) as { project_id: string; directory: string; title: string; version: string } | null
+      expect(session).toMatchObject({
+        project_id: "global",
+        directory: root,
+        title: "새 업스트림 세션",
+      })
+      expect(session?.version).toBeTruthy()
+      const count = (check.query("SELECT COUNT(*) AS n FROM message WHERE session_id = ?").get(id) as { n: number }).n
+      expect(count).toBe(2)
+    } finally {
+      check.close()
+    }
+  })
+
+  test("legacy DB가 있으면 새 next 세션도 자동으로 mirror 한다", () => {
+    seedLegacy(root)
+    const file = legacyMirrorFile()
+    expect(file).toBe(join(root, "croakcode", "croakcode.db"))
+
+    const store = createHistoryStore(root, undefined, "orchestrator", {
+      legacyFile: file as string,
+      legacyCreate: true,
+      legacyTitle: "미러 세션",
+    })
+    const id = store.id
+    store.persist(msg("user", "미러 질문"))
+    store.persist(msg("assistant", "미러 답"))
+    store.close()
+
+    const legacy = new Database(file as string, { readonly: true })
+    try {
+      const session = legacy
+        .query("SELECT directory, title FROM session WHERE id = ?")
+        .get(id) as { directory: string; title: string } | null
+      expect(session).toEqual({ directory: root, title: "미러 세션" })
+      const messages = legacy
+        .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+        .all(id) as Array<{ data: string }>
+      expect(messages.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual(["user", "assistant"])
+      const original = legacy.query("SELECT COUNT(*) AS n FROM message WHERE session_id = ?").get("ses_legacy") as {
+        n: number
+      }
+      expect(original.n).toBe(2)
+    } finally {
+      legacy.close()
+    }
+  })
+
+  test("새 legacy 세션을 만들 때 기존 이력을 seed 하고 이어 쓴다", () => {
+    seedLegacy(root)
+    const file = legacyMirrorFile() as string
+    const store = createHistoryStore(root, undefined, "orchestrator", {
+      legacyFile: file,
+      legacyCreate: true,
+      legacySeed: [msg("user", "이전 질문"), msg("assistant", "이전 답")],
+    })
+    const id = store.id
+    store.persist(msg("user", "새 질문"))
+    store.close()
+
+    const legacy = new Database(file, { readonly: true })
+    try {
+      const messages = legacy
+        .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+        .all(id) as Array<{ data: string }>
+      expect(messages.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual([
+        "user",
+        "assistant",
+        "user",
+      ])
+    } finally {
+      legacy.close()
+    }
+  })
+
+  test("undo/redo 는 legacy 접미사를 교체하고 compact 는 전체를 다시 쓴다", () => {
+    seedLegacy(root)
+    const file = legacyMirrorFile() as string
+    const store = createHistoryStore(root, undefined, "orchestrator", { legacyFile: file, legacyCreate: true })
+    const id = store.id
+    const q1 = msg("user", "질문1")
+    const a1 = msg("assistant", "답1")
+    const q2 = msg("user", "질문2")
+    const a2 = msg("assistant", "답2")
+    store.persist(q1)
+    store.persist(a1)
+    store.persist(q2)
+    store.persist(a2)
+
+    const read = (): Array<{ id: string; role: string }> => {
+      const legacy = new Database(file, { readonly: true })
+      try {
+        return (
+          legacy.query("SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created, id").all(id) as Array<{
+            id: string
+            data: string
+          }>
+        ).map((row) => ({ id: row.id, role: (JSON.parse(row.data) as { role: string }).role }))
+      } finally {
+        legacy.close()
+      }
+    }
+
+    const before = read()
+    expect(before.map((row) => row.role)).toEqual(["user", "assistant", "user", "assistant"])
+
+    store.replace([q1, a1], "undo")
+    const undone = read()
+    expect(undone.map((row) => row.role)).toEqual(["user", "assistant"])
+    expect(undone.map((row) => row.id)).toEqual(before.slice(0, 2).map((row) => row.id))
+
+    store.replace([q1, a1, q2, a2], "redo")
+    const redone = read()
+    expect(redone.map((row) => row.role)).toEqual(["user", "assistant", "user", "assistant"])
+    expect(redone.slice(0, 2).map((row) => row.id)).toEqual(before.slice(0, 2).map((row) => row.id))
+
+    store.replace([msg("user", "[요약]"), msg("assistant", "계속")], "compact")
+    const compacted = read()
+    expect(compacted.map((row) => row.role)).toEqual(["user", "assistant"])
+    expect(compacted.map((row) => row.id)).not.toContain(before[0]?.id)
+    store.close()
   })
 
   test("설치본 DB가 없으면 소스 실행용 croakcode-local.db를 읽는다", () => {

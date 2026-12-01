@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { dataDir, dbFile, legacyDbFiles } from "./paths"
-import { createLegacyWriter, legacySessionFile, type LegacyWriter } from "./legacy_write"
+import { createLegacyWriter, legacyMirrorFile, legacySessionFile, type LegacyReplaceReason, type LegacyWriter } from "./legacy_write"
 import type { Call, Message } from "./chat"
 
-export { legacySessionFile }
+export { legacyMirrorFile, legacySessionFile }
 
 const BUSY_TIMEOUT_MS = 5_000
 const LEGACY_TABLES = ["session", "message", "part"] as const
@@ -120,21 +120,30 @@ export function createStore(): Store {
 export type HistoryStore = {
   id: string
   persist(body: Message): void
-  /** 이력 전체를 주어진 메시지로 교체한다(/undo·/redo). */
-  replace(messages: Message[]): void
+  /** 이력 전체를 주어진 메시지로 교체한다(/undo·/redo·/compact). */
+  replace(messages: Message[], reason?: LegacyReplaceReason): void
   setStatus(status: SessionStatus): void
   setAgent(agent: string): void
   close(): void
 }
 
 export type HistoryStoreOptions = {
-  /** opt-in: 새 메시지를 이 기존 croakcode DB에도 덧붙인다. */
+  /** 새 메시지를 이 기존 croakcode DB에도 기록한다. */
   legacyFile?: string
+  /** legacy 세션이 없으면 project/session 행을 만들어 새로 mirror 한다. */
+  legacyCreate?: boolean
+  /** 새 legacy 세션의 제목. */
+  legacyTitle?: string
+  /** 새 legacy 세션의 부모 세션 id. */
+  legacyParentId?: string | null
+  /** legacy 세션을 새로 만들 때 함께 기록할 기존 이력. */
+  legacySeed?: Message[]
 }
 
 /**
  * 대화형 세션 이력을 기록한다. id를 주면 기존 세션을 이어 쓰고, agent를 주면 역할을 저장한다.
- * `legacyFile` 을 주면 새 메시지만 기존 croakcode DB에 append 한다(원본 이력은 고치지 않는다).
+ * `legacyFile` 을 주면 기존 croakcode DB에도 기록한다. `legacyCreate` 면 세션을 새로 만들고
+ * `legacySeed` 이력까지 채운 뒤 새 메시지를 append 한다. legacy 기록 실패는 대화를 막지 않는다.
  */
 export function createHistoryStore(
   cwd: string,
@@ -170,10 +179,16 @@ export function createHistoryStore(
   let writer: LegacyWriter | null = null
   if (options.legacyFile) {
     try {
-      writer = createLegacyWriter(options.legacyFile, sessionId, cwd, agent)
-    } catch (error) {
-      db.close()
-      throw error
+      writer = createLegacyWriter(options.legacyFile, sessionId, cwd, agent, {
+        createSession: options.legacyCreate,
+        title: options.legacyTitle,
+        parentId: options.legacyParentId,
+      })
+      if (writer.created && options.legacySeed?.length) {
+        writer.replace(options.legacySeed, "compact")
+      }
+    } catch {
+      writer = null
     }
   }
   const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
@@ -185,15 +200,24 @@ export function createHistoryStore(
     persist(body: Message) {
       insert.run(sessionId, seq, JSON.stringify(body))
       seq += 1
-      writer?.persist(body)
+      try {
+        writer?.persist(body)
+      } catch {
+        // legacy 기록 실패가 대화를 막지 않는다.
+      }
     },
-    replace(messages) {
+    replace(messages, reason) {
       db.transaction(() => {
         clear.run(sessionId)
         for (const [index, body] of messages.entries()) insert.run(sessionId, index, JSON.stringify(body))
         status.run("running", Date.now(), sessionId)
       })()
       seq = messages.length
+      try {
+        writer?.replace(messages, reason)
+      } catch {
+        // legacy 기록 실패가 대화를 막지 않는다.
+      }
     },
     setStatus(next) {
       status.run(next, Date.now(), sessionId)

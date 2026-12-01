@@ -161,8 +161,8 @@ export type SessionOptions = {
   history?: Message[]
   /** 새로 생성된 메시지를 받는다(이력 영속용). */
   onAppend?: (message: Message) => void
-  /** /undo·/redo 로 이력 전체가 바뀔 때 호출된다(이력 영속용). */
-  onReplace?: (messages: Message[]) => void
+  /** /undo·/redo·/compact 로 이력 전체가 바뀔 때 호출된다(이력 영속용). */
+  onReplace?: (messages: Message[], reason?: "undo" | "redo" | "compact") => void
   /** 세션 에이전트 역할. 없으면 기본 역할(orchestrator)을 쓴다. */
   agent?: string
   /** 세션에서 쓸 모델 별칭. 없으면 기본값(croak)을 쓴다. */
@@ -2104,11 +2104,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const replaceHistory = (next: Message[]): void => {
+  const replaceHistory = (next: Message[], reason?: "undo" | "redo" | "compact"): void => {
     history = next
     if (!options.onReplace) return
     try {
-      options.onReplace([...next])
+      options.onReplace([...next], reason)
     } catch {
       // 이력 저장 실패가 대화를 막지 않는다
     }
@@ -2202,13 +2202,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`(플러그인) 압축 자동 계속 판단에 실패해 기본값을 쓴다: ${(error as Error).message}`)
       }
       redoStack.length = 0
-      replaceHistory([
-        { role: "user", content: `[이전 대화 요약]\n${summary}` },
-        ...(autocontinue
-          ? [{ role: "assistant" as const, content: "이전 대화 요약을 반영해 계속 진행한다." }]
-          : []),
-        ...recent,
-      ])
+      replaceHistory(
+        [
+          { role: "user", content: `[이전 대화 요약]\n${summary}` },
+          ...(autocontinue
+            ? [{ role: "assistant" as const, content: "이전 대화 요약을 반영해 계속 진행한다." }]
+            : []),
+          ...recent,
+        ],
+        "compact",
+      )
       emit(`이전 대화 ${older.length}개를 요약하고 최근 ${recent.length}개를 남겼다.`)
     } catch (error) {
       const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
@@ -2238,7 +2241,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     redoStack.push(history)
-    replaceHistory(next)
+    replaceHistory(next, "undo")
     emit(`마지막 ${undone}턴을 되돌렸다. /redo 로 복구할 수 있다.`)
   }
 
@@ -2248,7 +2251,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit("복구할 대화가 없다.")
       return
     }
-    replaceHistory(restored)
+    replaceHistory(restored, "redo")
     emit(`되돌린 대화 ${restored.length}개 메시지를 복구했다.`)
   }
 

@@ -38,7 +38,7 @@
 | (기본 TUI 실행) | `session [--name] [--agent <역할>] [--model <별칭>] [--tui\|--no-tui]` (자체 TUI, 상태줄에 모델·수준) | △ 다른 TUI |
 | `run` | `run <filename> [prompt]` | △ read 전용 |
 | `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--max-count <n>] [--fork [--at <n>]] [--agent <역할>] [--model <별칭>]` (run·기존 croakcode DB 이력 포함) | △ |
-| `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB는 기본 읽기 전용, `CROAKCODE_LEGACY_WRITE=1`이면 재개한 legacy 세션의 새 메시지만 append) | ✅ |
+| `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB가 있으면 새 세션·메시지를 자동 mirror, `CROAKCODE_LEGACY_WRITE=0`이면 끔) | ✅ |
 | `serve`, `web`, `attach` | 없음 | ✗ |
 | `export`, `import` | `export [id] [--sanitize]`, `import <file>` (next/ JSON 형식, URL 가져오기 없음) | △ |
 | `models` | `models [--format table\|json]` — `GET /v1/croak/models`의 별칭·화면 이름·추론 수준·한도, 실패 시 마지막 캐시 | ✅ |
@@ -55,9 +55,11 @@
 메시지를 복제하며, `parent_id`로 원본을 기록한다. `--fork --at <n>`은 1부터 세는 n번째 메시지까지만 복제해
 메시지 단위로 분기한다. 기존 croakcode의 `croakcode.db`(설치본) 또는 `croakcode-local.db`(소스 실행)의
 `session`/`message`/`part`도 목록에 합쳐 읽고, 재개할 때 next DB로 가져온 뒤 원본은 그대로 둔다. 새 `session`도 시작과 동시에
-`sessions.db`에 기록하고 종료 상태·에이전트·undo/compact 이력을 남긴다. `CROAKCODE_LEGACY_WRITE=1`(또는 `true`/`yes`)이면
-legacy 세션을 재개할 때 새로 append 되는 메시지만 원본 `message`/`part`에도 기록한다(undo/replace는 반영하지 않는다). `--list`는 인증 없이 동작하고,
-재개 시 원래 작업 디렉터리와 메시지 순서를 복원한다.
+`sessions.db`에 기록하고 종료 상태·에이전트·undo/compact 이력을 남긴다. legacy DB(`croakcode.db`/`croakcode-local.db`)가 있으면
+새 next 세션도 legacy `session`/`message`/`part`에 자동으로 mirror 한다. legacy에 없는 세션이면 부모/제목과 기존 이력을 seed 해
+`session` 행까지 만들고, 이미 있으면 새 메시지만 append 한다. undo/redo는 기존 행의 접미사만 교체하고, compact는 세션 이력을
+다시 쓴다. `CROAKCODE_LEGACY_WRITE=0`(또는 `false`/`no`/`off`)이면 동기화를 끈다. `session delete`는 next DB만 지우고 legacy 원본은 남긴다. 호환 DB가 없을 때 새 DB를 만들지는 않는다.
+`--list`는 인증 없이 동작하고, 재개 시 원래 작업 디렉터리와 메시지 순서를 복원한다.
 
 ## 2. 도구(tool)
 
@@ -211,7 +213,7 @@ resources/prompts는 아직 지원하지 않는다.
 | 기존 croakcode | `next/` | 상태 |
 |---|---|---|
 | SQLite/WAL 다중 세션, 마이그레이션 | `sessions.db`(WAL, 컬럼 마이그레이션, 기존 `croakcode.db` 읽기·가져오기) | △ 부분 |
-| 기존 DB 양방향 쓰기 | `CROAKCODE_LEGACY_WRITE=1`이면 legacy 세션 재개의 새 메시지만 `message`/`part`에 append | △ opt-in |
+| 기존 DB 양방향 쓰기 | legacy DB가 있으면 새 next 세션·메시지를 자동 mirror, legacy 세션 append, undo/redo 접미사 교체·compact 전체 재작성, `CROAKCODE_LEGACY_WRITE=0`으로 해제 | ✅ |
 | `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork [--at <n>]`(run 이력 포함) | △ |
 | 세션 이력 영속 | `sessions.db`에 새 `session`·`run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록, undo/compact 반영 | △ 최소 |
 | 타임라인, 트리 분기 | `session timeline [id\|--last]`, `--tree`(세션 포크 계보), 세션 내 `/timeline`, `--fork --at`(메시지 순번 분기) | △ 계보는 세션 단위 |
@@ -285,7 +287,7 @@ resources/prompts는 아직 지원하지 않는다.
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **348 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy 쓰기 단위 |
+| `bun run test:next` | **357 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -303,8 +305,8 @@ resources/prompts는 아직 지원하지 않는다.
    MCP OAuth·레거시 SSE·resources/prompts.
 2. **세션 관리**: `resume --last/--list/--session/--fork [--at]`, `session timeline [--tree]` 완료 — 메시지 순번
    분기(`--at`)와 세션 계보 트리 포함. run 이력 재개와 기존 croakcode DB(`session`/`message`/`part`) 읽기·가져오기도
-   완료. 기존 DB 쓰기는 `CROAKCODE_LEGACY_WRITE=1` opt-in으로 legacy 세션 재개의 새 메시지 append까지 완료.
-   남음: next 신규 세션 mirror, undo/replace 반영, 완전 자동 양방향.
+   완료. legacy DB가 있으면 next 신규 세션·메시지를 자동 mirror 하고, legacy 세션 append와 undo/redo/compact 반영까지
+   동작한다(`CROAKCODE_LEGACY_WRITE=0`으로 해제). 호환 DB가 없을 때 새 legacy DB를 만들지 않는 제한은 남는다.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
 4. **에이전트/위임**: 역할 선택과 경량 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).

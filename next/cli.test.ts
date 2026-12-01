@@ -325,7 +325,8 @@ function seedLegacySession(workspace: string): string {
   try {
     db.exec(`
       CREATE TABLE session (
-        id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER
+        id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT,
+        time_created INTEGER, time_updated INTEGER
       );
       CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
       CREATE TABLE part (
@@ -984,13 +985,12 @@ describe("croakcode-next cli", () => {
   })
 
 
-  test("CROAKCODE_LEGACY_WRITE=1 이면 재개한 legacy 세션의 새 메시지를 기존 DB에도 덧붙인다", async () => {
+  test("legacy 세션을 재개하면 새 메시지를 기존 DB에도 덧붙인다", async () => {
     startServer("success")
     const workspace = makeWorkspace()
     const id = seedLegacySession(workspace)
     const resumed = await runCli(workspace, ["resume", "--session", id, "--no-tui"], {
       input: "새 질문\n/quit\n",
-      env: { CROAKCODE_LEGACY_WRITE: "1" },
     })
     expect(resumed.code).toBe(0)
 
@@ -1025,6 +1025,162 @@ describe("croakcode-next cli", () => {
       expect(count).toBe(5)
     } finally {
       db.close()
+    }
+  })
+
+  test("legacy DB가 있으면 새 next 세션도 자동으로 기존 DB에 mirror 한다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      seedLegacySession(workspace)
+      const result = await runCli(workspace, ["session", "--name", "자동 미러", "--no-tui"], {
+        input: "새 세션 질문\n/quit\n",
+      })
+      expect(result.code).toBe(0)
+
+      const legacy = new Database(join(workspace, ".data", "croakcode", "croakcode.db"), { readonly: true })
+      try {
+        const session = legacy.query("SELECT id FROM session WHERE title = ?").get("자동 미러") as { id: string } | null
+        expect(session).not.toBeNull()
+        const messages = legacy
+          .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+          .all(session?.id ?? "") as Array<{ data: string }>
+        expect(messages.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual([
+          "user",
+          "assistant",
+          "assistant",
+        ])
+        const original = legacy.query("SELECT COUNT(*) AS n FROM message WHERE session_id = ?").get("ses_legacy_cli") as {
+          n: number
+        }
+        expect(original.n).toBe(1)
+      } finally {
+        legacy.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("resume 한 next 세션도 legacy DB로 seed·mirror 한다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      seedLegacySession(workspace)
+      const id = seedHistory(workspace)
+      const resumed = await runCli(workspace, ["resume", "--session", id, "--no-tui"], {
+        input: "이어 질문\n/quit\n",
+      })
+      expect(resumed.code).toBe(0)
+
+      const legacy = new Database(join(workspace, ".data", "croakcode", "croakcode.db"), { readonly: true })
+      try {
+        const messages = legacy
+          .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+          .all(id) as Array<{ data: string }>
+        expect((JSON.parse(messages[0]?.data ?? "{}") as { role?: string }).role).toBe("user")
+        const parts = legacy
+          .query("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id")
+          .all(id) as Array<{ data: string }>
+        const texts = parts
+          .map((row) => JSON.parse(row.data) as { type?: string; text?: string })
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+        expect(texts).toContain("안녕")
+        expect(texts).toContain("반가워")
+        expect(texts).toContain("이어 질문")
+      } finally {
+        legacy.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("legacy 세션 포크도 새 legacy 세션으로 mirror 한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedLegacySession(workspace)
+    const forked = await runCli(workspace, ["resume", "--session", id, "--fork", "--at", "1", "--no-tui"], {
+      input: "/quit\n",
+    })
+    expect(forked.code).toBe(0)
+
+    const legacy = new Database(join(workspace, ".data", "croakcode", "croakcode.db"), { readonly: true })
+    try {
+      const session = legacy
+        .query("SELECT id FROM session WHERE parent_id = ?")
+        .get(id) as { id: string } | null
+      expect(session).not.toBeNull()
+      const messages = legacy
+        .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+        .all(session?.id ?? "") as Array<{ data: string }>
+      expect(messages.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual(["user"])
+      const parts = legacy
+        .query("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id")
+        .all(session?.id ?? "") as Array<{ data: string }>
+      expect(parts.map((row) => (JSON.parse(row.data) as { text?: string }).text)).toContain("기존 대화")
+    } finally {
+      legacy.close()
+    }
+  })
+
+  test("CROAKCODE_LEGACY_WRITE=0 이면 legacy mirror 를 하지 않는다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      seedLegacySession(workspace)
+      const result = await runCli(workspace, ["session", "--name", "미러 없음", "--no-tui"], {
+        input: "질문\n/quit\n",
+        env: { CROAKCODE_LEGACY_WRITE: "0" },
+      })
+      expect(result.code).toBe(0)
+      const legacy = new Database(join(workspace, ".data", "croakcode", "croakcode.db"), { readonly: true })
+      try {
+        const count = (legacy.query("SELECT COUNT(*) AS n FROM session").get() as { n: number }).n
+        expect(count).toBe(1)
+      } finally {
+        legacy.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("legacy 세션의 undo/redo 를 기존 DB에 반영한다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const id = seedLegacySession(workspace)
+      const resumed = await runCli(workspace, ["resume", "--session", id, "--no-tui"], {
+        input: "새 질문\n/undo\n/redo\n/quit\n",
+      })
+      expect(resumed.code).toBe(0)
+
+      const legacy = new Database(join(workspace, ".data", "croakcode", "croakcode.db"), { readonly: true })
+      try {
+        const messages = legacy
+          .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")
+          .all(id) as Array<{ data: string }>
+        expect(messages.map((row) => (JSON.parse(row.data) as { role: string }).role)).toEqual([
+          "user",
+          "user",
+          "assistant",
+          "assistant",
+        ])
+        const parts = legacy
+          .query("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id")
+          .all(id) as Array<{ data: string }>
+        const texts = parts
+          .map((row) => JSON.parse(row.data) as { type?: string; text?: string })
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+        expect(texts.filter((text) => text === "기존 대화")).toHaveLength(1)
+        expect(texts).toContain("새 질문")
+      } finally {
+        legacy.close()
+      }
+    } finally {
+      stopServer()
     }
   })
 
