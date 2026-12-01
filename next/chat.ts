@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { openGate } from "./gate"
+import { imageDataUrl, type ImageAttachment } from "./image"
 import { runChatHeaders, runChatParams, type ChatPluginContext, type PluginEvent } from "./plugins"
 
 export interface Call {
@@ -11,8 +12,26 @@ export interface Call {
 export type Message = {
   role: "system" | "user" | "assistant" | "tool"
   content: string | null
+  /** 사용자 메시지에 붙인 이미지. 저장소에는 그대로 두고 요청 직렬화 때만 파트로 바꾼다. */
+  images?: ImageAttachment[]
   tool_calls?: Call[]
   tool_call_id?: string
+}
+
+type WireContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+
+/** 내부 Message 를 OpenAI 호환 요청 본문으로 바꾼다. 이미지는 user content 파트로 펼친다. */
+export function toWireMessage(message: Message): Record<string, unknown> {
+  const { images, ...rest } = message
+  if (message.role !== "user" || !images?.length) return rest
+  const parts: WireContentPart[] = []
+  if (typeof message.content === "string" && message.content.length > 0) {
+    parts.push({ type: "text", text: message.content })
+  }
+  for (const image of images) parts.push({ type: "image_url", image_url: { url: imageDataUrl(image) } })
+  return { ...rest, content: parts }
 }
 
 export const DEFAULT_MODEL = "croak"
@@ -269,7 +288,7 @@ export async function completion(
   const body: Record<string, unknown> = {
     model: options?.model ?? DEFAULT_MODEL,
     stream: true,
-    messages,
+    messages: messages.map(toWireMessage),
   }
   if (options?.reasoning) body.reasoning_effort = options.reasoning
   let pluginHeaders: Record<string, string> | undefined

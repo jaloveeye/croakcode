@@ -606,6 +606,73 @@ describe("diff command", () => {
   })
 })
 
+describe("image command", () => {
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  )
+
+  test("/image 로 붙인 이미지는 다음 메시지의 image_url 파트로 전송된다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("그림을 봤다"))
+    const out: string[] = []
+    const session = await openWith("image-attach", out, { gate })
+    writeFileSync(join(root, "dot.png"), PNG)
+
+    await session.handleLine("/image dot.png")
+    expect(out.join("")).toContain("이미지 첨부: dot.png (image/png")
+    expect(session.attachments()).toHaveLength(1)
+
+    await session.handleLine("이 그림을 설명해")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.images).toBeUndefined()
+    const parts = user?.content as unknown as Array<{
+      type: string
+      text?: string
+      image_url?: { url: string }
+    }>
+    expect(parts[0]).toEqual({ type: "text", text: "이 그림을 설명해" })
+    expect(parts[1]?.type).toBe("image_url")
+    expect(parts[1]?.image_url?.url).toStartWith("data:image/png;base64,")
+    expect(session.attachments()).toHaveLength(0)
+  })
+
+  test("/image list 와 clear, 이미지가 아닌 파일 거부", async () => {
+    const out: string[] = []
+    const session = await open("image-list", out)
+    writeFileSync(join(root, "dot.png"), PNG)
+    writeFileSync(join(root, "note.txt"), "not image")
+
+    await session.handleLine("/image dot.png")
+    await session.handleLine("/image list")
+    expect(out.join("")).toContain("[1] dot.png (image/png")
+    await session.handleLine("/image clear")
+    expect(session.attachments()).toHaveLength(0)
+    expect(out.join("")).toContain("첨부한 이미지 1개를 지웠다")
+
+    out.length = 0
+    await session.handleLine("/image note.txt")
+    expect(out.join("")).toContain("지원하지 않는 이미지 형식")
+    expect(session.attachments()).toHaveLength(0)
+  })
+
+  test("/image 는 cwd 밖과 최대 개수를 넘는 첨부를 거부한다", async () => {
+    const out: string[] = []
+    const session = await open("image-limits", out)
+    writeFileSync(join(root, "dot.png"), PNG)
+
+    await session.handleLine("/image ../outside.png")
+    expect(out.join("")).toContain("현재 디렉터리 밖은 허용되지 않는다")
+
+    for (let index = 0; index < 4; index++) await session.handleLine("/image dot.png")
+    out.length = 0
+    await session.handleLine("/image dot.png")
+    expect(out.join("")).toContain("최대 4개")
+    expect(session.attachments()).toHaveLength(4)
+  })
+})
+
 describe("model command", () => {
   const registry = [
     { id: "croak", display: "사내 모델", levels: ["none", "low", "high"], default: "none", limits: { context: 200_000, output: 8_192 } },

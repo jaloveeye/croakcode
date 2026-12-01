@@ -129,6 +129,20 @@ describe("history store", () => {
     expect(rows[0]?.messages).toBe(2)
   })
 
+  test("이미지 첨부도 이력에 왕복 저장된다", () => {
+    const image = { mime: "image/png", data: "AAAA", size: 3, filename: "dot.png" }
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist({ role: "user", content: "이 그림을 봐", images: [image] })
+    store.persist(msg("assistant", "봤다"))
+    store.close()
+
+    const loaded = loadHistory(id)
+    expect(loaded?.messages[0]?.content).toBe("이 그림을 봐")
+    expect(loaded?.messages[0]?.images).toEqual([image])
+    expect(loaded?.messages[1]?.images).toBeUndefined()
+  })
+
   test("에이전트 역할은 저장·재개·포크에 이어지고 바꿀 수 있다", () => {
     const first = createHistoryStore(root, undefined, "planner")
     const id = first.id
@@ -585,10 +599,12 @@ describe("history store", () => {
     expect(() => createHistoryStore(root, "ses_missing")).toThrow("history_not_found")
   })
 
-  test("export/import 는 메시지를 왕복 보존한다", () => {
+  test("export/import 는 메시지와 이미지를 왕복 보존한다", () => {
     const store = createHistoryStore(root)
     const id = store.id
+    const image = { mime: "image/png", data: "AAAA", size: 3, filename: "dot.png" }
     store.persist(msg("user", "안녕"))
+    store.persist({ role: "user", content: "그림", images: [image] })
     store.persist({ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }] } as Message)
     store.setStatus("closed")
     store.close()
@@ -596,17 +612,23 @@ describe("history store", () => {
     const data = exportHistory(id)
     expect(data?.version).toBe(1)
     expect(data?.info.id).toBe(id)
-    expect(data?.messages).toHaveLength(2)
+    expect(data?.messages).toHaveLength(3)
 
     const imported = importHistory({ ...data, info: { ...data?.info, id: "ses_imported" } }, root)
     expect(imported.id).toBe("ses_imported")
     expect(loadedMessages(imported.id)).toEqual(data?.messages)
+    expect(loadedMessages(imported.id)[1]?.images).toEqual([image])
   })
 
-  test("export --sanitize 는 본문과 도구 인자를 가린다", () => {
+  test("export --sanitize 는 본문·도구 인자·이미지를 가린다", () => {
     const store = createHistoryStore(root)
     const id = store.id
     store.persist(msg("user", "비밀 본문"))
+    store.persist({
+      role: "user",
+      content: "비밀 그림",
+      images: [{ mime: "image/png", data: "AAAA", size: 3, filename: "secret.png" }],
+    })
     store.persist({
       role: "assistant",
       content: "비밀 답",
@@ -617,8 +639,10 @@ describe("history store", () => {
 
     const data = exportHistory(id, true)
     expect(data?.messages[0]?.content).toBe("[redacted:user]")
-    expect(data?.messages[1]?.content).toBe("[redacted:assistant]")
-    expect(data?.messages[1]?.tool_calls?.[0]?.function.arguments).toBe("{}")
+    expect(data?.messages[1]?.content).toBe("[redacted:user]")
+    expect(data?.messages[1]?.images).toBeUndefined()
+    expect(data?.messages[2]?.content).toBe("[redacted:assistant]")
+    expect(data?.messages[2]?.tool_calls?.[0]?.function.arguments).toBe("{}")
   })
 
   test("import 는 같은 id 와 잘못된 형식을 거부한다", () => {

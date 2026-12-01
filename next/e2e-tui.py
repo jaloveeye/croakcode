@@ -7,6 +7,7 @@ Linux 전용(pty). 외부 의존성 없음. 실패 시 0 이 아닌 코드로 �
     python3 next/e2e-tui.py            # dist 바이너리 자동 빌드
     python3 next/e2e-tui.py --bin PATH  # 이미 빌드된 바이너리 사용
 """
+import base64
 import os
 import pty
 import re
@@ -133,6 +134,24 @@ def main():
         subprocess.call([git, "init", "-q"], cwd=work)
         subprocess.call([git, "add", "a.ts"], cwd=work)
 
+    # TUI Ctrl+V 경로를 검증하기 위해 wl-paste 대역을 PATH 앞에 둔다.
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    clip_png = os.path.join(base, "clip.png")
+    with open(clip_png, "wb") as f:
+        f.write(png)
+    with open(os.path.join(work, "clip.png"), "wb") as f:
+        f.write(png)
+    bin_dir = os.path.join(base, "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    wl_paste = os.path.join(bin_dir, "wl-paste")
+    with open(wl_paste, "w") as f:
+        f.write('#!/bin/sh\ncat "$CROAK_E2E_PNG"\n')
+    os.chmod(wl_paste, 0o755)
+    env["PATH"] = bin_dir + ":" + env["PATH"]
+    env["CROAK_E2E_PNG"] = clip_png
+
     alpha = beta = None
     try:
         print("[1] 두 TUI 세션 시작")
@@ -226,6 +245,28 @@ def main():
         beta.send("\x15")  # Ctrl+U
         time.sleep(0.2)
         beta.read(0.2)
+
+        print("[4e] beta 이미지 첨부")
+        beta.send("/image clip.png\r")
+        time.sleep(0.4)
+        beta.read(0.3)
+        image_screen = beta.screen()
+        check("이미지 첨부 안내", "이미지 첨부: clip.png (image/png" in image_screen, image_screen[-300:])
+        check("이미지 대기 수 표시", "이미지 1" in image_screen)
+        beta.send("/image list\r")
+        time.sleep(0.3)
+        beta.read(0.3)
+        check("이미지 목록", "[1] clip.png (image/png" in beta.screen())
+        beta.send("\x16")  # Ctrl+V -> 가짜 wl-paste
+        time.sleep(0.4)
+        beta.read(0.3)
+        ctrlv_screen = beta.screen()
+        check("Ctrl+V 클립보드 이미지", "[이미지 첨부] clipboard (image/png" in ctrlv_screen)
+        check("Ctrl+V 대기 수 2", "이미지 2" in ctrlv_screen)
+        beta.send("/image clear\r")
+        time.sleep(0.3)
+        beta.read(0.3)
+        check("이미지 전체 지움", "첨부한 이미지 2개를 지웠다" in beta.screen())
 
         print("[5] 정상 종료(/quit)")
         alpha.send("/quit\r")

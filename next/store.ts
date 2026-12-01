@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { dataDir, dbFile, legacyDbFiles } from "./paths"
 import { createLegacyWriter, legacyMirrorFile, legacySessionFile, type LegacyReplaceReason, type LegacyWriter } from "./legacy_write"
 import type { Call, Message } from "./chat"
+import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, type ImageAttachment } from "./image"
 
 export { legacyMirrorFile, legacySessionFile }
 
@@ -606,6 +607,7 @@ function redactExportMessage(message: Message): Message {
   return {
     ...message,
     content,
+    images: undefined,
     ...(toolCalls ? { tool_calls: toolCalls } : {}),
   }
 }
@@ -652,9 +654,37 @@ function normalizeImportMessage(raw: unknown, index: number): Message {
   }
   const toolCallId = raw.tool_call_id
   if (toolCallId !== undefined && typeof toolCallId !== "string") throw new Error(`import_invalid_message:${index}`)
+  let images: ImageAttachment[] | undefined
+  if (raw.images !== undefined) {
+    if (!Array.isArray(raw.images) || raw.images.length > MAX_ATTACHMENTS) {
+      throw new Error(`import_invalid_message:${index}`)
+    }
+    images = raw.images.map((item, imageIndex): ImageAttachment => {
+      if (
+        !isRecord(item) ||
+        typeof item.mime !== "string" ||
+        !/^image\/[a-z0-9.+-]+$/i.test(item.mime) ||
+        typeof item.data !== "string" ||
+        item.data.length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 4 ||
+        typeof item.size !== "number" ||
+        item.size < 0 ||
+        item.size > MAX_IMAGE_BYTES ||
+        (item.filename !== undefined && typeof item.filename !== "string")
+      ) {
+        throw new Error(`import_invalid_message:${index}:${imageIndex}`)
+      }
+      return {
+        mime: item.mime,
+        data: item.data,
+        size: item.size,
+        ...(typeof item.filename === "string" ? { filename: item.filename } : {}),
+      }
+    })
+  }
   return {
     role,
     content,
+    ...(images ? { images } : {}),
     ...(toolCalls ? { tool_calls: toolCalls } : {}),
     ...(toolCallId !== undefined ? { tool_call_id: toolCallId } : {}),
   }

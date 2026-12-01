@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { Session } from "./session"
+import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
 import { dataDir } from "./paths"
 
 const ESC = "\x1b["
@@ -59,6 +60,8 @@ type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
 export type TuiOptions = {
   /** stash JSONL 파일 경로. 없으면 전역 데이터 디렉터리를 쓴다. */
   stashFile?: string
+  /** 클립보드 이미지 읽기. 테스트에서 바꿔 끼운다. */
+  readClipboard?: () => ImageAttachment | null
 }
 
 function loadStash(file: string): string[] {
@@ -112,6 +115,7 @@ export function createTui(
   options: TuiOptions = {},
 ): Tui {
   const stashFile = options.stashFile ?? join(dataDir(), "prompt-stash.jsonl")
+  const readClipboard = options.readClipboard ?? readClipboardImage
   const state = {
     width: stdout.columns || 80,
     height: stdout.rows || 24,
@@ -130,6 +134,12 @@ export function createTui(
   }
 
   const write = (s: string) => stdout.write(s)
+
+  const addLog = (line: string) => {
+    state.log.push(line)
+    if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
+    schedule()
+  }
 
   const draw = () => {
     if (state.closed) return
@@ -178,7 +188,11 @@ export function createTui(
       const input = truncate(state.input, room)
       const prompt = state.color ? `${C.prompt}>${RESET} ` : promptText
       rows.push(`${prompt}${input}`)
-      rows.push(`${C.hint}${truncate(" Enter 전송 · /help · Ctrl+S/P stash · Ctrl+O 목록 · Ctrl+C 종료", width)}${RESET}`)
+      const attached = state.session?.attachments().length ?? 0
+      const attachRaw = attached > 0 ? ` · 이미지 ${attached}` : ""
+      rows.push(
+        `${C.hint}${truncate(` Enter 전송${attachRaw} · /help · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+O 목록 · Ctrl+C`, width)}${RESET}`,
+      )
     }
 
     while (rows.length < height) rows.push("")
@@ -257,6 +271,21 @@ export function createTui(
   }
 
   const persistStash = () => saveStash(stashFile, state.stash)
+
+  const attachClipboard = () => {
+    if (!state.session) return
+    try {
+      const image = readClipboard()
+      if (!image) {
+        addLog("클립보드에 이미지가 없다.")
+        return
+      }
+      state.session.attach([image])
+      addLog(`[이미지 첨부] ${describeImage(image)}`)
+    } catch (error) {
+      addLog(`이미지 첨부 실패: ${(error as Error).message}`)
+    }
+  }
 
   const stashPrompt = () => {
     if (!state.input.trim()) return
@@ -345,6 +374,9 @@ export function createTui(
         return true
       case "\x1b[B": // down
         historyNext()
+        return true
+      case "\x16": // Ctrl+V: 클립보드 이미지를 다음 메시지에 첨부
+        attachClipboard()
         return true
       case "\x13": // Ctrl+S: 현재 입력을 stash 에 보관
         stashPrompt()
@@ -448,9 +480,7 @@ export function createTui(
 
   return {
     writeLine(line: string) {
-      state.log.push(line)
-      if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
-      schedule()
+      addLog(line)
     },
     setStatus(patch: Partial<Status>) {
       Object.assign(state.status, patch)

@@ -9,20 +9,33 @@ import type { Session } from "./session"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-type FakeSession = Session & { lines: string[]; interrupts: number }
+type FakeSession = Session & {
+  lines: string[]
+  interrupts: number
+  images: Array<{ mime: string; data: string; size: number; filename?: string }>
+}
 
 function fakeSession(): FakeSession {
   const lines: string[] = []
+  const images: FakeSession["images"] = []
   const s = {
     lines,
+    images,
     interrupts: 0,
     handleLine(line: string) {
       lines.push(line)
+      images.length = 0
       return Promise.resolve()
     },
     interrupt() {
       s.interrupts += 1
       return Promise.resolve()
+    },
+    attach(next: FakeSession["images"]) {
+      images.push(...next)
+    },
+    attachments() {
+      return [...images]
     },
   } as unknown as FakeSession
   return s
@@ -36,7 +49,12 @@ type Harness = {
   dispose: () => void
 }
 
-function harness(options: { stashFile?: string } = {}): Harness {
+function harness(
+  options: {
+    stashFile?: string
+    readClipboard?: () => { mime: string; data: string; size: number; filename?: string } | null
+  } = {},
+): Harness {
   const stdin = new PassThrough()
   const chunks: string[] = []
   const out = new PassThrough()
@@ -48,7 +66,7 @@ function harness(options: { stashFile?: string } = {}): Harness {
     stdin as unknown as NodeJS.ReadStream,
     out as unknown as NodeJS.WriteStream,
     { name: "t1", inbound: "hold", activity: "idle", peers: 1 },
-    { stashFile },
+    { stashFile, readClipboard: options.readClipboard },
   )
   const session = fakeSession()
   tui.start(session)
@@ -209,6 +227,37 @@ describe("tui stash", () => {
     open.send("\x13")
     await sleep(10)
     expect(readFileSync(stashFile, "utf8")).toContain('"input":"파일에 저장"')
+  })
+})
+
+describe("tui 이미지 첨부", () => {
+  test("Ctrl+V 는 클립보드 이미지를 세션에 붙이고 개수를 보여준다", async () => {
+    const image = { mime: "image/png", data: "AAAA", size: 3, filename: "clipboard" }
+    open = harness({ readClipboard: () => image })
+    open.send("\x16") // Ctrl+V
+    await sleep(30)
+    expect(open.session.images).toEqual([image])
+    const screen = open.screen()
+    expect(screen).toContain("[이미지 첨부] clipboard (image/png, 3 B)")
+    expect(screen).toContain("이미지 1")
+  })
+
+  test("클립보드에 이미지가 없으면 안내만 남긴다", async () => {
+    open = harness({ readClipboard: () => null })
+    open.send("\x16")
+    await sleep(30)
+    expect(open.session.images).toEqual([])
+    expect(open.screen()).toContain("클립보드에 이미지가 없다")
+  })
+
+  test("메시지를 보내면 fake 세션의 대기 첨부가 비워진다", async () => {
+    const image = { mime: "image/png", data: "AAAA", size: 3, filename: "clipboard" }
+    open = harness({ readClipboard: () => image })
+    open.send("\x16")
+    open.send("설명해줘\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["설명해줘"])
+    expect(open.session.images).toEqual([])
   })
 })
 

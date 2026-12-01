@@ -8,6 +8,12 @@ import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { chatTurn, type Call, type Message } from "./chat"
 import {
+  describeImage,
+  MAX_ATTACHMENTS,
+  readImageFile,
+  type ImageAttachment,
+} from "./image"
+import {
   DEFAULT_MODEL,
   listModels,
   mergeModelLists,
@@ -619,6 +625,10 @@ export type Session = {
   interrupt(): Promise<void>
   /** 테스트용: 한 줄 입력 처리의 결과를 기다린다. */
   handleLine(line: string): Promise<void>
+  /** 다음 사용자 메시지에 붙일 이미지를 추가한다. */
+  attach(images: ImageAttachment[]): void
+  /** 아직 보내지 않은 첨부 이미지 목록(복사본). */
+  attachments(): ImageAttachment[]
   /** 현재까지 표시된 출력 버퍼(테스트용). */
   transcript(): string[]
 }
@@ -680,6 +690,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let gate: Gate | null = options.gate ?? null
   const lines: string[] = []
   let history: Message[] = options.history ? [...options.history] : []
+  // /image 나 TUI 붙여넣기로 모아 둔 이미지. 다음 사용자 메시지에 함께 보낸다.
+  let pendingImages: ImageAttachment[] = []
   // /undo 로 잘라낸 이력. 새 대화를 시작하면 비운다.
   const redoStack: Message[][] = []
   let current: InboundMessage | null = null
@@ -1563,7 +1575,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const chat = async (text: string, model?: string): Promise<void> => {
+  const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<void> => {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
     redoStack.length = 0
     inbox.setStatus("busy")
@@ -1572,10 +1584,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const useModel = model ?? activeModel
       // 다른 모델로 보내는 요청에는 현재 모델의 추론 수준을 붙이지 않는다.
       const reasoning = useModel === activeModel ? (activeReasoning ?? undefined) : undefined
+      if (images.length > 0) emit(`(이미지 ${images.length}개) ${images.map(describeImage).join(", ")}`)
       const user: Message = await runChatMessage(
         plugins,
         { sessionID: inbox.info.id, agent: activeAgent.name, model: { providerID: "litellm-head", modelID: useModel } },
-        { role: "user" as const, content: text },
+        images.length > 0
+          ? { role: "user" as const, content: text, images: [...images] }
+          : { role: "user" as const, content: text },
       )
       // 시스템 프롬프트는 매 턴 현재 역할로 새로 넣고, 이력에는 남기지 않는다.
       const conversation = history.filter((message) => message.role !== "system")
@@ -1825,6 +1840,49 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     for (const line of result.text.split("\n")) emit(line)
+  }
+
+  const addImages = (images: ImageAttachment[]): void => {
+    if (images.length === 0) return
+    if (pendingImages.length + images.length > MAX_ATTACHMENTS) {
+      throw new Error(`이미지는 한 메시지에 최대 ${MAX_ATTACHMENTS}개까지 붙일 수 있다`)
+    }
+    pendingImages.push(...images)
+  }
+
+  const showImages = (): void => {
+    if (pendingImages.length === 0) {
+      emit("첨부한 이미지가 없다. /image <경로> 또는 TUI에서 Ctrl+V")
+      return
+    }
+    pendingImages.forEach((image, index) => emit(`[${index + 1}] ${describeImage(image)}`))
+  }
+
+  // 다음 일반 메시지에 함께 보낼 이미지를 모은다. 경로는 읽기 도구와 같은 규칙으로 검증한다.
+  const imageCommand = (argText: string): void => {
+    const arg = argText.trim()
+    if (!arg || arg === "list") {
+      showImages()
+      return
+    }
+    if (arg === "clear") {
+      const count = pendingImages.length
+      pendingImages = []
+      emit(count === 0 ? "첨부한 이미지가 없다." : `첨부한 이미지 ${count}개를 지웠다.`)
+      return
+    }
+    if (arg.startsWith("-")) {
+      emit("사용법: /image <경로> | /image list | /image clear")
+      return
+    }
+    try {
+      const file = validateReadTarget(cwd, arg)
+      const image = readImageFile(file)
+      addImages([image])
+      emit(`이미지 첨부: ${describeImage(image)} · 대기 ${pendingImages.length}/${MAX_ATTACHMENTS}`)
+    } catch (error) {
+      emit(`오류: ${(error as Error).message}`)
+    }
   }
 
   const viewAll = (target?: string) => {
@@ -2528,7 +2586,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const trimmed = line.trim()
     if (!trimmed) return
     if (trimmed[0] !== "/") {
-      await chat(trimmed)
+      const images = pendingImages
+      pendingImages = []
+      await chat(trimmed, undefined, images)
       return
     }
     const [command, ...rest] = trimmed.slice(1).split(/\s+/)
@@ -2559,6 +2619,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       case "help":
         emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리], /diff [--staged] [경로...]")
+        emit("이미지: /image <경로> [list|clear] — 다음 메시지에 붙일 이미지를 모은다 (TUI: Ctrl+V)")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
         emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
         emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
@@ -2642,6 +2703,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "diff":
         await diffCommand(argText)
+        return
+      case "image":
+        imageCommand(argText)
         return
       case "held":
         heldCommand(rest)
@@ -2743,6 +2807,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       await closed
     },
     handleLine,
+    attach(images: ImageAttachment[]) {
+      addImages(images)
+    },
+    attachments: () => [...pendingImages],
     transcript: () => [...lines],
   }
 
