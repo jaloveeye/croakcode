@@ -105,7 +105,7 @@ export const WSL_CONSOLE_MESSAGE = [
   "화면 없이 쓰려면 croakcode run \"질문\"을 실행하세요.",
 ].join("\n")
 
-export const RELAUNCHED_MESSAGE = "Windows Terminal 새 창에서 croakcode를 열었습니다."
+export const RELAUNCHED_MESSAGE = "Windows Terminal 새 창에서 croakcode를 열었습니다. 이 창은 닫아도 됩니다."
 
 export const LEGACY_CONSOLE_MESSAGE = [
   "이 창(Windows 기본 콘솔)에서는 croakcode 화면을 그릴 수 없습니다.",
