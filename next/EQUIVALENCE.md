@@ -135,8 +135,10 @@ clone은 임시 디렉터리에서 성공한 뒤 rename한다(실패 시 부분 
 
 `lsp`는 파일 확장자에 맞는 고정 서버(typescript-language-server, pyright-langserver, gopls, rust-analyzer,
 clangd, lua-language-server, vscode-*-language-server, yaml-language-server)를 띄워 정의/참조/hover/문서·워크스페이스
-심볼/구현/호출 계층을 조회한다. 요청마다 initialize→didOpen→요청→shutdown→exit를 수행하고, 응답이 없으면
-1초 뒤 강제 종료하며 10초 후 요청을 중단한다. rust-analyzer는 프로젝트 로드 전 위치 기반 요청이 빈 결과나
+심볼/구현/호출 계층을 조회한다. 단독 도구 호출은 요청마다 initialize→didOpen→요청→shutdown→exit를 수행한다.
+세션은 첫 요청에서 서버를 띄워 `LspManager`(root+서버 설정 키)에 보관하고, 같은 서버의 뒤 요청은 재사용하며
+파일 내용이 바뀌면 didClose→didOpen으로 다시 연다. 세션 종료 시 열린 서버를 모두 shutdown→exit로 닫는다.
+응답이 없으면 1초 뒤 강제 종료하며 10초 후 요청을 중단한다. rust-analyzer는 프로젝트 로드 전 위치 기반 요청이 빈 결과나
 `ContentModified`를 돌려줄 수 있어 1.5초·3초 간격으로 재시도한다. gopls와 rust-analyzer의 전체 기능은 각각
 Go/Cargo 툴체인이 PATH에 있어야 한다. 서버가 없으면 설치 힌트와 함께 오류를 돌려준다. 셸을 거치지 않고
 PATH 또는 절대/상대 경로에서 실행 파일을 찾아 실행한다.
@@ -235,7 +237,7 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 | 풀스크린 대화 UI | 자체 풀스크린(상태줄·로그·입력줄) | △ 단순 |
 | 모델/에이전트 전환 | `/agents`로 에이전트 전환(모델 전환 없음) | △ |
 | thinking 모드 | `reasoning_content`/`reasoning` 스트림을 모아 `(사고: 제목)` 헤더로 표시하고, `/thinking` 또는 `display_thinking` 키바인드(기본 `none`)로 본문 펼침/접힘을 전환한다. 선택은 설정 파일에 유지된다 | △ 스트리밍 표시 없음 |
-| 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫는다. 세션 id·모델/수준·에이전트·수신 규칙·피어·thinking, 작업 디렉터리, 마지막 턴 토큰/맥락 비율, MCP 서버 상태, LSP 안내, 할 일 목록을 보여주고 상태 변경을 즉시 반영한다. 왼쪽 패널 위 휠로 사이드바를 스크롤한다 | △ 비용/수정 파일 섹션과 LSP 활성 목록 없음 |
+| 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫는다. 세션 id·모델/수준·에이전트·수신 규칙·피어·thinking, 작업 디렉터리, 마지막 턴 토큰/맥락 비율, MCP 서버 상태, 연결된 LSP 서버 목록, 할 일, 도구가 고친 파일의 누적 추가/삭제 줄 수를 보여주고 상태 변경을 즉시 반영한다. 왼쪽 패널 위 휠로 사이드바를 스크롤한다 | △ 비용 섹션 없음 |
 | which-key | Ctrl+Alt+K(설정 가능)로 모든 키바인드와 설명을 전체화면 패널에 표시. ↑/↓·j/k·PgUp/PgDn 스크롤, q/esc/토글 키로 닫기 | ✅ |
 | diff 뷰어 | `/diff [--staged] [경로...]` — git diff를 전체화면 뷰어로 열고 추가/삭제/헌크 줄에 색상 적용 | △ |
 | 편집 컨텍스트 | `write`·`edit`·`apply_patch` 결과에 파일 경로·요약과 바뀐 줄 앞뒤 3줄 unified diff(최대 120줄/64KiB)를 붙이고 TUI에 추가/삭제 색상으로 표시 | △ |
@@ -300,7 +302,7 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **431 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트 단위 |
+| `bun run test:next` | **438 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -312,7 +314,8 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 1. **도구 세트**: 1차 완료. `write`/`edit`/`glob`/`grep`/`shell`/`apply_patch`/`todowrite`/`webfetch`/`skill`/
    `question`/`plan`/`websearch`/`repo_clone`/`lsp`/`repo_overview`를 session에 노출한다(session 한정,
    permit·경로/크기/결과/명령 제한). `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며 이동/삭제도 지원한다.
-   LSP 서버 설정 파일·확장자 자동 감지와 PATH 탐색, 프로젝트 루트 마커까지 완료. MCP 서버 일반화
+   LSP 서버 설정 파일·확장자 자동 감지와 PATH 탐색, 프로젝트 루트 마커, 세션 내 서버·문서 영속화와 사이드바
+   활성 목록까지 완료. MCP 서버 일반화
    (local stdio·원격 Streamable HTTP 도구·`/mcp`·프로젝트 신뢰)까지 완료. `repo_clone` 잠금·캐시 세부 동작도
    업스트림과 정렬했다(전역 SHA-1 잠금, meta/heartbeat, breaker stale 회수, `origin/HEAD` 우선 reset). 남음:
    MCP OAuth·레거시 SSE.
@@ -328,7 +331,7 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
    `/diff` 뷰어, 프롬프트 stash(Ctrl+S/P/O), 이미지 첨부(`/image`, Ctrl+V), 편집 도구 diff 컨텍스트,
    `tui.json` 테마/키바인드 설정, `themes/*.json` 사용자 테마(업스트림 `defs`+`theme` 형식),
    마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`),
-   사이드바(Ctrl+B)·Context(토큰/맥락 비율)·MCP·LSP·사이드바 스크롤까지 완료. 남음: 마우스 선택/복사, 사이드바 비용/수정 파일 섹션과 LSP 활성 목록.
+   사이드바(Ctrl+B)·Context(토큰/맥락 비율)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤까지 완료. 남음: 마우스 선택/복사, 사이드바 비용 섹션.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/
    permission.ask/command/tool 훅, experimental.compacting/autocontinue, 플러그인 도구, config 모델 목록 반영) 완료.

@@ -419,6 +419,10 @@ describe("tui 사이드바", () => {
       { name: "demo", state: "connected" as const, tools: 1 },
       { name: "dead", state: "failed" as const, tools: 0 },
     ],
+    files: [
+      { file: "src/a.ts", additions: 3, deletions: 1 },
+      { file: "note.txt", additions: 1, deletions: 0 },
+    ],
     todos: { done: 1, total: 3 },
     todoItems: [
       { status: "completed", content: "끝난 일" },
@@ -427,8 +431,8 @@ describe("tui 사이드바", () => {
     ],
   }
 
-  test("Ctrl+B 로 사이드바를 열어 세션·작업 공간·할 일을 보여준다", async () => {
-    open = harness({ width: 100, height: 31 })
+  test("Ctrl+B 로 사이드바를 열어 세션·작업 공간·수정 파일을 보여준다", async () => {
+    open = harness({ width: 100, height: 36 })
     open.tui.setStatus(status)
     await sleep(30)
     expect(open.frame()).not.toContain("Workspace")
@@ -456,8 +460,25 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("[x] 끝난 일")
     expect(frame).toContain("[~] 하는 일")
     expect(frame).toContain("[ ] 남은 일")
+    expect(frame).toContain("Modified Files")
+    expect(frame).toContain("src/a.ts +3 -1")
+    expect(frame).toContain("note.txt +1")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
+  })
+
+  test("사이드바는 연결된 LSP 서버를 보여준다", async () => {
+    open = harness({ width: 100, height: 36 })
+    open.tui.setStatus({
+      ...status,
+      lsp: [{ id: "typescript", root: ".", status: "connected" }],
+    })
+    open.send("\x02")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("LSP")
+    expect(frame).toContain("typescript .")
+    expect(frame).not.toContain("LSPs will activate as files are read")
   })
 
   test("다시 누르면 사이드바를 닫는다", async () => {

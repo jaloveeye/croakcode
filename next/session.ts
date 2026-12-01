@@ -56,7 +56,7 @@ import { runShell, validateShell } from "./shell"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
-import { lspTool, LspError, LSP_OPERATIONS, type LspOperation } from "./lsp"
+import { lspTool, LspError, LspManager, LSP_OPERATIONS, type LspOperation } from "./lsp"
 import {
   connectMcp,
   emptyMcpRuntime,
@@ -88,7 +88,7 @@ import {
   type PluginConfig,
 } from "./plugins"
 import { applyPatch, parsePatch } from "./patch"
-import { diffContext, patchContext } from "./edit-context"
+import { diffContext, diffStat, patchContext } from "./edit-context"
 import { shareSession, unshareSession } from "./share"
 import {
   agentAllows,
@@ -688,6 +688,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let knownModels: ModelInfo[] | null = null
   // 사이드바 Context 섹션에 보여줄 마지막 모델 라운드 사용량.
   let lastUsage: TokenUsage | null = null
+  // 사이드바 Modified Files 섹션. 세션에서 처음 건드린 시점의 내용을 기준으로 센다.
+  const fileBaselines = new Map<string, string>()
+  const changedFiles = new Map<string, { file: string; additions: number; deletions: number }>()
   let modelsFromCache = false
   let modelsFromPlugin = false
   const settings = loadSettings()
@@ -705,6 +708,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let skills: Skill[] | null = null
   let plugins: LoadedPlugins = emptyPlugins()
   let mcp: McpRuntime = emptyMcpRuntime()
+  const lsp = new LspManager()
 
   const emit = (line: string) => {
     lines.push(line)
@@ -763,6 +767,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const syncStatus = (activity?: "idle" | "busy") => {
     if (!options.tui) return
+    const lspStatus = lsp.status(cwd)
     let peers = 0
     try {
       peers = listPeers().length
@@ -785,7 +790,32 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       usage: lastUsage ?? undefined,
       contextLimit: contextLimit(activeModel) ?? undefined,
       mcp: mcp.servers.map((server) => ({ name: server.name, state: server.state, tools: server.tools })),
+      lsp: lspStatus.length > 0 ? lspStatus : undefined,
+      files:
+        changedFiles.size > 0
+          ? [...changedFiles.values()].sort((a, b) => a.file.localeCompare(b.file))
+          : undefined,
     })
+  }
+
+  /** 도구가 바꾼 파일의 세션 누적 추가/삭제 줄 수를 갱신한다. */
+  const recordFileChanges = (changes: Array<{ path: string; before: string; after: string }>) => {
+    let touched = false
+    for (const change of changes) {
+      const file = change.path.replace(/^\.\//, "")
+      if (!file) continue
+      if (!fileBaselines.has(file)) fileBaselines.set(file, change.before)
+      const base = fileBaselines.get(file) ?? ""
+      const stat = diffStat(base, change.after)
+      if (base === change.after || (stat.additions === 0 && stat.deletions === 0)) {
+        changedFiles.delete(file)
+        fileBaselines.delete(file)
+      } else {
+        changedFiles.set(file, { file, additions: stat.additions, deletions: stat.deletions })
+      }
+      touched = true
+    }
+    if (touched) syncStatus()
   }
 
   const getSkills = (): Skill[] => {
@@ -1084,7 +1114,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return `오류: 허가 실패: ${(error as Error).message}`
       }
       try {
-        return await lspTool(
+        const result = await lspTool(
           {
             operation: operation as LspOperation,
             filePath,
@@ -1092,8 +1122,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
             character: typeof args.character === "number" ? args.character : undefined,
             query: typeof args.query === "string" ? args.query : undefined,
           },
-          { cwd },
+          { cwd, manager: lsp },
         )
+        syncStatus()
+        return result
       } catch (error) {
         if (error instanceof LspError) return `오류: ${error.message}`
         return "오류: LSP 요청에 실패했다"
@@ -1331,6 +1363,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         // 새 파일이거나 읽을 수 없는 기존 파일이면 컨텍스트 없이 쓴다.
       }
       const bytes = writeFileBounded(cwd, filePath, content)
+      recordFileChanges([{ path: filePath, before, after: content }])
       const context = diffContext(filePath, before, content)
       if (context) emitDiff(context)
       return `파일을 썼다: ${filePath} (${bytes} bytes)${context ? `\n\n${context}` : ""}`
@@ -1362,18 +1395,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     try {
       let before = ""
+      let beforeRead = true
       try {
         before = readFileBounded(abs)
       } catch {
         // 읽기 상한을 넘는 파일은 editFileBounded 가 먼저 거부한다.
+        beforeRead = false
       }
       const count = editFileBounded(cwd, filePath, oldString, newString, replaceAll === true)
       let after = ""
+      let afterRead = true
       try {
         after = readFileBounded(abs)
       } catch {
         // 결과가 읽기 상한을 넘어도 편집 자체는 성공으로 돌려준다.
+        afterRead = false
       }
+      if (beforeRead && afterRead) recordFileChanges([{ path: filePath, before, after }])
       const context = diffContext(filePath, before, after)
       if (context) emitDiff(context)
       return `${count}곳을 바꿨다: ${filePath}${context ? `\n\n${context}` : ""}`
@@ -1559,6 +1597,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     try {
       const result = applyPatch(cwd, rawPatch)
+      recordFileChanges(result.changes)
       const context = patchContext(hunks)
       if (context) emitDiff(context)
       return `패치를 적용했다: 추가 ${result.added.length}, 수정 ${result.modified.length}, 삭제 ${result.deleted.length}, 이동 ${result.moved.length}${context ? `\n\n${context}` : ""}`
@@ -2241,6 +2280,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     lineQueue?.close()
     saveHeld(heldName, held)
     await runEvent(plugins, { type: "session.deleted", properties: { info: { id: inbox.info.id } } })
+    await lsp.dispose()
     await mcp.close()
     await inbox.close()
     resolveClosed()

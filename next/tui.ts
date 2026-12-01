@@ -64,6 +64,8 @@ export type Status = {
   usage?: TokenUsage
   contextLimit?: number
   mcp?: Array<{ name: string; state: "connected" | "failed"; tools: number }>
+  lsp?: Array<{ id: string; root: string; status: "connected" | "error" }>
+  files?: Array<{ file: string; additions: number; deletions: number }>
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
@@ -240,7 +242,11 @@ export function createTui(
     }
     lines.push({ text: "" })
     lines.push({ text: "LSP", bold: true })
-    lines.push({ text: "LSPs will activate as files are read", muted: true })
+    if (s.lsp && s.lsp.length > 0) {
+      for (const server of s.lsp) lines.push({ text: `${server.id} ${server.root}`, muted: true })
+    } else {
+      lines.push({ text: "LSPs will activate as files are read", muted: true })
+    }
     if (s.todos && s.todos.total > 0) {
       lines.push({ text: "" })
       lines.push({ text: "Todo", bold: true })
@@ -255,6 +261,16 @@ export function createTui(
                 ? "[-]"
                 : "[ ]"
         lines.push({ text: `${mark} ${todo.content}`, muted: todo.status !== "in_progress" })
+      }
+    }
+    if (s.files && s.files.length > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "Modified Files", bold: true })
+      for (const entry of s.files) {
+        const counts = [entry.additions > 0 ? `+${entry.additions}` : "", entry.deletions > 0 ? `-${entry.deletions}` : ""]
+          .filter(Boolean)
+          .join(" ")
+        lines.push({ text: `${entry.file}${counts ? ` ${counts}` : ""}`, muted: true })
       }
     }
     return lines

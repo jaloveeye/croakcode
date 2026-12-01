@@ -430,6 +430,108 @@ describe("websearch/repo_clone", () => {
     expect(result?.content).toContain("LSP 서버")
   })
 
+  test("lsp 요청 뒤 사이드바 상태에 서버가 남고 세션 종료 시 닫힌다", async () => {
+    const script = join(root, "session-fake-lsp.mjs")
+    const record = join(root, "lsp-methods.log")
+    writeFileSync(
+      script,
+      `
+import process from "node:process"
+import { appendFileSync } from "node:fs"
+const record = process.env.LSP_RECORD_FILE
+let buffer = Buffer.alloc(0)
+function send(message) {
+  const body = JSON.stringify({ jsonrpc: "2.0", ...message })
+  process.stdout.write("Content-Length: " + Buffer.byteLength(body, "utf8") + "\\r\\n\\r\\n" + body)
+}
+function handle(message) {
+  if (record && message.method) appendFileSync(record, message.method + "\\n")
+  if (message.method === "initialize") return send({ id: message.id, result: { capabilities: {} } })
+  if (message.method === "shutdown") return send({ id: message.id, result: null })
+  if (message.method === "exit") process.exit(0)
+  if (message.method === "textDocument/documentSymbol") {
+    return send({ id: message.id, result: [{ name: "hello", kind: 12 }] })
+  }
+  if (message.id !== undefined) send({ id: message.id, result: null })
+}
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk])
+  while (true) {
+    const end = buffer.indexOf("\\r\\n\\r\\n")
+    if (end < 0) return
+    const header = buffer.subarray(0, end).toString("ascii")
+    const match = /content-length:\\s*(\\d+)/i.exec(header)
+    if (!match) {
+      buffer = buffer.subarray(end + 4)
+      continue
+    }
+    const length = Number(match[1])
+    const start = end + 4
+    if (buffer.length < start + length) return
+    const payload = buffer.subarray(start, start + length).toString("utf8")
+    buffer = buffer.subarray(start + length)
+    const message = JSON.parse(payload)
+    if (message.method) handle(message)
+  }
+})
+`,
+    )
+    writeFileSync(join(root, "sample.ts"), "export function hello() { return 1 }\n")
+    const config = join(root, "lsp.json")
+    writeFileSync(
+      config,
+      JSON.stringify({
+        typescript: { command: [process.execPath, script], languageId: "typescript" },
+      }),
+    )
+    const previousConfig = process.env.CROAKCODE_LSP_CONFIG
+    const previousRecord = process.env.LSP_RECORD_FILE
+    process.env.CROAKCODE_LSP_CONFIG = config
+    process.env.LSP_RECORD_FILE = record
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("lsp", { operation: "documentSymbol", filePath: "sample.ts" })
+      return textEvents("찾았다")
+    })
+    try {
+      const session = await startSession({
+        name: "lsp-sidebar",
+        input: new PassThrough() as unknown as NodeJS.ReadableStream,
+        output: output(out),
+        cwd: root,
+        gate,
+        tui: tui as never,
+      })
+      opened.push(session)
+
+      await session.handleLine("심볼 찾아줘")
+
+      const result = bodies[1]?.messages.find((message) => message.role === "tool")
+      expect(result?.content).toContain("hello")
+      expect(statuses.at(-1)?.lsp).toEqual([{ id: "typescript", root: ".", status: "connected" }])
+      expect(readFileSync(record, "utf8")).toContain("textDocument/didOpen")
+
+      await session.interrupt()
+      const methods = readFileSync(record, "utf8").trim().split("\n")
+      expect(methods.slice(-2)).toEqual(["shutdown", "exit"])
+    } finally {
+      if (previousConfig === undefined) delete process.env.CROAKCODE_LSP_CONFIG
+      else process.env.CROAKCODE_LSP_CONFIG = previousConfig
+      if (previousRecord === undefined) delete process.env.LSP_RECORD_FILE
+      else process.env.LSP_RECORD_FILE = previousRecord
+    }
+  })
+
   test("glob path 로 repo_clone 관리 캐시를 탐색한다", async () => {
     const cache = join(root, "data", "croakcode-next", "repos", "github.com", "owner", "repo")
     mkdirSync(cache, { recursive: true })
@@ -1292,6 +1394,44 @@ describe("tui status", () => {
     const last = statuses[statuses.length - 1]!
     expect(last.usage).toEqual({ input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } })
     expect(last.contextLimit).toBe(20_000)
+  })
+
+  test("도구가 고친 파일의 누적 변경 줄 수를 상태에 싣는다", async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    writeFileSync(join(root, "existing.txt"), "one\ntwo\n")
+    const gate = permitScriptGate([], (_, index) =>
+      index === 0
+        ? tool("edit", { filePath: "existing.txt", oldString: "two", newString: "TWO" })
+        : index === 1
+          ? textEvents("첫 수정")
+          : index === 2
+            ? tool("edit", { filePath: "existing.txt", oldString: "TWO", newString: "TWO\nthree" })
+            : textEvents("둘째 수정"),
+    )
+    const session = await startSession({
+      name: "sidebar-files",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    await session.handleLine("수정해")
+    expect(statuses[statuses.length - 1]!.files).toEqual([{ file: "existing.txt", additions: 1, deletions: 1 }])
+
+    await session.handleLine("한 줄 더")
+    expect(statuses[statuses.length - 1]!.files).toEqual([{ file: "existing.txt", additions: 2, deletions: 1 }])
   })
 })
 

@@ -3,7 +3,8 @@
  *
  * 서버 명령은 내장 표와 사용자 설정에서 고르고, 셸을 거치지 않는다. 프로젝트 설정의
  * 임의 명령·환경·초기화 값은 신뢰 옵트인 없이는 무시한다.
- * 요청마다 서버를 띄워 initialize → didOpen → 요청 → 종료 순서로 처리한다.
+ * 단독 호출은 요청마다 서버를 띄워 initialize → didOpen → 요청 → 종료 순서로 처리하고,
+ * 세션은 `LspManager` 로 서버와 문서를 재사용한다.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { accessSync, constants, existsSync, lstatSync, readFileSync, statSync } from "node:fs"
@@ -54,6 +55,14 @@ export type LspOptions = {
   timeoutMs?: number
   /** 테스트/도구 호출에서 workspace root 를 바꿀 때. */
   cwd?: string
+  /** 세션처럼 여러 요청에서 서버를 재사용할 때. 없으면 호출마다 띄우고 닫는다. */
+  manager?: LspManager
+}
+
+export type LspServerStatus = {
+  id: string
+  root: string
+  status: "connected" | "error"
 }
 
 export class LspError extends Error {
@@ -411,6 +420,10 @@ class LspClient {
     return this.folders
   }
 
+  isClosed(): boolean {
+    return this.closed
+  }
+
   constructor(
     command: string,
     args: string[],
@@ -594,6 +607,135 @@ class LspClient {
   }
 }
 
+type LspDocument = { languageId: string; version: number; text: string }
+
+type LspEntry = {
+  id: string
+  root: string
+  client: LspClient
+  documents: Map<string, LspDocument>
+}
+
+function managerKey(spec: ServerSpec, command: string, root: string): string {
+  return JSON.stringify([spec.id, root, command, spec.args, spec.environment ?? null, spec.initialization ?? null])
+}
+
+/**
+ * LSP 서버 프로세스와 열린 문서를 재사용한다.
+ * 세션은 요청마다 서버를 띄우지 않고 이 매니저를 공유한다.
+ */
+export class LspManager {
+  private entries = new Map<string, LspEntry>()
+  private starting = new Map<string, Promise<LspEntry>>()
+  private disposed = false
+
+  status(cwd = process.cwd()): LspServerStatus[] {
+    if (this.disposed) return []
+    const result: LspServerStatus[] = []
+    for (const [key, entry] of this.entries) {
+      if (entry.client.isClosed()) {
+        this.entries.delete(key)
+        continue
+      }
+      result.push({
+        id: entry.id,
+        root: relative(cwd, entry.root) || ".",
+        status: "connected",
+      })
+    }
+    return result.sort((a, b) => a.id.localeCompare(b.id) || a.root.localeCompare(b.root))
+  }
+
+  async get(spec: ServerSpec, command: string, root: string, timeoutMs: number): Promise<LspEntry> {
+    if (this.disposed) fail("server_closed", "LSP 관리자가 종료됐다")
+    const key = managerKey(spec, command, root)
+    const existing = this.entries.get(key)
+    if (existing) {
+      if (!existing.client.isClosed()) return existing
+      this.entries.delete(key)
+      await existing.client.dispose().catch(() => {})
+    }
+    const pending = this.starting.get(key)
+    if (pending) return await pending
+
+    const task = this.start(key, spec, command, root, timeoutMs).finally(() => {
+      this.starting.delete(key)
+    })
+    this.starting.set(key, task)
+    return await task
+  }
+
+  private async start(
+    key: string,
+    spec: ServerSpec,
+    command: string,
+    root: string,
+    timeoutMs: number,
+  ): Promise<LspEntry> {
+    const client = new LspClient(command, spec.args, root, timeoutMs, spec.environment, spec.initialization)
+    try {
+      await client.request("initialize", {
+        processId: process.pid,
+        clientInfo: { name: "croakcode-next" },
+        rootUri: pathToFileURL(root).href,
+        rootPath: root,
+        workspaceFolders: client.workspaceFolders,
+        capabilities: {
+          textDocument: {
+            synchronization: { dynamicRegistration: false },
+            definition: { linkSupport: true },
+            references: {},
+            hover: { contentFormat: ["markdown", "plaintext"] },
+            documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+            implementation: {},
+            callHierarchy: {},
+          },
+          workspace: { symbol: {}, workspaceFolders: true },
+          general: { positionEncodings: ["utf-16"] },
+        },
+        initializationOptions: spec.initialization ? { ...spec.initialization } : undefined,
+      })
+      client.notify("initialized", {})
+      if (this.disposed) fail("server_closed", "LSP 관리자가 종료됐다")
+      const entry: LspEntry = { id: spec.id, root, client, documents: new Map() }
+      this.entries.set(key, entry)
+      return entry
+    } catch (error) {
+      await client.dispose().catch(() => {})
+      throw error
+    }
+  }
+
+  openDocument(entry: LspEntry, spec: ServerSpec, uri: string, text: string) {
+    if (entry.client.isClosed()) fail("server_closed", "LSP 서버가 종료됐다")
+    const previous = entry.documents.get(uri)
+    if (previous && previous.languageId === spec.languageId && previous.text === text) return
+    if (previous) {
+      // 내용이 바뀐 파일은 full sync 대신 닫았다 다시 열어 서버 상태를 확실히 맞춘다.
+      entry.client.notify("textDocument/didClose", { textDocument: { uri } })
+      const version = previous.version + 1
+      entry.client.notify("textDocument/didOpen", {
+        textDocument: { uri, languageId: spec.languageId, version, text },
+      })
+      entry.documents.set(uri, { languageId: spec.languageId, version, text })
+      return
+    }
+    entry.client.notify("textDocument/didOpen", {
+      textDocument: { uri, languageId: spec.languageId, version: 1, text },
+    })
+    entry.documents.set(uri, { languageId: spec.languageId, version: 1, text })
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return
+    this.disposed = true
+    await Promise.allSettled([...this.starting.values()])
+    const entries = [...this.entries.values()]
+    this.entries.clear()
+    await Promise.allSettled(entries.map((entry) => entry.client.dispose()))
+  }
+}
+
 function clamp(text: string): string {
   if (Buffer.byteLength(text, "utf8") <= MAX_OUTPUT_BYTES) return text
   return Buffer.from(text, "utf8").subarray(0, MAX_OUTPUT_BYTES).toString("utf8").replace(/\uFFFD+$/, "") + "\n... (출력이 길어 잘렸다)"
@@ -649,34 +791,13 @@ export async function lspTool(args: LspArgs, options: LspOptions = {}): Promise<
   }
 
   const root = detectLspRoot(filePath, cwd, spec.id)
-  const client = new LspClient(command, spec.args, root, timeoutMs, spec.environment, spec.initialization)
   const uri = pathToFileURL(filePath).href
+  const manager = options.manager ?? new LspManager()
+  const ownsManager = options.manager === undefined
   try {
-    await client.request("initialize", {
-      processId: process.pid,
-      clientInfo: { name: "croakcode-next" },
-      rootUri: pathToFileURL(root).href,
-      rootPath: root,
-      workspaceFolders: client.workspaceFolders,
-      capabilities: {
-        textDocument: {
-          synchronization: { dynamicRegistration: false },
-          definition: { linkSupport: true },
-          references: {},
-          hover: { contentFormat: ["markdown", "plaintext"] },
-          documentSymbol: { hierarchicalDocumentSymbolSupport: true },
-          implementation: {},
-          callHierarchy: {},
-        },
-        workspace: { symbol: {}, workspaceFolders: true },
-        general: { positionEncodings: ["utf-16"] },
-      },
-      initializationOptions: spec.initialization ? { ...spec.initialization } : undefined,
-    })
-    client.notify("initialized", {})
-    client.notify("textDocument/didOpen", {
-      textDocument: { uri, languageId: spec.languageId, version: 1, text: content },
-    })
+    const entry = await manager.get(spec, command, root, timeoutMs)
+    manager.openDocument(entry, spec, uri, content)
+    const client = entry.client
 
     const textDocument = { uri }
     const runOperation = async (): Promise<unknown> => {
@@ -733,6 +854,6 @@ export async function lspTool(args: LspArgs, options: LspOptions = {}): Promise<
     if (/ENOENT|spawn .* ENOENT/i.test(message)) fail("server_missing", "사용 가능한 LSP 서버가 없다")
     fail("lsp_failed", message || "LSP 요청에 실패했다")
   } finally {
-    await client.dispose()
+    if (ownsManager) await manager.dispose()
   }
 }

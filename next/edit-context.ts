@@ -56,6 +56,68 @@ function capContext(lines: string[], maxLines: number, maxBytes: number): string
   return output.join("\n")
 }
 
+/** 변경 줄 수. unified diff 와 같은 기준(추가/삭제)으로 센다. */
+export type DiffStat = { additions: number; deletions: number }
+
+const MAX_STAT_EDITS = 2_000
+
+/**
+ * 이전/이후 텍스트의 추가·삭제 줄 수를 센다.
+ * Myers O(ND) 로 최단 편집 거리만 구하고, 너무 멀면 바뀐 구간 전체를 세는 폴백을 쓴다.
+ */
+export function diffStat(before: string, after: string): DiffStat {
+  if (before === after) return { additions: 0, deletions: 0 }
+  const a = splitLines(before)
+  const b = splitLines(after)
+  if (a.length === 0) return { additions: b.length, deletions: 0 }
+  if (b.length === 0) return { additions: 0, deletions: a.length }
+
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  const left = a.slice(prefix, a.length - suffix)
+  const right = b.slice(prefix, b.length - suffix)
+  if (left.length === 0) return { additions: right.length, deletions: 0 }
+  if (right.length === 0) return { additions: 0, deletions: left.length }
+
+  const fallback = { additions: right.length, deletions: left.length }
+  const max = left.length + right.length
+  if (max > MAX_STAT_EDITS * 4) return fallback
+  const offset = max + 1
+  const v = new Int32Array(2 * max + 3).fill(-1)
+  v[offset + 1] = 0
+  const limit = Math.min(max, MAX_STAT_EDITS)
+  for (let d = 0; d <= limit; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x: number
+      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) x = v[offset + k + 1]
+      else x = v[offset + k - 1] + 1
+      let y = x - k
+      while (x < left.length && y < right.length && left[x] === right[y]) {
+        x += 1
+        y += 1
+      }
+      v[offset + k] = x
+      if (x >= left.length && y >= right.length) {
+        const insertions = (d + right.length - left.length) / 2
+        const deletions = (d - right.length + left.length) / 2
+        if (insertions >= 0 && deletions >= 0) {
+          return { additions: insertions, deletions }
+        }
+        return fallback
+      }
+    }
+  }
+  return fallback
+}
+
 /**
  * 이전/이후 텍스트에서 바뀐 구간과 주변 줄을 unified diff 형태로 만든다.
  * 파일이 크거나 한 번에 많은 줄이 바뀌면 상한 안에서 잘라 낸다.

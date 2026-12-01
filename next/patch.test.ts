@@ -80,6 +80,13 @@ describe("apply_patch 적용", () => {
     expect(result.modified).toEqual(["a.txt", "moved.txt"])
     expect(result.deleted).toEqual(["del.txt", "move.txt"])
     expect(result.moved).toEqual([{ from: "move.txt", to: "moved.txt" }])
+    expect(result.changes).toEqual([
+      { path: "new.txt", before: "", after: "hello\n" },
+      { path: "a.txt", before: "one\ntwo\nthree\n", after: "one\ntwo\nTHREE\n" },
+      { path: "del.txt", before: "bye\n", after: "" },
+      { path: "move.txt", before: "old\n", after: "" },
+      { path: "moved.txt", before: "", after: "new\n" },
+    ])
   })
 
   test("컨텍스트 줄과 End of File 로 마지막 일치를 고른다", () => {

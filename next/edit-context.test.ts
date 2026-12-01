@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { diffContext, MAX_EDIT_CONTEXT_BYTES, patchContext } from "./edit-context"
+import { diffContext, diffStat, MAX_EDIT_CONTEXT_BYTES, patchContext } from "./edit-context"
 import { parsePatch } from "./patch"
 
 describe("diffContext", () => {
@@ -42,6 +42,24 @@ describe("diffContext", () => {
     expect(Buffer.byteLength(diff, "utf8")).toBeLessThanOrEqual(200 + Buffer.byteLength("\n... (출력이 길어 잘렸다)", "utf8"))
     expect(diff).toContain("... (출력이 길어 잘렸다)")
     expect(MAX_EDIT_CONTEXT_BYTES).toBe(64 * 1024)
+  })
+})
+
+describe("diffStat", () => {
+  test("추가·삭제·수정 줄 수를 센다", () => {
+    expect(diffStat("", "a\nb\n")).toEqual({ additions: 2, deletions: 0 })
+    expect(diffStat("a\nb\n", "")).toEqual({ additions: 0, deletions: 2 })
+    expect(diffStat("a\nb\nc\n", "a\nB\n")).toEqual({ additions: 1, deletions: 2 })
+  })
+
+  test("떨어진 두 구간도 각각 센다", () => {
+    const before = ["a", "b", "c", "d", "e"].join("\n") + "\n"
+    const after = ["A", "b", "c", "d", "E"].join("\n") + "\n"
+    expect(diffStat(before, after)).toEqual({ additions: 2, deletions: 2 })
+  })
+
+  test("같은 내용은 0 이다", () => {
+    expect(diffStat("same\n", "same\n")).toEqual({ additions: 0, deletions: 0 })
   })
 })
 
