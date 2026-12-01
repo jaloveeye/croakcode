@@ -99,6 +99,52 @@ export function parseModelList(raw: unknown): ModelInfo[] {
   return models
 }
 
+/**
+ * 플러그인 config 훅이 만든 `provider["litellm-head"].models`를 모델 목록으로 읽는다.
+ * croak-models 플러그인의 `{name, variants:{level:{reasoningEffort}}, limit}` 모양을 따른다.
+ */
+export function modelsFromPluginConfig(config: unknown): ModelInfo[] {
+  if (!config || typeof config !== "object" || Array.isArray(config)) return []
+  const provider = (config as Record<string, unknown>).provider
+  if (!provider || typeof provider !== "object" || Array.isArray(provider)) return []
+  const target = (provider as Record<string, unknown>)["litellm-head"]
+  if (!target || typeof target !== "object" || Array.isArray(target)) return []
+  const raw = (target as Record<string, unknown>).models
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return []
+
+  const models: ModelInfo[] = []
+  for (const [rawID, value] of Object.entries(raw as Record<string, unknown>)) {
+    const id = normalizeModelId(rawID)
+    if (!id) continue
+    const entry = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+    const levels: string[] = []
+    const variants = entry.variants
+    if (variants && typeof variants === "object" && !Array.isArray(variants)) {
+      for (const level of Object.keys(variants)) {
+        const normalized = normalizeLevel(level)
+        if (normalized && !levels.includes(normalized)) levels.push(normalized)
+      }
+    }
+    const limit = entry.limit && typeof entry.limit === "object" ? (entry.limit as Record<string, unknown>) : null
+    const context = positiveInt(limit?.context)
+    const output = positiveInt(limit?.output)
+    models.push({
+      id,
+      display: text(entry.name) ?? id,
+      levels,
+      defaultLevel: null,
+      limits: context !== null && output !== null ? { context, output } : null,
+    })
+  }
+  return models
+}
+
+/** 앞 목록을 우선하고 같은 id는 뒤 목록에서 버린다. */
+export function mergeModelLists(primary: ModelInfo[], secondary: ModelInfo[]): ModelInfo[] {
+  const seen = new Set(primary.map((model) => model.id))
+  return [...primary, ...secondary.filter((model) => !seen.has(model.id))]
+}
+
 function cachePath(): string {
   return join(configDir(), CACHE_FILE)
 }

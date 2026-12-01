@@ -1,0 +1,372 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { connectMcp, loadMcpConfig, mcpToolSchema, type McpConfig } from "./mcp"
+
+const dirs: string[] = []
+const saved: Record<string, string | undefined> = {}
+
+function saveEnv(name: string): void {
+  saved[name] = process.env[name]
+}
+
+function restoreEnv(name: string): void {
+  if (saved[name] === undefined) delete process.env[name]
+  else process.env[name] = saved[name]
+}
+
+beforeEach(() => {
+  for (const name of [
+    "CROAKCODE_DISABLE_GLOBAL_MCP",
+    "CROAKCODE_TRUST_PROJECT_MCP",
+    "CROAKCODE_MCP_CONFIG",
+  ]) {
+    saveEnv(name)
+  }
+  process.env.CROAKCODE_DISABLE_GLOBAL_MCP = "1"
+  delete process.env.CROAKCODE_TRUST_PROJECT_MCP
+  delete process.env.CROAKCODE_MCP_CONFIG
+})
+
+afterEach(() => {
+  for (const name of Object.keys(saved)) restoreEnv(name)
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "croak-mcp-"))
+  dirs.push(dir)
+  return dir
+}
+
+function writeConfig(dir: string, value: unknown, relative = join(".croakcode", "mcp.json")): string {
+  const file = join(dir, relative)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify(value, null, 2))
+  return file
+}
+
+function fakeServer(dir: string): string {
+  const file = join(dir, "fake-mcp.mjs")
+  writeFileSync(
+    file,
+    `
+import { createInterface } from "node:readline"
+
+function send(message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n")
+}
+
+const rl = createInterface({ input: process.stdin })
+rl.on("line", (line) => {
+  if (!line.trim()) return
+  const message = JSON.parse(line)
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } })
+    return
+  }
+  if (message.method === "notifications/initialized") return
+  if (message.method === "tools/list") {
+    if (message.params && message.params.cursor === "page2") {
+      send({ id: message.id, result: { tools: [{ name: "echo2", description: "두 번째", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } })
+      return
+    }
+    send({ id: message.id, result: { tools: [
+      { name: "echo", description: "메아리", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
+      { name: "fail", description: "실패", inputSchema: { type: "object", properties: {} } },
+      { name: "bad.name", description: "점 이름", inputSchema: { type: "object", properties: {} } },
+    ], nextCursor: "page2" } })
+    return
+  }
+  if (message.method === "tools/call") {
+    if (message.params.name === "echo") {
+      process.stdout.write("null\\n123\\n")
+      // 진행 중인 요청과 같은 id를 가진 서버 요청도 응답으로 오인하면 안 된다.
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, method: "roots/list" }) + "\\n")
+      send({ id: message.id, result: { content: [{ type: "text", text: (process.env.FAKE_MCP_PREFIX || "") + "echo:" + message.params.arguments.text }] } })
+      return
+    }
+    if (message.params.name === "echo2") {
+      process.stdout.write(JSON.stringify([
+        { jsonrpc: "2.0", id: 999, result: { content: [{ type: "text", text: "무시" }] } },
+        { jsonrpc: "2.0", id: String(message.id), result: { content: [{ type: "text", text: "echo2" }] } },
+      ]) + "\\n")
+      return
+    }
+    if (message.params.name === "bad.name") {
+      send({ id: message.id, result: { content: [{ type: "text", text: "dot" }] } })
+      return
+    }
+    send({ id: message.id, result: { isError: true, content: [{ type: "text", text: "실패했다" }] } })
+    return
+  }
+  if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "unknown" } })
+})
+rl.on("close", () => process.exit(0))
+`,
+  )
+  return file
+}
+
+function localConfig(dir: string, server: string, environment?: Record<string, string>): McpConfig {
+  return {
+    servers: {
+      fake: {
+        type: "local",
+        command: [process.execPath, server],
+        ...(environment ? { environment } : {}),
+        timeout: 5000,
+      },
+    },
+    files: [],
+    skipped: [],
+    errors: [],
+  }
+}
+
+describe("mcp config", () => {
+  test("프로젝트 설정은 신뢰 옵트인 없이는 건너뛴다", () => {
+    const dir = tempDir()
+    writeConfig(dir, { servers: { fake: { type: "local", command: ["node", "server.js"] } } })
+    const config = loadMcpConfig(dir)
+    expect(config.servers).toEqual({})
+    expect(config.files).toEqual([])
+    expect(config.skipped).toHaveLength(1)
+    expect(config.skipped[0]?.reason).toBe("untrusted")
+  })
+
+  test("신뢰한 프로젝트 설정에서 local/remote/enabled:false 를 읽는다", () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const dir = tempDir()
+    const file = writeConfig(dir, {
+      mcp: {
+        local: { type: "local", command: ["node", "server.js"], env: { A: "B" }, timeout: 2000 },
+        remote: { type: "remote", url: "https://example.com/mcp", headers: { "x-test": "1" } },
+        off: { enabled: false },
+      },
+    })
+    const config = loadMcpConfig(dir)
+    expect(config.files).toEqual([file])
+    expect(config.skipped).toEqual([])
+    expect(config.errors).toEqual([])
+    expect(config.servers.local).toMatchObject({
+      type: "local",
+      command: ["node", "server.js"],
+      environment: { A: "B" },
+      timeout: 2000,
+    })
+    expect(config.servers.remote).toMatchObject({
+      type: "remote",
+      url: "https://example.com/mcp",
+      headers: { "x-test": "1" },
+    })
+    expect(config.servers.off).toBeUndefined()
+  })
+
+  test("명시 설정은 신뢰하고 enabled:false 로 앞선 서버를 끈다", () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const dir = tempDir()
+    writeConfig(dir, { servers: { fake: { type: "local", command: ["node", "a.js"] } } })
+    const explicit = writeConfig(dir, { servers: { fake: { enabled: false } } }, "extra.json")
+    process.env.CROAKCODE_MCP_CONFIG = explicit
+    const config = loadMcpConfig(dir)
+    expect(config.files).toContain(explicit)
+    expect(config.servers.fake).toBeUndefined()
+  })
+
+  test("잘못된 URL·심볼릭 링크·JSON 은 파일/항목 오류로 모은다", () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const dir = tempDir()
+    writeConfig(dir, {
+      servers: {
+        cleartext: { type: "remote", url: "http://example.com/mcp" },
+        lookalike: { type: "remote", url: "http://127.evil.example/mcp" },
+        badTimeout: { type: "local", command: ["node", "a.js"], timeout: 10 },
+      },
+    })
+    const config = loadMcpConfig(dir)
+    expect(config.servers).toEqual({})
+    expect(config.errors.length).toBe(3)
+
+    const link = join(dir, "link.json")
+    symlinkSync(join(dir, ".croakcode", "mcp.json"), link)
+    process.env.CROAKCODE_MCP_CONFIG = link
+    const linked = loadMcpConfig(dir)
+    expect(linked.errors.some((error) => error.message.includes("일반 파일"))).toBe(true)
+
+    const broken = join(dir, "broken.json")
+    writeFileSync(broken, "{")
+    process.env.CROAKCODE_MCP_CONFIG = broken
+    const invalid = loadMcpConfig(dir)
+    expect(invalid.errors.some((error) => error.message.includes("JSON"))).toBe(true)
+  })
+})
+
+describe("mcp local", () => {
+  test("stdio 서버에 붙어 도구 목록·페이지네이션·호출·오류를 처리한다", async () => {
+    const dir = tempDir()
+    const server = fakeServer(dir)
+    const runtime = await connectMcp({ cwd: dir, config: localConfig(dir, server) })
+    try {
+      expect(runtime.servers).toHaveLength(1)
+      expect(runtime.servers[0]).toMatchObject({ name: "fake", type: "local", state: "connected", tools: 4 })
+      expect(runtime.tools.map((tool) => tool.exposedName)).toEqual(["fake_bad_name", "fake_echo", "fake_echo2", "fake_fail"])
+      expect(await runtime.call("fake_echo", { text: "헬로" })).toBe("echo:헬로")
+      expect(await runtime.call("fake_echo2", {})).toBe("echo2")
+      expect(await runtime.call("fake_bad_name", {})).toBe("dot")
+      expect(await runtime.call("fake_fail", {})).toContain("오류: 실패했다")
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test("환경 변수를 서버에 넘기고 내장 도구명과 겹치면 이름을 바꾼다", async () => {
+    const dir = tempDir()
+    const server = fakeServer(dir)
+    const runtime = await connectMcp({
+      cwd: dir,
+      config: localConfig(dir, server, { FAKE_MCP_PREFIX: "env:" }),
+      reservedTools: ["fake_echo"],
+    })
+    try {
+      const echo = runtime.tools.find((tool) => tool.name === "echo")
+      expect(echo?.exposedName).not.toBe("fake_echo")
+      expect(await runtime.call(echo!.exposedName, { text: "값" })).toBe("env:echo:값")
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test("연결 실패는 다른 서버를 막지 않고 상태에 남는다", async () => {
+    const dir = tempDir()
+    const config: McpConfig = {
+      servers: {
+        missing: { type: "local", command: [join(dir, "does-not-exist")], timeout: 1000 },
+        fake: { type: "local", command: [process.execPath, fakeServer(dir)], timeout: 5000 },
+      },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ cwd: dir, config })
+    try {
+      expect(runtime.servers.find((server) => server.name === "missing")?.state).toBe("failed")
+      expect(runtime.servers.find((server) => server.name === "fake")?.state).toBe("connected")
+      expect(runtime.tools.some((tool) => tool.exposedName === "fake_echo")).toBe(true)
+    } finally {
+      await runtime.close()
+    }
+  })
+})
+
+describe("mcp remote", () => {
+  test("Streamable HTTP 의 JSON/SSE 응답과 세션 헤더를 처리한다", async () => {
+    const seen: { session?: string; protocol?: string; method?: string }[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        if (request.method === "DELETE") return new Response(null, { status: 204 })
+        const body = (await request.json()) as { id?: number; method?: string; params?: Record<string, unknown> }
+        seen.push({
+          session: request.headers.get("mcp-session-id") ?? undefined,
+          protocol: request.headers.get("mcp-protocol-version") ?? undefined,
+          method: body.method,
+        })
+        if (body.method === "initialize") {
+          return Response.json(
+            {
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "remote", version: "1" } },
+            },
+            { headers: { "mcp-session-id": "sess-1" } },
+          )
+        }
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+        if (body.method === "tools/list") {
+          const unrelated = { jsonrpc: "2.0", id: 999, error: { code: -32000, message: "무시해야 한다" } }
+          const event = { jsonrpc: "2.0", id: String(body.id), result: { tools: [{ name: "echo", description: "원격 메아리", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } }
+          // 마지막 이벤트에 빈 줄이 없고 id가 문자열이어도 결과를 받아야 한다.
+          return new Response(`event: message\ndata: ${JSON.stringify(unrelated)}\n\nevent: message\ndata: ${JSON.stringify(event)}\n`, {
+            headers: { "content-type": "text/event-stream" },
+          })
+        }
+        if (body.method === "tools/call") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: `remote:${String(body.params?.arguments?.text ?? "")}` }] },
+          })
+        }
+        return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "unknown" } })
+      },
+    })
+    const config: McpConfig = {
+      servers: {
+        remote: {
+          type: "remote",
+          url: `http://127.0.0.1:${server.port}/mcp`,
+          headers: { "x-test": "1" },
+          timeout: 5000,
+        },
+      },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ config })
+    try {
+      expect(runtime.servers[0]).toMatchObject({ name: "remote", type: "remote", state: "connected", tools: 1 })
+      expect(await runtime.call("remote_echo", { text: "값" })).toBe("remote:값")
+      expect(seen.find((item) => item.method === "tools/list")?.session).toBe("sess-1")
+      expect(seen.find((item) => item.method === "tools/list")?.protocol).toBe("2024-11-05")
+    } finally {
+      await runtime.close()
+      server.stop(true)
+    }
+  })
+
+  test("HTTP 오류는 서버 상태에 실패로 남는다", async () => {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        return new Response("down", { status: 500 })
+      },
+    })
+    const config: McpConfig = {
+      servers: {
+        broken: { type: "remote", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 1000 },
+      },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ config })
+    try {
+      expect(runtime.servers[0]?.state).toBe("failed")
+      expect(runtime.servers[0]?.error).toContain("500")
+    } finally {
+      await runtime.close()
+      server.stop(true)
+    }
+  })
+})
+
+describe("mcp schema", () => {
+  test("도구 스키마에 서버 이름과 inputSchema 를 반영한다", () => {
+    const schema = mcpToolSchema({
+      server: "github",
+      name: "search",
+      exposedName: "github_search",
+      description: "검색",
+      inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+    }) as { function: { name: string; description: string; parameters: Record<string, unknown> } }
+    expect(schema.function.name).toBe("github_search")
+    expect(schema.function.description).toContain("[MCP github]")
+    expect(schema.function.parameters.type).toBe("object")
+    expect(schema.function.parameters.required).toEqual(["q"])
+  })
+})

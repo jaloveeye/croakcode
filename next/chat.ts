@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto"
 import type { openGate } from "./gate"
+import { runChatHeaders, runChatParams, type ChatPluginContext, type PluginEvent } from "./plugins"
 
 export interface Call {
   id: string
@@ -44,13 +46,44 @@ function streamError(reason: string): Error {
 
 type ToolCallState = { id: string; name: string; args: string }
 
-type StreamResult = {
-  text: string
-  calls: Call[]
-  finishReason: string | null
+export type TokenUsage = {
+  input: number
+  output: number
+  reasoning: number
+  cache: { read: number; write: number }
 }
 
-function parseEvent(data: string, state: { text: string; call: ToolCallState | null; finishReason: string | null }): boolean {
+const EMPTY_USAGE: TokenUsage = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+
+type StreamState = {
+  text: string
+  call: ToolCallState | null
+  finishReason: string | null
+  usage: TokenUsage
+  started: boolean
+}
+
+type StreamResult = StreamState
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+/** OpenAI 호환 usage를 플러그인 이벤트용 토큰 수로 바꾼다. */
+function parseUsage(raw: unknown): TokenUsage | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const usage = raw as Record<string, unknown>
+  const prompt = usage.prompt_tokens_details as Record<string, unknown> | undefined
+  const completion = usage.completion_tokens_details as Record<string, unknown> | undefined
+  return {
+    input: count(usage.prompt_tokens),
+    output: count(usage.completion_tokens),
+    reasoning: count(completion?.reasoning_tokens),
+    cache: { read: count(prompt?.cached_tokens), write: 0 },
+  }
+}
+
+function parseEvent(data: string, state: StreamState, onFirst?: () => void): boolean {
   if (data === "[DONE]") return true
 
   let chunk: unknown
@@ -63,9 +96,15 @@ function parseEvent(data: string, state: { text: string; call: ToolCallState | n
 
   const record = chunk as Record<string, unknown>
   if (record.error !== undefined && record.error !== null) throw streamError("event reported an error")
+  const usage = parseUsage(record.usage)
+  if (usage) state.usage = usage
 
   const choices = record.choices
   if (choices === undefined) return false
+  if (Array.isArray(choices) && choices.length > 0 && !state.started) {
+    state.started = true
+    onFirst?.()
+  }
   if (!Array.isArray(choices)) throw streamError("choices is not an array")
   if (choices.length === 0) return false
 
@@ -111,15 +150,17 @@ function parseEvent(data: string, state: { text: string; call: ToolCallState | n
   return false
 }
 
-async function readStream(response: Response): Promise<StreamResult> {
+async function readStream(response: Response, onFirst?: () => void): Promise<StreamResult> {
   if (!response.body) throw streamError("missing body")
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder("utf-8", { fatal: true })
-  const state: { text: string; call: ToolCallState | null; finishReason: string | null } = {
+  const state: StreamState = {
     text: "",
     call: null,
     finishReason: null,
+    usage: EMPTY_USAGE,
+    started: false,
   }
 
   let buffer = ""
@@ -138,7 +179,7 @@ async function readStream(response: Response): Promise<StreamResult> {
       }
     }
     if (dataLines.length === 0) return false
-    return parseEvent(dataLines.join("\n"), state)
+    return parseEvent(dataLines.join("\n"), state, onFirst)
   }
 
   try {
@@ -194,7 +235,7 @@ async function readStream(response: Response): Promise<StreamResult> {
     })
   }
 
-  return { text: state.text, calls, finishReason: state.finishReason }
+  return { text: state.text, calls, finishReason: state.finishReason, usage: state.usage }
 }
 
 export async function completion(
@@ -208,8 +249,11 @@ export async function completion(
     expect?: "tool" | "stop" | "any"
     model?: string
     reasoning?: string
+    plugin?: ChatPluginContext
+    /** 첫 스트림 청크가 도착했을 때. step-start 이벤트 타이밍에 쓴다. */
+    onFirst?: () => void
   },
-): Promise<{ text: string; calls: Call[] }> {
+): Promise<{ text: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
   const toolChoice = options?.toolChoice ?? TOOL_CHOICE
   const expect = options?.expect ?? (first ? "tool" : "stop")
@@ -219,6 +263,11 @@ export async function completion(
     messages,
   }
   if (options?.reasoning) body.reasoning_effort = options.reasoning
+  let pluginHeaders: Record<string, string> | undefined
+  if (options?.plugin?.hooks.length) {
+    await runChatParams(options.plugin, String(body.model), body)
+    pluginHeaders = await runChatHeaders(options.plugin, String(body.model))
+  }
   if (expect === "tool") {
     body.tools = tools
     body.tool_choice = toolChoice
@@ -228,7 +277,7 @@ export async function completion(
 
   let response: Response
   try {
-    response = await gate.post("/v1/chat/completions", body, ids, TIMEOUT_MS)
+    response = await gate.post("/v1/chat/completions", body, ids, TIMEOUT_MS, pluginHeaders)
   } catch (error) {
     const status = (error as { status?: unknown }).status
     if (typeof status === "number") throw httpError(status)
@@ -237,7 +286,7 @@ export async function completion(
 
   if (!response.ok) throw httpError(response.status)
 
-  const result = await readStream(response)
+  const result = await readStream(response, options?.onFirst)
 
   const allowed = new Set(
     (tools as Array<{ function?: { name?: unknown } }>)
@@ -257,7 +306,7 @@ export async function completion(
     if (result.text.trim().length === 0) throw streamError("empty response text")
   }
 
-  return { text: result.text, calls: result.calls }
+  return { text: result.text, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
 }
 
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
@@ -270,16 +319,103 @@ export async function chatTurn(
   maxRounds = 8,
   model?: string,
   reasoning?: string,
+  plugin?: ChatPluginContext,
 ): Promise<{ text: string; messages: Message[] }> {
   const history = [...messages]
+  const emit = async (event: PluginEvent) => {
+    try {
+      await plugin?.onEvent?.(event)
+    } catch {
+      // 플러그인 이벤트 오류는 대화를 막지 않는다.
+    }
+  }
+  const modelID = model ?? DEFAULT_MODEL
+  if (plugin && history.at(-1)?.role === "user") {
+    await emit({
+      type: "message.updated",
+      properties: {
+        info: {
+          id: `msg_${randomUUID()}`,
+          sessionID: plugin.sessionID,
+          role: "user",
+          agent: plugin.agent,
+          providerID: "litellm-head",
+          modelID,
+          time: { created: Date.now() },
+        },
+      },
+    })
+  }
   for (let round = 0; round < maxRounds; round++) {
+    const messageID = `msg_${randomUUID()}`
+    const created = Date.now()
+    let stepStarted = false
+    const onFirst = () => {
+      if (!plugin || stepStarted) return
+      stepStarted = true
+      void emit({
+        type: "message.part.updated",
+        properties: {
+          part: { id: `prt_${randomUUID()}`, sessionID: plugin.sessionID, messageID, type: "step-start" },
+        },
+      })
+    }
+    if (plugin) {
+      await emit({
+        type: "message.updated",
+        properties: {
+          info: {
+            id: messageID,
+            sessionID: plugin.sessionID,
+            role: "assistant",
+            agent: plugin.agent,
+            providerID: "litellm-head",
+            modelID,
+            time: { created },
+          },
+        },
+      })
+    }
     const result = await completion(gate, ids, history, round === 0, {
       tools,
       toolChoice: "auto",
       expect: "any",
       model,
       reasoning,
+      plugin,
+      onFirst,
     })
+    if (plugin) {
+      await emit({
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: `prt_${randomUUID()}`,
+            sessionID: plugin.sessionID,
+            messageID,
+            type: "step-finish",
+            reason: result.finishReason,
+            tokens: result.usage,
+          },
+        },
+      })
+      await emit({
+        type: "message.updated",
+        properties: {
+          info: {
+            id: messageID,
+            sessionID: plugin.sessionID,
+            role: "assistant",
+            agent: plugin.agent,
+            providerID: "litellm-head",
+            modelID,
+            finish: result.finishReason,
+            tokens: result.usage,
+            time: { created, completed: Date.now() },
+          },
+        },
+      })
+    }
     const assistant: Message = {
       role: "assistant",
       content: result.text.length > 0 ? result.text : null,

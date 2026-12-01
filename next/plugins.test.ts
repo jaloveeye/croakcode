@@ -1,0 +1,371 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import {
+  discoverPlugins,
+  emptyPlugins,
+  loadPlugins,
+  pluginResult,
+  pluginToolSchema,
+  runAutocontinue,
+  runChatHeaders,
+  runChatMessage,
+  runChatParams,
+  runCommandBefore,
+  runEvent,
+  runPermissionAsk,
+  runSessionCompacting,
+  runToolAfter,
+  runToolBefore,
+} from "./plugins"
+
+let root = ""
+const previous = {
+  disableGlobal: process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS,
+  trust: process.env.CROAKCODE_TRUST_PROJECT_PLUGINS,
+}
+
+function plugin(source: string, name = "p.js"): string {
+  const dir = join(root, ".croakcode", "plugins")
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, name)
+  writeFileSync(file, source)
+  return file
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "croak-plugin-"))
+  process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = "1"
+  delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+})
+
+afterEach(() => {
+  if (previous.disableGlobal === undefined) delete process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS
+  else process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = previous.disableGlobal
+  if (previous.trust === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+  else process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = previous.trust
+  rmSync(root, { recursive: true, force: true })
+})
+
+const HOOKS = `
+export const server = async (input) => ({
+  config: async (config) => { config.seen = input.directory },
+  "tool.execute.before": async (_input, output) => { output.args.filePath = "changed.txt" },
+  "tool.execute.after": async (_input, output) => { output.output += "!" },
+  "command.execute.before": async (input, output) => {
+    if (input.command === "hello") output.parts.push({ type: "text", text: "안녕 " + input.arguments })
+  },
+  "chat.headers": async (_input, output) => {
+    output.headers["x-plugin"] = "1"
+    output.headers.authorization = "bad"
+    output.headers["x-croak-agent"] = "bad"
+    output.headers["x-croak-client-version"] = "bad"
+    output.headers["bad header"] = "bad"
+  },
+  "chat.params": async (_input, output) => {
+    output.temperature = 0.2
+    output.maxOutputTokens = 128
+    output.options = { top_p: 0.9 }
+  },
+  tool: {
+    echo: {
+      description: "메아리",
+      args: { text: { type: "string", description: "문자열" } },
+      async execute(args, context) { return args.text + ":" + context.directory },
+    },
+  },
+})
+export default { id: "test-hooks", server }
+`
+
+describe("plugin discovery and trust", () => {
+  test("프로젝트 플러그인은 명시적으로 신뢰할 때만 import한다", async () => {
+    const marker = join(root, "imported")
+    process.env.PLUGIN_MARKER = marker
+    plugin(`
+      import { writeFileSync } from "node:fs"
+      writeFileSync(process.env.PLUGIN_MARKER, "yes")
+      export const server = async () => ({})
+    `)
+
+    const skipped = await loadPlugins({ cwd: root })
+    expect(skipped.files).toEqual([])
+    expect(skipped.skipped).toHaveLength(1)
+    expect(skipped.skipped[0]?.reason).toBe("untrusted")
+    expect(existsSync(marker)).toBe(false)
+
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    const loaded = await loadPlugins({ cwd: root })
+    expect(loaded.files).toHaveLength(1)
+    expect(loaded.skipped).toEqual([])
+    expect(existsSync(marker)).toBe(true)
+  })
+
+  test("plugin 과 plugins 디렉터리의 js/ts 파일을 찾고 중복을 제거한다", () => {
+    const first = plugin("export const server = async () => ({})", "a.js")
+    const dir = join(root, ".croakcode", "plugin")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "b.ts"), "export const server = async () => ({})")
+    writeFileSync(join(dir, "ignored.json"), "{}")
+    const found = discoverPlugins(root)
+    expect(found.map((item) => item.file).sort()).toEqual([first, join(dir, "b.ts")].sort())
+    expect(found.every((item) => item.scope === "project")).toBe(true)
+  })
+
+  test("전역 플러그인 비활성화와 중복 경로를 처리한다", () => {
+    plugin("export const server = async () => ({})")
+    const all = discoverPlugins(root)
+    expect(all).toHaveLength(1)
+  })
+})
+
+describe("plugin loading", () => {
+  test("훅과 도구를 모으고 config 훅에 설정 객체를 넘긴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(HOOKS)
+    const config: Record<string, unknown> = {}
+    const loaded = await loadPlugins({ cwd: root, config })
+
+    expect(loaded.errors).toEqual([])
+    expect(loaded.files).toHaveLength(1)
+    expect(loaded.hooks).toHaveLength(1)
+    expect(Object.keys(loaded.tools)).toEqual(["echo"])
+    expect(config.seen).toBe(root)
+  })
+
+  test("실패한 플러그인은 errors에 남기고 다음 플러그인은 계속 읽는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`export const server = async () => { throw new Error("깨짐") }`, "a-bad.js")
+    plugin(`export const server = async () => ({})`, "b-good.js")
+    plugin(`export const nope = 1`, "c-noserver.js")
+    const loaded = await loadPlugins({ cwd: root })
+
+    expect(loaded.files).toHaveLength(1)
+    expect(loaded.hooks).toHaveLength(1)
+    expect(loaded.errors.map((error) => error.message)).toEqual(
+      expect.arrayContaining(["깨짐", "server 함수를 내보내지 않는다"]),
+    )
+  })
+
+  test("config 훅이 실패하면 그 플러그인의 도구를 등록하지 않는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`
+      export const server = async () => ({
+        config: async () => { throw new Error("설정 거부") },
+        tool: { broken: { args: {}, async execute() { return "실행되면 안 된다" } } },
+      })
+    `)
+    const loaded = await loadPlugins({ cwd: root })
+    expect(loaded.tools).toEqual({})
+    expect(loaded.errors[0]?.message).toContain("설정 거부")
+  })
+
+  test("같은 id의 플러그인은 파일이 달라도 한 번만 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`export default { id: "shared", server: async () => ({}) }`, "a-one.js")
+    plugin(`export default { id: "shared", server: async () => ({}) }`, "b-two.js")
+    const loaded = await loadPlugins({ cwd: root })
+    expect(loaded.files).toHaveLength(1)
+    expect(loaded.skipped.map((item) => item.reason)).toEqual(["duplicate"])
+  })
+
+  test("내장 도구와 겹치는 플러그인 도구는 거부한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(HOOKS)
+    const loaded = await loadPlugins({ cwd: root, reservedTools: ["echo"] })
+    expect(loaded.tools.echo).toBeUndefined()
+    expect(loaded.errors[0]?.message).toContain("내장 도구와 이름이 겹친다")
+  })
+})
+
+describe("plugin hook runners", () => {
+  test("도구 전후 훅이 인자와 출력을 바꾼다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(HOOKS)
+    const loaded = await loadPlugins({ cwd: root })
+
+    const before = await runToolBefore(loaded, { tool: "read", sessionID: "s", callID: "c" }, { filePath: "a.txt" })
+    expect(before.error).toBeUndefined()
+    expect(before.args.filePath).toBe("changed.txt")
+
+    const after = await runToolAfter(
+      loaded,
+      { tool: "read", sessionID: "s", callID: "c", args: before.args },
+      "내용",
+    )
+    expect(after).toBe("내용!")
+  })
+
+  test("도구 전 훅의 예외는 모델이 읽을 오류 문자열이 된다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`
+      export const server = async () => ({
+        "tool.execute.before": async () => { throw new Error("비밀 경로다") },
+      })
+    `)
+    const loaded = await loadPlugins({ cwd: root })
+    const before = await runToolBefore(loaded, { tool: "read", sessionID: "s", callID: "c" }, { filePath: "a" })
+    expect(before.error).toBe("오류: 비밀 경로다")
+  })
+
+  test("command.execute.before가 바꾼 본문을 돌려준다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(HOOKS)
+    const loaded = await loadPlugins({ cwd: root })
+    expect(await runCommandBefore(loaded, { command: "hello", sessionID: "s", arguments: "세계" })).toEqual([
+      "안녕 세계",
+    ])
+    expect(await runCommandBefore(loaded, { command: "help", sessionID: "s", arguments: "" })).toBeNull()
+  })
+
+  test("chat 헤더는 보호 헤더를 덮지 못하고 params는 본문에 반영된다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(HOOKS)
+    const loaded = await loadPlugins({ cwd: root })
+    const context = {
+      hooks: loaded.hooks,
+      sessionID: "s",
+      agent: "orchestrator",
+      baseURL: "https://gate.example",
+      connection: "gate" as const,
+    }
+
+    expect(await runChatHeaders(context, "croak")).toEqual({ "x-plugin": "1" })
+    const body: Record<string, unknown> = {}
+    await runChatParams(context, "croak", body)
+    expect(body).toEqual({ temperature: 0.2, max_tokens: 128, top_p: 0.9 })
+  })
+
+  test("플러그인 도구 스키마와 결과 변환", () => {
+    const schema = pluginToolSchema("echo", {
+      description: "메아리",
+      args: { text: { type: "string" } },
+      execute: async () => "",
+    }) as { function: { name: string; parameters: { required: string[] } } }
+    expect(schema.function.name).toBe("echo")
+    expect(schema.function.parameters.required).toEqual(["text"])
+    expect(pluginResult("ok")).toBe("ok")
+    expect(pluginResult({ ok: true })).toBe('{"ok":true}')
+    expect(pluginResult(undefined)).toBe("")
+  })
+})
+
+describe("chat.message", () => {
+  test("본문 parts를 바꾸면 사용자 메시지 내용에 반영한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`
+      export const server = async () => ({
+        "chat.message": async (input, output) => {
+          output.parts[0].text = output.parts[0].text + " [" + input.model.modelID + "]"
+        },
+      })
+    `)
+    const loaded = await loadPlugins({ cwd: root })
+    const message = await runChatMessage(
+      loaded,
+      { sessionID: "s1", agent: "build", model: { providerID: "litellm-head", modelID: "croak" } },
+      { role: "user" as const, content: "안녕" },
+    )
+    expect(message).toEqual({ role: "user", content: "안녕 [croak]" })
+  })
+})
+
+describe("permission.ask", () => {
+  test("기본값은 ask이고 플러그인이 allow/deny로 바꾼다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`
+      export const server = async () => ({
+        "permission.ask": async (input, output) => {
+          output.status = input.tool === "guarded" ? "deny" : "allow"
+        },
+      })
+    `)
+    const loaded = await loadPlugins({ cwd: root })
+    expect(await runPermissionAsk(emptyPlugins(), { tool: "guarded" })).toBe("ask")
+    expect(await runPermissionAsk(loaded, { tool: "guarded" })).toBe("deny")
+    expect(await runPermissionAsk(loaded, { tool: "other" })).toBe("allow")
+  })
+})
+
+describe("event and experimental hooks", () => {
+  test("event 훅에 이벤트를 전달하고 한 플러그인의 실패는 삼킨다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    const seen: string[] = []
+    plugin(
+      `
+      export const server = async () => ({
+        event: async ({ event }) => {
+          globalThis.__pluginEvents = [...(globalThis.__pluginEvents ?? []), event.type]
+          if (event.type === "boom") throw new Error("실패")
+        },
+      })
+    `,
+      "event.js",
+    )
+    const loaded = await loadPlugins({ cwd: root })
+    await runEvent(loaded, { type: "message.updated", properties: { info: { id: "m1" } } })
+    await runEvent(loaded, { type: "boom", properties: {} })
+    await runEvent(loaded, { type: "session.idle", properties: { sessionID: "s1" } })
+    seen.push(...((globalThis as { __pluginEvents?: string[] }).__pluginEvents ?? []))
+    expect(seen).toEqual(["message.updated", "boom", "session.idle"])
+    delete (globalThis as { __pluginEvents?: string[] }).__pluginEvents
+  })
+
+  test("compacting 훅의 prompt/context와 autocontinue 기본값을 반영한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(
+      `
+      export const server = async () => ({
+        "experimental.session.compacting": async (input, output) => {
+          output.prompt = "플러그인 프롬프트 " + input.sessionID
+          output.context.push("추가 맥락", "")
+        },
+        "experimental.compaction.autocontinue": async (_input, output) => {
+          output.enabled = false
+        },
+      })
+    `,
+      "compact.js",
+    )
+    const loaded = await loadPlugins({ cwd: root })
+    const compacting = await runSessionCompacting(loaded, { sessionID: "s1" })
+    expect(compacting).toEqual({ prompt: "플러그인 프롬프트 s1", context: ["추가 맥락"] })
+    const enabled = await runAutocontinue(loaded, {
+      sessionID: "s1",
+      agent: "build",
+      model: {},
+      provider: {},
+      message: {},
+      overflow: false,
+    })
+    expect(enabled).toBe(false)
+    expect(await runAutocontinue(emptyPlugins(), {
+      sessionID: "s1",
+      agent: "build",
+      model: {},
+      provider: {},
+      message: {},
+      overflow: false,
+    })).toBe(true)
+  })
+
+  test("config 훅이 추가한 모델을 결과 config에 남긴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`
+      export const server = async () => ({
+        config: async (config) => {
+          config.provider["litellm-head"].models["extra"] = {
+            name: "추가 모델",
+            variants: { high: { reasoningEffort: "high" } },
+            limit: { context: 1024, output: 128 },
+          }
+        },
+      })
+    `)
+    const config = { provider: { "litellm-head": { models: {} } } }
+    const loaded = await loadPlugins({ cwd: root, config })
+    expect(loaded.config).toBe(config)
+    expect((config.provider["litellm-head"].models as Record<string, unknown>).extra).toBeDefined()
+  })
+})

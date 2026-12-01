@@ -7,7 +7,15 @@ import { authorizeTool, openGate, type Gate } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { chatTurn, type Call, type Message } from "./chat"
-import { DEFAULT_MODEL, listModels, normalizeLevel, normalizeModelId, type ModelInfo } from "./models"
+import {
+  DEFAULT_MODEL,
+  listModels,
+  mergeModelLists,
+  modelsFromPluginConfig,
+  normalizeLevel,
+  normalizeModelId,
+  type ModelInfo,
+} from "./models"
 import {
   editFileBounded,
   readFileBounded,
@@ -42,11 +50,36 @@ import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
 import { lspTool, LspError, LSP_OPERATIONS, type LspOperation } from "./lsp"
+import {
+  connectMcp,
+  emptyMcpRuntime,
+  mcpToolSchema,
+  McpError,
+  type McpRuntime,
+} from "./mcp"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
 import { discoverCommands, expandCommand, type Command } from "./commands"
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
+import {
+  emptyPlugins,
+  loadPlugins,
+  pluginName,
+  pluginResult,
+  pluginToolSchema,
+  runAutocontinue,
+  runChatMessage,
+  runCommandBefore,
+  runEvent,
+  runPermissionAsk,
+  runSessionCompacting,
+  runToolAfter,
+  runToolBefore,
+  type ChatPluginContext,
+  type LoadedPlugins,
+  type PluginConfig,
+} from "./plugins"
 import { applyPatch, parsePatch } from "./patch"
 import {
   agentAllows,
@@ -82,6 +115,7 @@ const PERMISSION_TOOLS = [
   "websearch",
   "repo_clone",
   "lsp",
+  "mcp",
 ]
 
 /** 로그인 주소를 기본 브라우저로 연다. 실패해도 주소는 따로 출력한다. */
@@ -638,6 +672,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let activeReasoning: string | null = null
   let knownModels: ModelInfo[] | null = null
   let modelsFromCache = false
+  let modelsFromPlugin = false
   const settings = loadSettings()
   let inbound: Inbound = settings.inbound
   let gate: Gate | null = options.gate ?? null
@@ -648,6 +683,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let current: InboundMessage | null = null
   let todos: Todo[] = []
   let skills: Skill[] | null = null
+  let plugins: LoadedPlugins = emptyPlugins()
+  let mcp: McpRuntime = emptyMcpRuntime()
 
   const emit = (line: string) => {
     lines.push(line)
@@ -727,6 +764,71 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let held = loadHeld(heldName)
   if (history.length > 0) emit(`이전 대화 ${history.length}개 메시지를 이어간다.`)
 
+  const pluginConfig: PluginConfig = { provider: { "litellm-head": { models: {} } } }
+  plugins = await loadPlugins({
+    cwd,
+    config: pluginConfig,
+    reservedTools: SESSION_TOOLS.map(toolName).filter(Boolean),
+    host: {
+      notify: (toast) => emit(`[플러그인] ${toast.title ? `${toast.title}: ` : ""}${toast.message}`),
+      abort: () => {
+        inbox.setStatus("idle")
+      },
+    },
+  })
+  for (const error of plugins.errors) emit(`(플러그인 오류) ${pluginName(error.file)}: ${error.message}`)
+  const untrusted = plugins.skipped.filter((skip) => skip.reason === "untrusted").length
+  if (untrusted > 0) {
+    emit(
+      `(플러그인) 신뢰하지 않는 프로젝트 플러그인 ${untrusted}개를 건너뛰었다. ` +
+        "실행하려면 CROAKCODE_TRUST_PROJECT_PLUGINS=1 을 설정한다.",
+    )
+  }
+
+  mcp = await connectMcp({
+    cwd,
+    reservedTools: [...SESSION_TOOLS.map(toolName).filter(Boolean), ...Object.keys(plugins.tools)],
+  })
+  for (const error of mcp.configErrors) emit(`(MCP 설정 오류) ${error.file}: ${error.message}`)
+  const untrustedMcp = mcp.skipped.filter((skip) => skip.reason === "untrusted").length
+  if (untrustedMcp > 0) {
+    emit(
+      `(MCP) 신뢰하지 않는 프로젝트 MCP 설정 ${untrustedMcp}개를 건너뛰었다. ` +
+        "사용하려면 CROAKCODE_TRUST_PROJECT_MCP=1 을 설정한다.",
+    )
+  }
+  for (const server of mcp.servers) {
+    if (server.state === "failed") emit(`(MCP 오류) ${server.name}: ${server.error ?? "연결 실패"}`)
+  }
+  for (const error of mcp.errors) emit(`(MCP 오류) ${error.server}: ${error.message}`)
+
+  /** 내장 도구에 플러그인·MCP 도구를 더한다. 역할이 금지한 이름은 넣지 않는다. */
+  const agentTools = (agent: AgentDefinition, depth = 0, includeSessionTools = true): unknown[] => {
+    const list = toolsForAgent(agent, depth, includeSessionTools)
+    for (const [name, tool] of Object.entries(plugins.tools)) {
+      if (!agentAllows(agent, name)) continue
+      if (list.some((item) => toolName(item) === name)) continue
+      list.push(pluginToolSchema(name, tool))
+    }
+    if (agentAllows(agent, "mcp")) {
+      for (const tool of mcp.tools) {
+        if (!agentAllows(agent, tool.exposedName)) continue
+        if (list.some((item) => toolName(item) === tool.exposedName)) continue
+        list.push(mcpToolSchema(tool))
+      }
+    }
+    return list
+  }
+
+  const pluginContext = (agent: AgentDefinition): ChatPluginContext => ({
+    hooks: plugins.hooks,
+    sessionID: inbox.info.id,
+    agent: agent.name,
+    baseURL: process.env.LITELLM_BASE_URL,
+    connection: "gate",
+    onEvent: (event) => runEvent(plugins, event),
+  })
+
   const renderInbound = (message: InboundMessage) => {
     emit(`[${message.fromName}] ${message.text}`)
   }
@@ -768,7 +870,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const runTool = (agent: AgentDefinition, depth: number) => async (call: Call): Promise<string> => {
+  const executeTool = (agent: AgentDefinition, depth: number) => async (call: Call): Promise<string> => {
     const name = call.function.name
     if (!agentAllows(agent, name)) {
       return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
@@ -781,6 +883,32 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       args = JSON.parse(call.function.arguments) as Record<string, unknown>
     } catch {
       return "오류: 도구 인자가 JSON이 아니다"
+    }
+    const mcpTool = mcp.tools.find((tool) => tool.exposedName === name)
+    if (mcpTool) {
+      if (!agentAllows(agent, "mcp")) return `오류: '${agent.name}' 역할은 MCP 도구를 쓸 수 없다`
+      if (hasPolicyDeny(inbox.info.id, "mcp") || hasPolicyDeny(inbox.info.id, name)) {
+        return `오류: 로컬 정책이 ${name} 도구를 금지한다`
+      }
+      if (!args || typeof args !== "object" || Array.isArray(args)) {
+        return "오류: 도구 인자가 객체가 아니다"
+      }
+      if (agent.ask.includes("mcp")) {
+        const answer = await askUser(
+          `MCP 도구 '${mcpTool.exposedName}'(${mcpTool.server})를 실행할까?\n계속하려면 yes, 거부하려면 no:`,
+        )
+        if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+          return `오류: 사용자가 MCP 도구 ${mcpTool.exposedName} 실행을 거부했다`
+        }
+      }
+      try {
+        const text = await mcp.call(name, args)
+        const clamped = clampOutput(text)
+        return clamped.text + (clamped.truncated ? "\n... (출력이 길어 잘렸다)" : "")
+      } catch (error) {
+        if (error instanceof McpError) return `오류: ${error.message}`
+        return `오류: MCP 도구 실행 실패: ${(error as Error).message ?? "알 수 없는 오류"}`
+      }
     }
     if (name === "plan") {
       if (agent.name !== "planner" || depth > 0) return "오류: plan 도구는 planner 역할에서만 쓸 수 있다"
@@ -809,7 +937,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         // 역할 저장 실패가 전환을 막지 않는다
       }
       emit(`에이전트: ${next.name} — ${next.description}`)
-      emit(`이 역할의 도구: ${toolsForAgent(next, 0).map(toolName).join(", ")}`)
+      emit(`이 역할의 도구: ${agentTools(next, 0).map(toolName).join(", ")}`)
       return "사용자가 구현 전환을 승인했다. orchestrator 역할로 전환했으므로 다음 사용자 지시를 기다려라."
     }
     if (name === "question") {
@@ -956,6 +1084,94 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await applyPatchTool(args.patchText)
     }
     return "오류: 알 수 없는 도구다"
+  }
+
+  /** 플러그인 훅을 먼저 통과시킨 뒤 내장 도구를 실행한다. */
+  const runTool = (agent: AgentDefinition, depth: number) => async (call: Call): Promise<string> => {
+    const name = call.function.name
+    const pluginTool = plugins.tools[name]
+    if (!agentAllows(agent, name)) {
+      return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
+    }
+    if (pluginTool) {
+      if (hasPolicyDeny(inbox.info.id, name)) return `오류: 로컬 정책이 ${name} 도구를 금지한다`
+      let args: Record<string, unknown>
+      try {
+        const parsed = JSON.parse(call.function.arguments) as unknown
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "오류: 도구 인자가 객체가 아니다"
+        args = parsed as Record<string, unknown>
+      } catch {
+        return "오류: 도구 인자가 JSON이 아니다"
+      }
+      const before = await runToolBefore(plugins, { tool: name, sessionID: inbox.info.id, callID: call.id }, args)
+      if (before.error) return before.error
+      let result: string
+      try {
+        const value = await pluginTool.execute(before.args, {
+          directory: cwd,
+          worktree: cwd,
+          sessionID: inbox.info.id,
+          agent: agent.name,
+          callID: call.id,
+          ask: async (request) => {
+            const target = request.patterns?.join(", ") || JSON.stringify(request.metadata ?? {})
+            const decision = await runPermissionAsk(plugins, {
+              sessionID: inbox.info.id,
+              agent: agent.name,
+              tool: name,
+              callID: call.id,
+              permission: request.permission ?? "edit",
+              patterns: request.patterns ?? [],
+              metadata: request.metadata ?? {},
+            })
+            if (decision === "deny") throw new Error("플러그인이 권한 요청을 거부했다")
+            if (decision === "allow") return
+            const answer = await askUser(
+              `플러그인 도구 '${name}'가 ${request.permission ?? "edit"} 권한을 요청한다.\n` +
+                `${target}\n계속하려면 yes, 거부하려면 no:`,
+            )
+            if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+              throw new Error("사용자가 플러그인 도구 실행을 거부했다")
+            }
+          },
+        })
+        result = clampOutput(pluginResult(value)).text
+      } catch (error) {
+        return `오류: ${(error as Error).message ?? "플러그인 도구 실행 실패"}`
+      }
+      return await runToolAfter(
+        plugins,
+        { tool: name, sessionID: inbox.info.id, callID: call.id, args: before.args },
+        result,
+      )
+    }
+
+    const hasBefore = plugins.hooks.some((hooks) => !!hooks["tool.execute.before"])
+    let hookArgs: Record<string, unknown> | null = null
+    if (hasBefore) {
+      try {
+        const parsed = JSON.parse(call.function.arguments) as unknown
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) hookArgs = parsed as Record<string, unknown>
+      } catch {
+        // 내장 도구가 같은 오류를 돌려주도록 훅 없이 진행한다.
+      }
+      if (hookArgs) {
+        const before = await runToolBefore(
+          plugins,
+          { tool: name, sessionID: inbox.info.id, callID: call.id },
+          hookArgs,
+        )
+        if (before.error) return before.error
+        hookArgs = before.args
+        call = { ...call, function: { ...call.function, arguments: JSON.stringify(hookArgs) } }
+      }
+    }
+    const result = await executeTool(agent, depth)(call)
+    return await runToolAfter(
+      plugins,
+      { tool: name, sessionID: inbox.info.id, callID: call.id, args: hookArgs ?? {} },
+      result,
+    )
   }
 
   const sendTo = async (to: string, text: string): Promise<string> => {
@@ -1305,8 +1521,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         : prompt.split("\n")[0]?.slice(0, 60) || "위임 작업"
 
     // 부모와 자식 역할의 공통 도구만 넘긴다. 권한은 넓어질 수 없고 좁아지기만 한다.
-    const parentTools = new Set(toolsForAgent(parent, depth, false).map(toolName))
-    const childTools = toolsForAgent(child, depth + 1, false).filter((tool) => parentTools.has(toolName(tool)))
+    const parentTools = new Set(agentTools(parent, depth, false).map(toolName))
+    const childTools = agentTools(child, depth + 1, false).filter((tool) => parentTools.has(toolName(tool)))
     const childSystem = [
       child.prompt,
       "",
@@ -1329,6 +1545,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         childTools,
         runTool(child, depth + 1),
         CHILD_MAX_ROUNDS,
+        undefined,
+        undefined,
+        pluginContext(child),
       )
       const text = result.text.trim()
       const firstLine = text.split("\n")[0]?.slice(0, 120) || "(결과 없음)"
@@ -1350,7 +1569,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const useModel = model ?? activeModel
       // 다른 모델로 보내는 요청에는 현재 모델의 추론 수준을 붙이지 않는다.
       const reasoning = useModel === activeModel ? (activeReasoning ?? undefined) : undefined
-      const user: Message = { role: "user", content: text }
+      const user: Message = await runChatMessage(
+        plugins,
+        { sessionID: inbox.info.id, agent: activeAgent.name, model: { providerID: "litellm-head", modelID: useModel } },
+        { role: "user" as const, content: text },
+      )
       // 시스템 프롬프트는 매 턴 현재 역할로 새로 넣고, 이력에는 남기지 않는다.
       const conversation = history.filter((message) => message.role !== "system")
       const before = conversation.length
@@ -1358,11 +1581,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
         [{ role: "system", content: activeAgent.prompt + skillPrompt() }, ...conversation, user],
-        toolsForAgent(activeAgent, 0),
+        agentTools(activeAgent, 0),
         runTool(activeAgent, 0),
         8,
         useModel,
         reasoning,
+        pluginContext(activeAgent),
       )
       const produced = result.messages.slice(1 + before)
       history = result.messages.slice(1)
@@ -1383,6 +1607,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       inbox.setStatus("idle")
       syncStatus("idle")
       await announceIdle()
+      await runEvent(plugins, { type: "session.idle", properties: { sessionID: inbox.info.id } })
     }
   }
 
@@ -1699,17 +1924,26 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       // 역할 저장 실패가 세션을 막지 않는다
     }
     emit(`에이전트: ${next.name} — ${next.description}`)
-    emit(`이 역할의 도구: ${toolsForAgent(next, 0).map(toolName).join(", ")}`)
+    emit(`이 역할의 도구: ${agentTools(next, 0).map(toolName).join(", ")}`)
   }
 
   const loadKnownModels = async (): Promise<string | null> => {
     if (knownModels) return null
+    const pluginModels = modelsFromPluginConfig(plugins.config)
     try {
       const list = await listModels(getGate())
-      knownModels = list.models
+      knownModels = mergeModelLists(list.models, pluginModels)
       modelsFromCache = list.source === "cache"
+      modelsFromPlugin = false
       return null
     } catch (error) {
+      // 게이트 목록을 못 받아도 플러그인 config 훅이 준 모델은 쓸 수 있다.
+      if (pluginModels.length > 0) {
+        knownModels = pluginModels
+        modelsFromCache = false
+        modelsFromPlugin = true
+        return null
+      }
       return error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
     }
   }
@@ -1731,6 +1965,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`${mark} ${model.id} — ${model.display} (수준 ${levels}${fallback})`)
       }
       if (modelsFromCache) emit("(게이트에 닿지 않아 마지막 캐시를 썼다)")
+      if (modelsFromPlugin) emit("(게이트에 닿지 않아 플러그인 설정의 모델 목록을 썼다)")
       emit("`/model <별칭> [수준]`으로 모델과 추론 수준을 바꾼다.")
       return
     }
@@ -1777,6 +2012,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     lineQueue?.close()
     saveHeld(heldName, held)
+    await runEvent(plugins, { type: "session.deleted", properties: { info: { id: inbox.info.id } } })
+    await mcp.close()
     await inbox.close()
     resolveClosed()
   }
@@ -1789,6 +2026,48 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const summary = todoSummary(todos)
     emit(`할 일: ${summary.done}/${summary.total} 완료${summary.active > 0 ? `, 진행 ${summary.active}` : ""}`)
     emitBlock(renderTodos(todos).join("\n"))
+  }
+
+  const pluginsCommand = (): void => {
+    if (plugins.files.length === 0 && plugins.skipped.length === 0 && plugins.errors.length === 0) {
+      emit("로드한 플러그인이 없다. .croakcode/plugins/*.js|ts 에 두면 된다.")
+      return
+    }
+    for (const file of plugins.files) emit(`플러그인: ${pluginName(file)} (${file})`)
+    const tools = Object.keys(plugins.tools).sort()
+    if (tools.length > 0) emit(`플러그인 도구: ${tools.join(", ")}`)
+    for (const skip of plugins.skipped) {
+      emit(`건너뜀: ${pluginName(skip.file)} (${skip.reason === "duplicate" ? "중복" : "프로젝트 신뢰 필요"})`)
+    }
+    for (const error of plugins.errors) emit(`오류: ${pluginName(error.file)} — ${error.message}`)
+    for (const hooks of plugins.hooks) {
+      const names = Object.keys(hooks).filter((key) => typeof hooks[key] === "function")
+      if (names.length > 0) emit(`훅: ${names.join(", ")}`)
+    }
+  }
+
+  const mcpCommand = (): void => {
+    if (
+      mcp.files.length === 0 &&
+      mcp.servers.length === 0 &&
+      mcp.skipped.length === 0 &&
+      mcp.configErrors.length === 0
+    ) {
+      emit("설정된 MCP 서버가 없다. .croakcode/mcp.json 또는 ~/.config/croakcode/mcp.json 에 두면 된다.")
+      return
+    }
+    for (const file of mcp.files) emit(`MCP 설정: ${file}`)
+    for (const server of mcp.servers) {
+      const reason = server.state === "failed" && server.error ? ` — ${server.error}` : ""
+      emit(`MCP ${server.state === "connected" ? "연결" : "실패"}: ${server.name} (${server.type}, 도구 ${server.tools})${reason}`)
+    }
+    const tools = mcp.tools.map((tool) => tool.exposedName).sort()
+    if (tools.length > 0) emit(`MCP 도구: ${tools.join(", ")}`)
+    for (const skip of mcp.skipped) {
+      emit(`건너뜀: ${skip.file} (${skip.reason === "untrusted" ? "프로젝트 신뢰 필요" : skip.reason})`)
+    }
+    for (const error of mcp.configErrors) emit(`설정 오류: ${error.file} — ${error.message}`)
+    for (const error of mcp.errors) emit(`오류: ${error.server} — ${error.message}`)
   }
 
   const skillsCommand = (name: string): void => {
@@ -1877,25 +2156,57 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       .filter(Boolean)
       .join("\n")
     try {
+      const compacting = await runSessionCompacting(plugins, { sessionID: inbox.info.id })
+      const system = compacting.prompt ?? ["너는 대화 압축기다. 간결한 한국어 요약만 출력한다.", ...compacting.context].join("\n\n")
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
         [
-          { role: "system", content: "너는 대화 압축기다. 간결한 한국어 요약만 출력한다." },
+          { role: "system", content: system },
           { role: "user", content: request },
         ],
         [],
         async () => "오류: 압축 중에는 도구를 쓰지 않는다",
+        undefined,
+        undefined,
+        undefined,
+        pluginContext(activeAgent),
       )
       const summary = result.text.trim().slice(0, 8_000)
       if (!summary) {
         emit("오류: 모델이 빈 요약을 돌려줬다.")
         return
       }
+      let autocontinue = true
+      try {
+        const baseURL = process.env.LITELLM_BASE_URL
+        autocontinue = await runAutocontinue(plugins, {
+          sessionID: inbox.info.id,
+          agent: activeAgent.name,
+          model: { providerID: "litellm-head", modelID: activeModel, id: activeModel },
+          provider: {
+            id: "litellm-head",
+            info: { id: "litellm-head", options: { baseURL } },
+            options: { baseURL },
+          },
+          message: {
+            id: `msg_${randomUUID()}`,
+            sessionID: inbox.info.id,
+            role: "user",
+            agent: activeAgent.name,
+            model: { providerID: "litellm-head", modelID: activeModel },
+          },
+          overflow: false,
+        })
+      } catch (error) {
+        emit(`(플러그인) 압축 자동 계속 판단에 실패해 기본값을 쓴다: ${(error as Error).message}`)
+      }
       redoStack.length = 0
       replaceHistory([
         { role: "user", content: `[이전 대화 요약]\n${summary}` },
-        { role: "assistant", content: "이전 대화 요약을 반영해 계속 진행한다." },
+        ...(autocontinue
+          ? [{ role: "assistant" as const, content: "이전 대화 요약을 반영해 계속 진행한다." }]
+          : []),
         ...recent,
       ])
       emit(`이전 대화 ${older.length}개를 요약하고 최근 ${recent.length}개를 남겼다.`)
@@ -1970,11 +2281,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           { role: "system", content: childSystem },
           { role: "user", content: prompt },
         ],
-        toolsForAgent(child, 1, false),
+        agentTools(child, 1, false),
         runTool(child, 1),
         CHILD_MAX_ROUNDS,
         model,
         model === activeModel ? (activeReasoning ?? undefined) : undefined,
+        pluginContext(child),
       )
       const text = result.text.trim()
       const messages: Message[] = [
@@ -2057,6 +2369,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const [command, ...rest] = trimmed.slice(1).split(/\s+/)
     const argText = trimmed.slice(1 + (command?.length ?? 0)).trim()
 
+    if (command) {
+      try {
+        const handled = await runCommandBefore(plugins, {
+          command,
+          sessionID: inbox.info.id,
+          arguments: argText,
+        })
+        if (handled !== null) {
+          for (const text of handled) emit(text)
+          return
+        }
+      } catch (error) {
+        emit(`오류: 플러그인 명령 처리에 실패했다: ${(error as Error).message}`)
+        return
+      }
+    }
+
     switch (command) {
       case "quit":
       case "exit":
@@ -2074,6 +2403,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("할 일: /todos — 세션의 할 일 목록 보기")
         emit("스킬: /skills [이름] — 설치된 스킬 보기")
         emit("명령: /commands — /init, /review 와 사용자 명령 목록을 본다")
+        emit("확장: /plugins — 로드한 플러그인과 도구, 건너뛴 프로젝트 플러그인을 본다")
+        emit("확장: /mcp — MCP 서버 연결 상태와 노출된 도구를 본다")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
         return
       case "commands":
@@ -2117,6 +2448,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "skills":
         skillsCommand(argText)
+        return
+      case "plugins":
+        pluginsCommand()
+        return
+      case "mcp":
+        mcpCommand()
         return
       case "peers":
         showPeers()

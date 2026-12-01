@@ -26,7 +26,7 @@ export const DEFAULT_AGENT = "orchestrator"
 /** 하위 에이전트에 넘기지 않는 세션 전용 도구(피어 메시징). */
 export const SESSION_ONLY_TOOLS = ["ListAgents", "SendMessage"]
 
-const READ_ONLY_DENY = ["write", "edit", "apply_patch", "shell", "task", "repo_clone"]
+const READ_ONLY_DENY = ["write", "edit", "apply_patch", "shell", "task", "repo_clone", "mcp"]
 
 export const AGENTS: readonly AgentDefinition[] = [
   {
@@ -64,7 +64,7 @@ export const AGENTS: readonly AgentDefinition[] = [
     name: "planner",
     description: "파일을 바꾸지 않고 구현 계획과 검증 기준을 세운다.",
     mode: "all",
-    deny: ["write", "edit", "apply_patch", "shell", "task", "repo_clone"],
+    deny: ["write", "edit", "apply_patch", "shell", "task", "repo_clone", "mcp"],
     ask: [],
     prompt: [
       "You are the planner agent. Work in the user's language. Respect existing permissions and project instructions;",
@@ -91,7 +91,7 @@ export const AGENTS: readonly AgentDefinition[] = [
     description: "편집과 셸 실행 전에 승인을 요청하는 개발자(위임 금지).",
     mode: "all",
     deny: ["task"],
-    ask: ["edit", "write", "apply_patch", "shell"],
+    ask: ["edit", "write", "apply_patch", "shell", "mcp"],
     prompt: [
       "You are the developer agent. Work in the user's language. Respect existing permissions and project instructions;",
       "do not circumvent policy. Never expose secrets. Implement and test the assigned task, requesting approval when",
@@ -103,7 +103,7 @@ export const AGENTS: readonly AgentDefinition[] = [
     name: "developer-restricted",
     description: "승인 후 편집만 하고 셸·위임은 쓰지 않는다.",
     mode: "all",
-    deny: ["shell", "task", "lsp"],
+    deny: ["shell", "task", "lsp", "mcp"],
     ask: ["edit", "write", "apply_patch"],
     prompt: [
       "You are the developer-restricted agent. Work in the user's language. Respect existing permissions and project",
@@ -116,7 +116,7 @@ export const AGENTS: readonly AgentDefinition[] = [
     name: "tester",
     description: "테스트를 실행하고 실패와 미검증 위험을 보고한다(편집 금지).",
     mode: "all",
-    deny: ["write", "edit", "apply_patch", "task"],
+    deny: ["write", "edit", "apply_patch", "task", "mcp"],
     ask: ["shell"],
     prompt: [
       "You are the tester. Work in the user's language and respect project instructions, approvals and the environment's",

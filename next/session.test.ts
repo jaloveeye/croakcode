@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startSession, type Session } from "./session"
@@ -12,6 +12,10 @@ import { loadTodos } from "./todo"
 
 let root = ""
 let prevConfigDir: string | undefined
+let prevDisablePlugins: string | undefined
+let prevTrustPlugins: string | undefined
+let prevDisableMcp: string | undefined
+let prevTrustMcp: string | undefined
 const opened: Session[] = []
 
 function output(sink: string[]) {
@@ -45,6 +49,14 @@ beforeEach(() => {
   process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS = "1"
   prevConfigDir = process.env.CROAK_CONFIG_DIR
   process.env.CROAK_CONFIG_DIR = join(root, "config")
+  prevDisablePlugins = process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS
+  prevTrustPlugins = process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+  process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = "1"
+  delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+  prevDisableMcp = process.env.CROAKCODE_DISABLE_GLOBAL_MCP
+  prevTrustMcp = process.env.CROAKCODE_TRUST_PROJECT_MCP
+  process.env.CROAKCODE_DISABLE_GLOBAL_MCP = "1"
+  delete process.env.CROAKCODE_TRUST_PROJECT_MCP
 })
 
 afterEach(async () => {
@@ -59,6 +71,14 @@ afterEach(async () => {
   delete process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS
   if (prevConfigDir === undefined) delete process.env.CROAK_CONFIG_DIR
   else process.env.CROAK_CONFIG_DIR = prevConfigDir
+  if (prevDisablePlugins === undefined) delete process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS
+  else process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = prevDisablePlugins
+  if (prevTrustPlugins === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+  else process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = prevTrustPlugins
+  if (prevDisableMcp === undefined) delete process.env.CROAKCODE_DISABLE_GLOBAL_MCP
+  else process.env.CROAKCODE_DISABLE_GLOBAL_MCP = prevDisableMcp
+  if (prevTrustMcp === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_MCP
+  else process.env.CROAKCODE_TRUST_PROJECT_MCP = prevTrustMcp
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -1342,5 +1362,440 @@ describe("task delegation", () => {
     const toolsLine = output.split("\n").findLast((line) => line.startsWith("이 역할의 도구:")) ?? ""
     expect(toolsLine).toContain("write")
     expect(toolsLine).not.toContain("task")
+  })
+})
+
+describe("plugins", () => {
+  function install(source: string): string {
+    const dir = join(root, ".croakcode", "plugins")
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, "session-plugin.js")
+    writeFileSync(file, source)
+    return file
+  }
+
+  test("신뢰한 프로젝트 플러그인의 도구를 모델 도구로 노출하고 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        tool: {
+          echo: {
+            description: "메아리",
+            args: { text: { type: "string" } },
+            async execute(args, context) { return args.text + ":" + context.directory },
+          },
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) => (index === 0 ? tool("echo", { text: "헬로" }) : textEvents("끝")))
+    const session = await openWith("plugin-tool", out, { gate })
+
+    await session.handleLine("에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("echo")
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("plan")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe(`헬로:${root}`)
+    expect(out.join("")).toContain("끝")
+  })
+
+  test("플러그인 도구의 ctx.ask는 사용자 승인을 받고 거부하면 실패한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        tool: {
+          guarded: {
+            args: { text: { type: "string" } },
+            async execute(args, context) {
+              await context.ask({ permission: "edit", patterns: ["문서.hwp"] })
+              return "승인됨:" + args.text
+            },
+          },
+        },
+      })
+    `)
+    const prompts: string[] = []
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("guarded", { text: "문서" }) : textEvents("끝"),
+    )
+    const session = await openWith("plugin-ask", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "yes"
+      },
+    })
+
+    await session.handleLine("문서를 고쳐줘")
+
+    expect(prompts.join("\n")).toContain("문서.hwp")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("승인됨:문서")
+  })
+
+  test("command.execute.before가 처리한 슬래시 명령은 내장 처리로 넘기지 않는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "command.execute.before": async (input, output) => {
+          if (input.command === "net-off") output.parts.push({ type: "text", text: "인터넷 도구를 껐습니다." })
+        },
+      })
+    `)
+    const out: string[] = []
+    const session = await openWith("plugin-command", out, { gate: scriptGate([], () => []) })
+
+    await session.handleLine("/net-off")
+
+    expect(out.join("")).toContain("인터넷 도구를 껐습니다.")
+    expect(out.join("")).not.toContain("알 수 없는 명령")
+  })
+
+  test("신뢰하지 않는 프로젝트 플러그인은 import하지 않고 경고한다", async () => {
+    const marker = join(root, "plugin-imported")
+    process.env.PLUGIN_SESSION_MARKER = marker
+    install(`
+      import { writeFileSync } from "node:fs"
+      writeFileSync(process.env.PLUGIN_SESSION_MARKER, "yes")
+      export const server = async () => ({})
+    `)
+    const out: string[] = []
+    await openWith("plugin-untrusted", out, { gate: scriptGate([], () => []) })
+
+    expect(existsSync(marker)).toBe(false)
+    expect(out.join("")).toContain("신뢰하지 않는 프로젝트 플러그인 1개를 건너뛰었다")
+    delete process.env.PLUGIN_SESSION_MARKER
+  })
+
+  test("permission.ask 훅이 allow면 사용자에게 묻지 않고 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "permission.ask": async (_input, output) => { output.status = "allow" },
+        tool: {
+          guarded: {
+            args: { text: { type: "string" } },
+            async execute(args, context) {
+              await context.ask({ permission: "edit", patterns: ["문서.hwp"] })
+              return "승인됨:" + args.text
+            },
+          },
+        },
+      })
+    `)
+    const prompts: string[] = []
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("guarded", { text: "문서" }) : textEvents("끝"),
+    )
+    const session = await openWith("plugin-permission-allow", [], {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "no"
+      },
+    })
+
+    await session.handleLine("문서를 고쳐줘")
+
+    expect(prompts).toHaveLength(0)
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("승인됨:문서")
+  })
+
+  test("chat.message 훅이 바꾼 사용자 본문을 모델 요청에 쓴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "chat.message": async (input, output) => {
+          output.parts[0].text = output.parts[0].text + " (" + input.agent + ")"
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const session = await openWith("plugin-chat-message", [], {
+      gate: scriptGate(bodies, () => textEvents("응답")),
+    })
+
+    await session.handleLine("원래 질문")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.content).toBe("원래 질문 (orchestrator)")
+  })
+
+  test("event 훅이 토큰 사용량이 담긴 메시지 이벤트와 종료 이벤트를 받는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    const log = join(root, "events.jsonl")
+    process.env.PLUGIN_EVENT_LOG = log
+    install(`
+      import { appendFileSync } from "node:fs"
+      export const server = async () => ({
+        event: async ({ event }) => {
+          appendFileSync(process.env.PLUGIN_EVENT_LOG, JSON.stringify(event) + "\\n")
+        },
+      })
+    `)
+    const events = [
+      { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+      {
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: 12,
+          completion_tokens: 3,
+          prompt_tokens_details: { cached_tokens: 2 },
+          completion_tokens_details: { reasoning_tokens: 1 },
+        },
+      },
+    ]
+    const session = await openWith("plugin-events", [], { gate: scriptGate([], () => events) })
+
+    await session.handleLine("안녕")
+
+    const seen = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; properties: Record<string, any> })
+    expect(seen.some((event) => event.type === "message.updated" && event.properties.info?.role === "assistant")).toBe(true)
+    const finish = seen.find(
+      (event) =>
+        event.type === "message.part.updated" && event.properties.part?.type === "step-finish",
+    )
+    expect(finish?.properties.part.tokens).toEqual({
+      input: 12,
+      output: 3,
+      reasoning: 1,
+      cache: { read: 2, write: 0 },
+    })
+    expect(seen.at(-1)?.type).toBe("session.idle")
+    delete process.env.PLUGIN_EVENT_LOG
+  })
+
+  test("compacting 훅의 추가 맥락과 autocontinue=false를 압축에 반영한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "experimental.session.compacting": async (_input, output) => {
+          output.context.push("플러그인이 넣은 맥락")
+        },
+        "experimental.compaction.autocontinue": async (_input, output) => {
+          output.enabled = false
+        },
+      })
+    `)
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = Array.from({ length: 12 }, (_, index) =>
+      index % 2 === 0
+        ? { role: "user", content: `질문 ${index / 2 + 1}` }
+        : { role: "assistant", content: `답변 ${(index + 1) / 2}` },
+    )
+    const session = await openWith("plugin-compact", out, {
+      gate: scriptGate(bodies, () => textEvents("요약")),
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("/compact")
+
+    expect(bodies[0]?.messages[0]?.content).toContain("플러그인이 넣은 맥락")
+    expect(replaced.at(-1)).toHaveLength(5)
+    expect(replaced.at(-1)?.[1]?.role).toBe("user")
+  })
+
+  test("config 훅이 추가한 모델은 게이트 목록이 없어도 /model 에서 쓸 수 있다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        config: async (config) => {
+          config.provider["litellm-head"].models.cfg = {
+            name: "설정 모델",
+            variants: { low: {}, high: { reasoningEffort: "high" } },
+            limit: { context: 2048, output: 256 },
+          }
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), [], true)
+    const session = await openWith("plugin-models", out, { gate })
+
+    await session.handleLine("/model")
+    let text = out.join("")
+    expect(text).toContain("cfg — 설정 모델 (수준 low|high)")
+    expect(text).toContain("플러그인 설정의 모델 목록을 썼다")
+
+    out.length = 0
+    await session.handleLine("/model cfg high")
+    expect(out.join("")).toContain("모델: cfg (high)")
+
+    await session.handleLine("안녕")
+    expect(bodies[0]?.model).toBe("cfg")
+    expect(bodies[0]?.reasoning_effort).toBe("high")
+  })
+
+  test("/plugins는 로드한 플러그인과 도구를 보여준다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        tool: { echo: { args: {}, async execute() { return "ok" } } },
+      })
+    `)
+    const out: string[] = []
+    const session = await openWith("plugin-list", out, { gate: scriptGate([], () => []) })
+
+    await session.handleLine("/plugins")
+
+    expect(out.join("")).toContain("플러그인: session-plugin")
+    expect(out.join("")).toContain("플러그인 도구: echo")
+  })
+})
+
+describe("mcp", () => {
+  function install(): void {
+    const dir = join(root, ".croakcode")
+    mkdirSync(dir, { recursive: true })
+    const script = join(root, "fake-mcp.mjs")
+    writeFileSync(
+      script,
+      `
+import { createInterface } from "node:readline"
+function send(message) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n") }
+const rl = createInterface({ input: process.stdin })
+rl.on("line", (line) => {
+  if (!line.trim()) return
+  const message = JSON.parse(line)
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } })
+    return
+  }
+  if (message.method === "notifications/initialized") return
+  if (message.method === "tools/list") {
+    send({ id: message.id, result: { tools: [{ name: "echo", description: "메아리", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } })
+    return
+  }
+  if (message.method === "tools/call") {
+    send({ id: message.id, result: { content: [{ type: "text", text: message.params.arguments.text }] } })
+    return
+  }
+  if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "unknown" } })
+})
+rl.on("close", () => process.exit(0))
+`,
+    )
+    writeFileSync(
+      join(dir, "mcp.json"),
+      JSON.stringify({
+        servers: {
+          demo: { type: "local", command: [process.execPath, script], timeout: 5000 },
+        },
+      }),
+    )
+  }
+
+  test("신뢰한 프로젝트 MCP 도구를 모델에 노출하고 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-tool", out, { gate })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("demo_echo")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("헬로")
+    expect(out.join("")).toContain("끝")
+
+    out.length = 0
+    await session.handleLine("/mcp")
+    expect(out.join("")).toContain("MCP 연결: demo (local, 도구 1)")
+    expect(out.join("")).toContain("MCP 도구: demo_echo")
+  })
+
+  test("MCP를 금지한 역할에는 도구를 노출하지 않는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, () => textEvents("끝"))
+    const session = await openWith("mcp-tester", out, { gate, agent: "tester" })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("demo_echo")
+    expect(names(bodies[0] ?? { messages: [] })).toContain("shell")
+  })
+
+  test("MCP 승인이 필요한 역할은 사용자 확인을 거친다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-developer", out, {
+      gate,
+      agent: "developer",
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "no"
+      },
+    })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("demo_echo")
+    expect(prompts[0]).toContain("MCP 도구 'demo_echo'")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toContain("거부했다")
+  })
+
+  test("MCP 승인을 수락하면 도구를 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-developer-yes", out, {
+      gate,
+      agent: "developer",
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "yes"
+      },
+    })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(prompts[0]).toContain("MCP 도구 'demo_echo'")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("헬로")
+    expect(out.join("")).toContain("끝")
+  })
+
+  test("신뢰하지 않는 프로젝트 MCP 설정은 건너뛰고 알린다", async () => {
+    install()
+    const out: string[] = []
+    const session = await openWith("mcp-untrusted", out, { gate: scriptGate([], () => []) })
+
+    expect(out.join("")).toContain("신뢰하지 않는 프로젝트 MCP 설정 1개를 건너뛰었다")
+    out.length = 0
+    await session.handleLine("/mcp")
+    expect(out.join("")).toContain("건너뜀:")
+    expect(out.join("")).toContain("프로젝트 신뢰 필요")
   })
 })

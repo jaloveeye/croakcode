@@ -13,6 +13,7 @@ let root = ""
 let server: ReturnType<typeof Bun.serve> | null = null
 let baseUrl = ""
 let handle: (request: Request, body: any, url: URL) => Response | Promise<Response>
+let prevDisableMcp: string | undefined
 const calls: { path: string; body: any; authorization: string | null }[] = []
 
 const json = (data: unknown, status = 200): Response =>
@@ -68,6 +69,8 @@ beforeEach(() => {
   process.env.XDG_RUNTIME_DIR = join(root, "run")
   process.env.CROAK_TOOL_POLICY_FILE = join(root, "tool-policy.json")
   delete process.env.CROAKCODE_ADMIN_POLICY_FILE
+  prevDisableMcp = process.env.CROAKCODE_DISABLE_GLOBAL_MCP
+  process.env.CROAKCODE_DISABLE_GLOBAL_MCP = "1"
 })
 
 afterEach(() => {
@@ -79,6 +82,8 @@ afterEach(() => {
   delete process.env.XDG_DATA_HOME
   delete process.env.XDG_RUNTIME_DIR
   delete process.env.CROAK_TOOL_POLICY_FILE
+  if (prevDisableMcp === undefined) delete process.env.CROAKCODE_DISABLE_GLOBAL_MCP
+  else process.env.CROAKCODE_DISABLE_GLOBAL_MCP = prevDisableMcp
   rmSync(root, { recursive: true, force: true })
 })
 

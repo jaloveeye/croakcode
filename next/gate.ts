@@ -2,6 +2,7 @@ import { createHash, createPublicKey, verify as verifySignature, type KeyObject 
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { accessToken, configDir, load as loadAuthSession, type AuthSession } from "./auth"
+import { mergePluginHeaders } from "./plugins"
 
 const CLIENT_VERSION = "0.1.0"
 const AGENT = "dev-safe"
@@ -23,7 +24,14 @@ const ENV_ALLOWLIST = [
 type Identity = { sid: string; rid: string }
 
 export type Gate = {
-  post(route: string, body: unknown, identity: Identity, timeoutMs: number): Promise<Response>
+  post(
+    route: string,
+    body: unknown,
+    identity: Identity,
+    timeoutMs: number,
+    /** 플러그인이 추가한 헤더. 보호 헤더는 mergePluginHeaders가 버린다. */
+    headers?: Record<string, string>,
+  ): Promise<Response>
   /** 로그인 토큰이 필요한 읽기 요청(모델 목록 등). */
   get?(route: string, timeoutMs: number): Promise<Response>
   publicKey: KeyObject
@@ -219,19 +227,27 @@ export function openGate(): Gate {
     return token
   }
 
-  const post = async (route: string, body: unknown, identity: Identity, timeoutMs: number): Promise<Response> => {
+  const post = async (
+    route: string,
+    body: unknown,
+    identity: Identity,
+    timeoutMs: number,
+    headers?: Record<string, string>,
+  ): Promise<Response> => {
     const url = routeUrl(origin, route)
     const token = await freshToken()
+    const values: Record<string, string> = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "x-croak-session": identity.sid,
+      "x-croak-agent": AGENT,
+      "x-croak-run": identity.rid,
+      "x-croak-client-version": CLIENT_VERSION,
+    }
+    mergePluginHeaders(values, headers)
     const init: RequestInit & { tls?: { ca?: string } } = {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        "x-croak-session": identity.sid,
-        "x-croak-agent": AGENT,
-        "x-croak-run": identity.rid,
-        "x-croak-client-version": CLIENT_VERSION,
-      },
+      headers: values,
       body: JSON.stringify(body),
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
