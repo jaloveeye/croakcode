@@ -2065,6 +2065,32 @@ rl.on("close", () => process.exit(0))
     expect(out.join("")).toContain("끝")
   })
 
+  test("연결한 MCP 서버 상태를 사이드바 상태에 싣는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const session = await startSession({
+      name: "mcp-sidebar",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate: textGate("응답"),
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    expect(statuses.at(-1)?.mcp).toEqual([{ name: "demo", state: "connected", tools: 1 }])
+  })
+
   test("MCP를 금지한 역할에는 도구를 노출하지 않는다", async () => {
     process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
     install()

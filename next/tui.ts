@@ -63,6 +63,7 @@ export type Status = {
   cwd?: string
   usage?: TokenUsage
   contextLimit?: number
+  mcp?: Array<{ name: string; state: "connected" | "failed"; tools: number }>
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
@@ -178,6 +179,7 @@ export function createTui(
     viewer: null as Viewer | null,
     whichKey: null as { scroll: number } | null,
     sidebar: false,
+    sidebarScroll: 0,
     mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
@@ -228,6 +230,17 @@ export function createTui(
     lines.push({ text: "Context", bold: true })
     lines.push({ text: `${tokens.toLocaleString()} tokens`, muted: true })
     lines.push({ text: `${s.contextLimit ? Math.round((tokens / s.contextLimit) * 100) : 0}% used`, muted: true })
+    if (s.mcp && s.mcp.length > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "MCP", bold: true })
+      for (const server of s.mcp) {
+        const state = server.state === "connected" ? `Connected (${server.tools})` : "Failed"
+        lines.push({ text: `${server.name} ${state}`, muted: true })
+      }
+    }
+    lines.push({ text: "" })
+    lines.push({ text: "LSP", bold: true })
+    lines.push({ text: "LSPs will activate as files are read", muted: true })
     if (s.todos && s.todos.total > 0) {
       lines.push({ text: "" })
       lines.push({ text: "Todo", bold: true })
@@ -331,10 +344,13 @@ export function createTui(
       if (state.sidebar) {
         const lines = sidebarLines()
         const contentRows = Math.max(0, height - 2)
+        state.sidebarScroll = clamp(state.sidebarScroll, 0, Math.max(0, lines.length - contentRows))
         for (let i = 1; i < rows.length; i++) {
           const index = i - 1
           const side =
-            index >= contentRows ? { text: `${keybinds.sidebar_toggle} 닫기`, muted: true } : lines[index]
+            index >= contentRows
+              ? { text: `${keybinds.sidebar_toggle} 닫기`, muted: true }
+              : lines[state.sidebarScroll + index]
           rows[i] = composeSidebar(side, rows[i] ?? "", sideWidth)
         }
       }
@@ -525,6 +541,7 @@ export function createTui(
         return
       case "sidebar_toggle":
         state.sidebar = !state.sidebar
+        state.sidebarScroll = 0
         schedule()
         return
       case "which_key_toggle":
@@ -567,10 +584,13 @@ export function createTui(
     const button = Number(match[1])
     if (button !== 64 && button !== 65) return true
     const amount = 3
+    const x = Number(match[2])
     if (state.whichKey) {
       state.whichKey.scroll += button === 64 ? -amount : amount
     } else if (state.viewer) {
       state.viewer.scroll += button === 64 ? -amount : amount
+    } else if (state.sidebar && x <= sidebarColumns(state.width)) {
+      state.sidebarScroll = Math.max(0, state.sidebarScroll + (button === 64 ? -amount : amount))
     } else {
       state.logScroll = Math.max(0, state.logScroll + (button === 64 ? amount : -amount))
     }

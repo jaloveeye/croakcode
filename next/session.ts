@@ -784,6 +784,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       cwd,
       usage: lastUsage ?? undefined,
       contextLimit: contextLimit(activeModel) ?? undefined,
+      mcp: mcp.servers.map((server) => ({ name: server.name, state: server.state, tools: server.tools })),
     })
   }
 
