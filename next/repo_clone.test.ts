@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validateReadTarget } from "./fsafe"
@@ -9,6 +9,7 @@ import {
   parseRemoteRepository,
   repoCachePath,
   repoClone,
+  repoLockPath,
   RepoCloneError,
   validateRepoBranch,
   type GitResult,
@@ -34,7 +35,7 @@ function ok(stdout = ""): GitResult {
   return { code: 0, stdout, stderr: "" }
 }
 
-function fakeGit(options: { remote: string; branch?: string; failClone?: boolean }) {
+function fakeGit(options: { remote: string; branch?: string; remoteHead?: string; failClone?: boolean }) {
   const calls: { args: string[]; cwd: string }[] = []
   let branch = options.branch ?? "main"
   const run: GitRunner = async (args, cwd) => {
@@ -48,6 +49,9 @@ function fakeGit(options: { remote: string; branch?: string; failClone?: boolean
     if (args[0] === "config") return ok(`${options.remote}\n`)
     if (args[0] === "rev-parse") return ok("abcdef1234567890\n")
     if (args[0] === "symbolic-ref" && args[1] === "--quiet") return ok(`${branch}\n`)
+    if (args[0] === "symbolic-ref" && args[1] === "refs/remotes/origin/HEAD") {
+      return ok(`${options.remoteHead ?? "refs/remotes/origin/main"}\n`)
+    }
     if (args[0] === "symbolic-ref") return ok("refs/remotes/origin/main\n")
     if (args[0] === "checkout") {
       branch = args[2]
@@ -216,14 +220,97 @@ describe("repo_clone", () => {
 
   test("오래된 캐시 잠금은 제거하고 진행한다", async () => {
     const cacheDir = tempDir()
+    const lockRoot = tempDir()
     const reference = parseRemoteRepository("owner/repo")
-    const lockDir = `${repoCachePath(reference, cacheDir)}.lock`
+    const lockDir = repoLockPath(repoCachePath(reference, cacheDir), lockRoot)
     mkdirSync(lockDir, { recursive: true })
-    writeFileSync(join(lockDir, "owner"), "stale")
     utimesSync(lockDir, new Date(0), new Date(0))
     const git = fakeGit({ remote: reference.remote })
-    expect(await repoClone({ repository: "owner/repo" }, { cacheDir, run: git.run })).toContain("Status: cloned")
+    expect(
+      await repoClone({ repository: "owner/repo" }, { cacheDir, lock: { dir: lockRoot }, run: git.run }),
+    ).toContain("Status: cloned")
     expect(existsSync(lockDir)).toBe(false)
+  })
+
+  test("오래된 breaker가 남아 있어도 잠금을 회수한다", async () => {
+    const cacheDir = tempDir()
+    const lockRoot = tempDir()
+    const reference = parseRemoteRepository("owner/repo")
+    const lockDir = repoLockPath(repoCachePath(reference, cacheDir), lockRoot)
+    const breaker = `${lockDir}.breaker`
+    mkdirSync(lockDir, { recursive: true })
+    mkdirSync(breaker)
+    utimesSync(lockDir, new Date(0), new Date(0))
+    utimesSync(breaker, new Date(0), new Date(0))
+    const git = fakeGit({ remote: reference.remote })
+    expect(
+      await repoClone(
+        { repository: "owner/repo" },
+        { cacheDir, lock: { dir: lockRoot, baseDelayMs: 5 }, run: git.run },
+      ),
+    ).toContain("Status: cloned")
+    expect(existsSync(breaker)).toBe(false)
+  })
+
+  test("잠금은 저장소 캐시 밖에 두고 meta.json과 heartbeat를 만든 뒤 해제한다", async () => {
+    const cacheDir = tempDir()
+    const reference = parseRemoteRepository("owner/repo")
+    const localPath = repoCachePath(reference, cacheDir)
+    const lockDir = repoLockPath(localPath, join(cacheDir, ".locks"))
+    const git = fakeGit({ remote: reference.remote })
+    let meta: { token?: unknown; pid?: unknown; hostname?: unknown } | undefined
+    let heartbeat = false
+    const run: GitRunner = async (args, cwd) => {
+      if (args[0] === "clone") {
+        heartbeat = existsSync(join(lockDir, "heartbeat"))
+        try {
+          meta = JSON.parse(readFileSync(join(lockDir, "meta.json"), "utf8"))
+        } catch {
+          meta = undefined
+        }
+      }
+      return git.run(args, cwd)
+    }
+    await repoClone({ repository: "owner/repo" }, { cacheDir, run })
+    expect(lockDir.startsWith(localPath)).toBe(false)
+    expect(heartbeat).toBe(true)
+    expect(typeof meta?.token).toBe("string")
+    expect(meta?.pid).toBe(process.pid)
+    expect(typeof meta?.hostname).toBe("string")
+    expect(existsSync(lockDir)).toBe(false)
+  })
+
+  test("활성 잠금이 있으면 기다리다가 timeout으로 실패하고 git을 실행하지 않는다", async () => {
+    const cacheDir = tempDir()
+    const reference = parseRemoteRepository("owner/repo")
+    const lockRoot = join(cacheDir, ".locks")
+    const lockDir = repoLockPath(repoCachePath(reference, cacheDir), lockRoot)
+    mkdirSync(lockDir, { recursive: true })
+    writeFileSync(join(lockDir, "heartbeat"), "")
+    const git = fakeGit({ remote: reference.remote })
+    await expect(
+      repoClone(
+        { repository: "owner/repo" },
+        { cacheDir, run: git.run, lock: { dir: lockRoot, timeoutMs: 60, baseDelayMs: 5, maxDelayMs: 10 } },
+      ),
+    ).rejects.toThrow("갱신 중")
+    expect(git.calls).toHaveLength(0)
+  })
+
+  test("갱신은 로컬 브랜치보다 origin/HEAD를 먼저 따른다", async () => {
+    const cacheDir = tempDir()
+    const reference = parseRemoteRepository("owner/repo")
+    const git = fakeGit({
+      remote: reference.remote,
+      branch: "feature",
+      remoteHead: "refs/remotes/origin/main",
+    })
+    expect(await repoClone({ repository: "owner/repo" }, { cacheDir, run: git.run })).toContain("Status: cloned")
+    expect(await repoClone({ repository: "owner/repo", refresh: true }, { cacheDir, run: git.run })).toContain(
+      "Status: refreshed",
+    )
+    expect(git.calls.some((call) => call.args.join(" ") === "reset --hard origin/main")).toBe(true)
+    expect(git.calls.some((call) => call.args.join(" ") === "reset --hard origin/feature")).toBe(false)
   })
 
   test("커스텀 GitHub 베이스도 캐시를 재사용한다", async () => {

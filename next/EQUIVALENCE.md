@@ -118,10 +118,15 @@ MCP 결과에 `isError: true`가 있으면 본문을 검색 결과로 쓰지 않
 거부하며, SSH config 별칭처럼 의도적으로 해석되지 않는 호스트만 `CROAKCODE_ALLOW_UNRESOLVED_REPO_CLONE=1`로
 허용한다. HTTPS 원격은 확인한 공인 IP를 `http.curloptResolve`로 고정하고 리다이렉트를 끄므로, 확인 후 다시
 DNS를 조회하는 rebinding을 막는다. SSH/git 프로토콜과 명시적 프록시 설정에는 이 고정이 적용되지 않아 잔여 위험이
-남는다. 캐시는 같은 경로 동시 호출을 프로세스 간 디렉터리 잠금으로 직렬화하며, 오래된 잠금은 회수한다.
-캐시 루트와 하위 디렉터리 권한은 기존 디렉터리까지 0700으로 낮춘다. `refresh=true` 또는 브랜치 불일치 때
-fetch/checkout/reset으로 갱신한다. 복제한 파일은 `read`/`glob`/`grep`에서 절대 경로로 읽을 수 있지만
-`.git` 내부와 `.env`·자격 증명·클라우드 설정 계열 비밀 경로는 거부한다.
+남는다. 캐시는 같은 경로 동시 호출을 `repo-clone:<localPath>` 키의 SHA-1 전역 잠금(`dataDir()/locks`)으로
+직렬화한다. 잠금은 `meta.json`(token/pid/hostname)과 `heartbeat`를 두고 60초 stale·5분 대기·지수 백오프를 쓰며,
+`.breaker`로 오래된 잠금 회수자를 하나로 제한하고 소유자 토큰이 맞을 때만 해제한다. 캐시 경로는 Windows 콜론
+문제와 `host:port`/`host/port` 충돌을 피하려고 host를 URL 인코딩해 저장하고(업스트림의 `:` 분해와 의도적 차이),
+clone은 임시 디렉터리에서 성공한 뒤 rename한다(실패 시 부분 캐시 방지). 캐시 루트와 하위 디렉터리 권한은 기존
+디렉터리까지 0700으로 낮춘다. `refresh=true` 또는 브랜치 불일치 때 fetch/checkout/reset으로 갱신하며, reset
+대상은 업스트림과 같이 요청 브랜치 → `origin/HEAD` → 현재 브랜치 → `HEAD` 순서다. 복제한 파일은
+`read`/`glob`/`grep`에서 절대 경로로 읽을 수 있지만 `.git` 내부와 `.env`·자격 증명·클라우드 설정 계열 비밀
+경로는 거부한다.
 
 `lsp`는 파일 확장자에 맞는 고정 서버(typescript-language-server, pyright-langserver, gopls, rust-analyzer,
 clangd, lua-language-server, vscode-*-language-server, yaml-language-server)를 띄워 정의/참조/hover/문서·워크스페이스
@@ -277,7 +282,7 @@ resources/prompts는 아직 지원하지 않는다.
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **338 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속 단위 |
+| `bun run test:next` | **342 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·세션·TUI·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -290,8 +295,9 @@ resources/prompts는 아직 지원하지 않는다.
    `question`/`plan`/`websearch`/`repo_clone`/`lsp`/`repo_overview`를 session에 노출한다(session 한정,
    permit·경로/크기/결과/명령 제한). `apply_patch`는 upstream 형식과 컨텍스트 탐색을 따르며 이동/삭제도 지원한다.
    LSP 서버 설정 파일·확장자 자동 감지와 PATH 탐색, 프로젝트 루트 마커까지 완료. MCP 서버 일반화
-   (local stdio·원격 Streamable HTTP 도구·`/mcp`·프로젝트 신뢰)까지 완료. 남음: MCP OAuth·레거시 SSE·
-   resources/prompts, upstream `repo_clone`의 잠금·캐시 세부 동작 정렬.
+   (local stdio·원격 Streamable HTTP 도구·`/mcp`·프로젝트 신뢰)까지 완료. `repo_clone` 잠금·캐시 세부 동작도
+   업스트림과 정렬했다(전역 SHA-1 잠금, meta/heartbeat, breaker stale 회수, `origin/HEAD` 우선 reset). 남음:
+   MCP OAuth·레거시 SSE·resources/prompts.
 2. **세션 관리**: `resume --last/--list/--session/--fork`, `session timeline [--tree]` 완료. run 이력 재개와 기존 croakcode DB
    (`session`/`message`/`part`) 읽기·가져오기 포함. 메시지 단위 분기 트리와 기존 DB로의 쓰기(양방향 호환)는 남음.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
