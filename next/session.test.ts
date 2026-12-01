@@ -1214,6 +1214,43 @@ describe("thinking", () => {
   })
 })
 
+describe("tui status", () => {
+  test("세션 정보와 thinking/agent 변경을 사이드바 상태에 싣는다", async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const session = await startSession({
+      name: "sidebar",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    const first = statuses[statuses.length - 1]!
+    expect(first.sessionId).toBe(session.id)
+    expect(first.agent).toBe("orchestrator")
+    expect(first.cwd).toBe(root)
+    expect(first.thinking).toBe("hide")
+    expect(first.todos).toEqual({ total: 0, done: 0, active: 0 })
+    expect(first.todoItems).toEqual([])
+
+    await session.handleLine("/thinking")
+    expect(statuses[statuses.length - 1]!.thinking).toBe("show")
+
+    await session.handleLine("/agents planner")
+    expect(statuses[statuses.length - 1]!.agent).toBe("planner")
+  })
+})
+
 describe("question", () => {
   test("질문 도구가 선택지를 보여주고 사용자 응답을 도구 결과로 돌려준다", async () => {
     const bodies: CapturedBody[] = []

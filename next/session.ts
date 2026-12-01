@@ -762,8 +762,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       activity: activity ?? (inbox.info.status === "busy" ? "busy" : "idle"),
       peers,
       todos: todoSummary(todos),
+      todoItems: todos.map((todo) => ({ status: todo.status, content: todo.content })),
       model: activeModel,
       reasoning: activeReasoning ?? undefined,
+      agent: activeAgent.name,
+      thinking: thinkingMode,
+      sessionId: inbox.info.id,
+      cwd,
     })
   }
 
@@ -1564,6 +1569,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const progress = summary.active > 0 ? `, 진행 ${summary.active}` : ""
     emit(`(할 일 ${summary.done}/${summary.total} 완료${progress})`)
     if (next.length > 0) emitBlock(renderTodos(next).join("\n"))
+    syncStatus()
     return `할 일 ${next.length}개를 저장했다. 완료 ${summary.done}개, 진행 중 ${summary.active}개.\n${JSON.stringify(next, null, 2)}`
   }
 
@@ -1985,6 +1991,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     thinkingMode = nextThinkingMode(thinkingMode)
     saveSettings({ inbound, thinking: thinkingMode })
     emit(`사고 표시: ${thinkingMode === "show" ? "펼침" : "접힘"}`)
+    syncStatus()
   }
 
   const loginCommand = async (codeText: string): Promise<void> => {
@@ -2128,6 +2135,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     emit(`에이전트: ${next.name} — ${next.description}`)
     emit(`이 역할의 도구: ${agentTools(next, 0).map(toolName).join(", ")}`)
+    syncStatus()
   }
 
   const loadKnownModels = async (): Promise<string | null> => {

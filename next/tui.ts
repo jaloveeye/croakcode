@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Session } from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
@@ -52,12 +53,33 @@ export type Status = {
   activity: "idle" | "busy"
   peers: number
   todos?: { done: number; total: number }
+  todoItems?: Array<{ status: string; content: string }>
   model?: string
   reasoning?: string
+  agent?: string
+  thinking?: "show" | "hide"
+  sessionId?: string
+  cwd?: string
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
 type LogLine = { text: string; diff: boolean }
+type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
+
+const SIDEBAR_MAX = 42
+const SIDEBAR_MIN = 16
+
+function sidebarColumns(width: number): number {
+  const room = Math.max(1, width - 8)
+  return Math.min(SIDEBAR_MAX, room, Math.max(SIDEBAR_MIN, Math.floor(width * 0.45)))
+}
+
+function compactPath(path: string): string {
+  const home = homedir()
+  if (home && path === home) return "~"
+  if (home && path.startsWith(`${home}/`)) return `~${path.slice(home.length)}`
+  return path
+}
 
 export type TuiOptions = {
   /** stash JSONL 파일 경로. 없으면 전역 데이터 디렉터리를 쓴다. */
@@ -152,6 +174,7 @@ export function createTui(
     stash: loadStash(stashFile),
     viewer: null as Viewer | null,
     whichKey: null as { scroll: number } | null,
+    sidebar: false,
     mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
@@ -179,11 +202,58 @@ export function createTui(
     return lines
   }
 
+  const sidebarLines = (): SidebarLine[] => {
+    const s = state.status
+    const lines: SidebarLine[] = [{ text: s.name, bold: true }]
+    if (s.sessionId) lines.push({ text: s.sessionId, muted: true })
+    lines.push({ text: "" })
+    lines.push({ text: "Session", bold: true })
+    if (s.model) lines.push({ text: `model    ${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` })
+    if (s.agent) lines.push({ text: `agent    ${s.agent}` })
+    lines.push({ text: `inbound  ${s.inbound}` })
+    lines.push({ text: `peers    ${s.peers}` })
+    if (s.thinking) lines.push({ text: `thinking ${s.thinking === "show" ? "show" : "hide"}` })
+    if (s.cwd) {
+      lines.push({ text: "" })
+      lines.push({ text: "Workspace", bold: true })
+      lines.push({ text: compactPath(s.cwd) })
+    }
+    if (s.todos && s.todos.total > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "Todo", bold: true })
+      lines.push({ text: `${s.todos.done}/${s.todos.total} done` })
+      for (const todo of s.todoItems ?? []) {
+        const mark =
+          todo.status === "completed"
+            ? "[x]"
+            : todo.status === "in_progress"
+              ? "[~]"
+              : todo.status === "cancelled"
+                ? "[-]"
+                : "[ ]"
+        lines.push({ text: `${mark} ${todo.content}`, muted: todo.status !== "in_progress" })
+      }
+    }
+    return lines
+  }
+
+  const composeSidebar = (side: SidebarLine | undefined, main: string, columns: number): string => {
+    const inner = Math.max(0, columns - 1)
+    const text = truncate(side ? ` ${side.text}` : "", inner)
+    const padded = text + " ".repeat(Math.max(0, inner - displayWidth(text)))
+    if (!state.color) return `${padded}│${main}`
+    const fg = side?.bold ? state.theme.barName : state.theme.barText
+    const style = `${BG(state.theme.barBg)}${side?.bold ? BOLD : ""}${side?.muted ? DIM : ""}${FG(fg)}`
+    return `${style}${padded}${RESET}${BG(state.theme.barBg)}${FG(state.theme.barText)}│${RESET}${main}`
+  }
+
   const draw = () => {
     if (state.closed) return
     const { width, height } = state
     state.width = width
     state.height = height
+    const sideWidth = state.sidebar ? sidebarColumns(width) : 0
+    const mainWidth = Math.max(1, width - sideWidth)
     const rows: string[] = []
 
     const s = state.status
@@ -236,18 +306,28 @@ export function createTui(
       const visible = state.log.slice(start, end)
       for (let i = 0; i < bodyHeight; i++) {
         const line = visible[i]
-        rows.push(renderLine(line?.text ?? "", width, state.color, line?.diff ?? false, state.theme))
+        rows.push(renderLine(line?.text ?? "", mainWidth, state.color, line?.diff ?? false, state.theme))
       }
       const promptText = "> "
-      const room = Math.max(0, width - displayWidth(promptText))
+      const room = Math.max(0, mainWidth - displayWidth(promptText))
       const input = truncate(state.input, room)
       const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
       rows.push(`${prompt}${input}`)
       const attached = state.session?.attachments().length ?? 0
       const attachRaw = attached > 0 ? ` · 이미지 ${attached}` : ""
       rows.push(
-        `${DIM}${truncate(` Enter 전송${attachRaw} · /help · PgUp/PgDn·휠 스크롤 · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+C`, width)}${RESET}`,
+        `${DIM}${truncate(` Enter 전송${attachRaw} · /help · PgUp/PgDn·휠 스크롤 · ${keybinds.sidebar_toggle} 사이드바 · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+C`, mainWidth)}${RESET}`,
       )
+      if (state.sidebar) {
+        const lines = sidebarLines()
+        const contentRows = Math.max(0, height - 2)
+        for (let i = 1; i < rows.length; i++) {
+          const index = i - 1
+          const side =
+            index >= contentRows ? { text: `${keybinds.sidebar_toggle} 닫기`, muted: true } : lines[index]
+          rows[i] = composeSidebar(side, rows[i] ?? "", sideWidth)
+        }
+      }
     }
 
     while (rows.length < height) rows.push("")
@@ -256,7 +336,7 @@ export function createTui(
     if (!state.viewer && !state.whichKey) {
       const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
-      const col = Math.min(width, displayWidth("> ") + displayWidth(before) + 1)
+      const col = Math.min(width, sideWidth + displayWidth("> ") + displayWidth(before) + 1)
       write(`${ESC}${inputRow};${col}H`)
     } else {
       write(`${ESC}${height};1H`)
@@ -432,6 +512,10 @@ export function createTui(
         return
       case "display_thinking":
         void state.session?.handleLine("/thinking")
+        return
+      case "sidebar_toggle":
+        state.sidebar = !state.sidebar
+        schedule()
         return
       case "which_key_toggle":
         state.whichKey = state.whichKey ? null : { scroll: 0 }

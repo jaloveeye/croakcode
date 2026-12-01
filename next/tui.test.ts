@@ -56,14 +56,16 @@ function harness(
     stashFile?: string
     readClipboard?: () => { mime: string; data: string; size: number; filename?: string } | null
     config?: TuiConfig
+    width?: number
+    height?: number
   } = {},
 ): Harness {
   const stdin = new PassThrough()
   const chunks: string[] = []
   const out = new PassThrough()
   const stashFile = options.stashFile ?? join(tmpdir(), `croak-tui-stash-${randomUUID()}.jsonl`)
-  ;(out as unknown as { columns: number }).columns = 40
-  ;(out as unknown as { rows: number }).rows = 10
+  ;(out as unknown as { columns: number }).columns = options.width ?? 40
+  ;(out as unknown as { rows: number }).rows = options.height ?? 10
   out.on("data", (b: Buffer) => chunks.push(b.toString("utf8")))
   const tui = createTui(
     stdin as unknown as NodeJS.ReadStream,
@@ -398,6 +400,89 @@ describe("tui 설정", () => {
     open.send("x")
     await sleep(30)
     expect(open.screen().lastIndexOf(">")).toBeGreaterThan(-1)
+  })
+})
+
+describe("tui 사이드바", () => {
+  const status = {
+    sessionId: "s-1234",
+    agent: "orchestrator",
+    cwd: "/work/project",
+    model: "croak",
+    reasoning: "low",
+    inbound: "hold",
+    peers: 2,
+    thinking: "hide" as const,
+    todos: { done: 1, total: 3 },
+    todoItems: [
+      { status: "completed", content: "끝난 일" },
+      { status: "in_progress", content: "하는 일" },
+      { status: "pending", content: "남은 일" },
+    ],
+  }
+
+  test("Ctrl+B 로 사이드바를 열어 세션·작업 공간·할 일을 보여준다", async () => {
+    open = harness({ width: 100, height: 20 })
+    open.tui.setStatus(status)
+    await sleep(30)
+    expect(open.frame()).not.toContain("Workspace")
+
+    open.send("\x02") // Ctrl+B
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("s-1234")
+    expect(frame).toContain("Session")
+    expect(frame).toContain("model    croak/low")
+    expect(frame).toContain("agent    orchestrator")
+    expect(frame).toContain("thinking hide")
+    expect(frame).toContain("Workspace")
+    expect(frame).toContain("/work/project")
+    expect(frame).toContain("Todo")
+    expect(frame).toContain("1/3 done")
+    expect(frame).toContain("[x] 끝난 일")
+    expect(frame).toContain("[~] 하는 일")
+    expect(frame).toContain("[ ] 남은 일")
+    expect(frame).toContain("ctrl+b 닫기")
+    expect(frame).toContain("│")
+  })
+
+  test("다시 누르면 사이드바를 닫는다", async () => {
+    open = harness({ width: 100, height: 20 })
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).toContain("Session")
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).not.toContain("Session")
+  })
+
+  test("열린 사이드바는 상태 변경을 즉시 반영한다", async () => {
+    open = harness({ width: 100, height: 20 })
+    open.tui.setStatus(status)
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).toContain("agent    orchestrator")
+
+    open.tui.setStatus({ agent: "planner", thinking: "show", todos: { done: 2, total: 3 } })
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("agent    planner")
+    expect(frame).toContain("thinking show")
+    expect(frame).toContain("2/3 done")
+  })
+
+  test("사이드바 토글 키는 설정으로 바꿀 수 있다", async () => {
+    open = harness({
+      width: 100,
+      height: 20,
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), sidebar_toggle: "ctrl+g" } },
+    })
+    open.send("\x02") // 기본 Ctrl+B 는 더 이상 열지 않는다
+    await sleep(30)
+    expect(open.frame()).not.toContain("Session")
+    open.send("\x07") // Ctrl+G
+    await sleep(30)
+    expect(open.frame()).toContain("Session")
   })
 })
 

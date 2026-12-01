@@ -168,6 +168,18 @@ def main():
         check("beta 가 peer 2 로 인식", "2 peers" in screen_beta, screen_beta[-200:])
         check("색상 코드(배경) 적용", "\x1b[48;5;24m" in beta.buf)
 
+        print("[1b] alpha 사이드바")
+        alpha.send("\x02")  # Ctrl+B
+        time.sleep(0.4)
+        alpha.read(0.3)
+        side = alpha.screen()
+        check("사이드바 세션 섹션", "Session" in side, side[-300:])
+        check("사이드바 작업 공간", "Workspace" in side and work in side, side[-300:])
+        check("사이드바 닫기 힌트", "ctrl+b 닫기" in side, side[-300:])
+        alpha.send("\x02")
+        time.sleep(0.3)
+        alpha.read(0.2)
+
         print("[2] alpha -> beta 전송")
         alpha.send("/send beta 한글 메시지 전체 뷰어 확인\r")
         time.sleep(0.6)

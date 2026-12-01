@@ -235,7 +235,7 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 | 풀스크린 대화 UI | 자체 풀스크린(상태줄·로그·입력줄) | △ 단순 |
 | 모델/에이전트 전환 | `/agents`로 에이전트 전환(모델 전환 없음) | △ |
 | thinking 모드 | `reasoning_content`/`reasoning` 스트림을 모아 `(사고: 제목)` 헤더로 표시하고, `/thinking` 또는 `display_thinking` 키바인드(기본 `none`)로 본문 펼침/접힘을 전환한다. 선택은 설정 파일에 유지된다 | △ 스트리밍 표시 없음 |
-| 사이드바 | 없음 | ✗ |
+| 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫는다. 세션 id·모델/수준·에이전트·수신 규칙·피어·thinking, 작업 디렉터리, 할 일 목록을 보여주고 상태 변경을 즉시 반영한다 | △ 컨텍스트/수정 파일/MCP/LSP 섹션 없음 |
 | which-key | Ctrl+Alt+K(설정 가능)로 모든 키바인드와 설명을 전체화면 패널에 표시. ↑/↓·j/k·PgUp/PgDn 스크롤, q/esc/토글 키로 닫기 | ✅ |
 | diff 뷰어 | `/diff [--staged] [경로...]` — git diff를 전체화면 뷰어로 열고 추가/삭제/헌크 줄에 색상 적용 | △ |
 | 편집 컨텍스트 | `write`·`edit`·`apply_patch` 결과에 파일 경로·요약과 바뀐 줄 앞뒤 3줄 unified diff(최대 120줄/64KiB)를 붙이고 TUI에 추가/삭제 색상으로 표시 | △ |
@@ -300,8 +300,8 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **423 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트 단위 |
-| `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) |
+| `bun run test:next` | **428 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트 단위 |
+| `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
 
@@ -327,8 +327,8 @@ OAuth와 레거시 SSE는 아직 지원하지 않는다.
 5. **TUI 동등**: 모델/에이전트 전환, 상태줄 모델·수준 표시, 압축, undo/redo, 공유(외부 업로드 거부)/export 완료.
    `/diff` 뷰어, 프롬프트 stash(Ctrl+S/P/O), 이미지 첨부(`/image`, Ctrl+V), 편집 도구 diff 컨텍스트,
    `tui.json` 테마/키바인드 설정, `themes/*.json` 사용자 테마(업스트림 `defs`+`theme` 형식),
-   마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`)까지
-   완료. 남음: 마우스 선택/복사, 사이드바 등 화면 구성.
+   마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`),
+   사이드바(Ctrl+B)까지 완료. 남음: 마우스 선택/복사, 사이드바 컨텍스트/수정 파일/MCP/LSP 섹션.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/
    permission.ask/command/tool 훅, experimental.compacting/autocontinue, 플러그인 도구, config 모델 목록 반영) 완료.
