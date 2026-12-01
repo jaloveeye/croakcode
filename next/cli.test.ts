@@ -182,12 +182,23 @@ function startServer(mode: Mode): void {
         } else if (scenario === "shellDenied") {
           ok = content.includes("허용되지 않은 명령")
         } else if (scenario === "applyPatch") {
-          ok = content.includes("패치를 적용했다") && content.includes("추가 1")
+          ok =
+            content.includes("패치를 적용했다") &&
+            content.includes("추가 1") &&
+            content.includes("+++ b/" + PATCHED_FILE) &&
+            content.includes("+patched by tool")
         } else if (scenario === "applyPatchEscape") {
           ok = content.includes("밖은 허용되지 않는다")
+        } else if (scenario === "write") {
+          ok = content.includes("파일을 썼다") && content.includes("+++ b/OUT.md") && content.includes("+written by tool")
+        } else if (scenario === "edit") {
+          ok =
+            content.includes("곳을 바꿨다") &&
+            content.includes("--- a/EDIT.md") &&
+            content.includes("-alpha beta alpha") &&
+            content.includes("+alpha BETA alpha")
         } else {
-          const expected =
-            scenario === "write" ? "파일을 썼다" : scenario === "writeEnv" ? "오류" : scenario === "edit" ? "곳을 바꿨다" : README_MARKER
+          const expected = scenario === "writeEnv" ? "오류" : README_MARKER
           ok = content.includes(expected)
         }
         if (!ok && !content.startsWith("오류:")) return new Response("bad tool content", { status: 400 })

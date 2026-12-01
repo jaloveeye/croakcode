@@ -87,6 +87,7 @@ import {
   type PluginConfig,
 } from "./plugins"
 import { applyPatch, parsePatch } from "./patch"
+import { diffContext, patchContext } from "./edit-context"
 import {
   agentAllows,
   canDelegate,
@@ -706,6 +707,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     else options.output.write(`${line}\n`)
   }
 
+  /** 편집 도구가 만든 diff 를 TUI 에서는 추가/삭제 색상으로 보여준다. */
+  const emitDiff = (text: string) => {
+    if (!text) return
+    const block = text.split("\n")
+    lines.push(...block)
+    if (options.tui?.writeDiff) options.tui.writeDiff(text)
+    else if (options.tui) {
+      for (const line of block) options.tui.writeLine(line)
+    } else options.output.write(block.map((line) => `${line}\n`).join(""))
+  }
+
   let lineQueue: LineQueue | null = null
   let pendingQuestion: ((answer: string) => void) | null = null
 
@@ -1263,8 +1275,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
     if (!filePath) return "오류: filePath가 비어 있다"
     if (typeof content !== "string") return "오류: content가 문자열이 아니다"
+    let abs: string
     try {
-      validateWriteTarget(cwd, filePath, content)
+      abs = validateWriteTarget(cwd, filePath, content)
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -1276,8 +1289,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
+      let before = ""
+      try {
+        before = readFileBounded(abs)
+      } catch {
+        // 새 파일이거나 읽을 수 없는 기존 파일이면 컨텍스트 없이 쓴다.
+      }
       const bytes = writeFileBounded(cwd, filePath, content)
-      return `파일을 썼다: ${filePath} (${bytes} bytes)`
+      const context = diffContext(filePath, before, content)
+      if (context) emitDiff(context)
+      return `파일을 썼다: ${filePath} (${bytes} bytes)${context ? `\n\n${context}` : ""}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -1290,8 +1311,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (typeof oldString !== "string" || oldString.length === 0) return "오류: oldString이 비어 있거나 문자열이 아니다"
     if (typeof newString !== "string") return "오류: newString이 문자열이 아니다"
     if (replaceAll !== undefined && typeof replaceAll !== "boolean") return "오류: replaceAll은 boolean이어야 한다"
+    let abs: string
     try {
-      validateWriteTarget(cwd, filePath, "")
+      abs = validateWriteTarget(cwd, filePath, "")
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -1304,8 +1326,22 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
+      let before = ""
+      try {
+        before = readFileBounded(abs)
+      } catch {
+        // 읽기 상한을 넘는 파일은 editFileBounded 가 먼저 거부한다.
+      }
       const count = editFileBounded(cwd, filePath, oldString, newString, replaceAll === true)
-      return `${count}곳을 바꿨다: ${filePath}`
+      let after = ""
+      try {
+        after = readFileBounded(abs)
+      } catch {
+        // 결과가 읽기 상한을 넘어도 편집 자체는 성공으로 돌려준다.
+      }
+      const context = diffContext(filePath, before, after)
+      if (context) emitDiff(context)
+      return `${count}곳을 바꿨다: ${filePath}${context ? `\n\n${context}` : ""}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -1473,8 +1509,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const applyPatchTool = async (rawPatch: unknown): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "apply_patch")) return "오류: 로컬 정책이 apply_patch 도구를 금지한다"
     if (typeof rawPatch !== "string" || rawPatch.trim().length === 0) return "오류: patchText가 비어 있다"
+    let hunks: ReturnType<typeof parsePatch>
     try {
-      parsePatch(rawPatch)
+      hunks = parsePatch(rawPatch)
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -1487,7 +1524,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     try {
       const result = applyPatch(cwd, rawPatch)
-      return `패치를 적용했다: 추가 ${result.added.length}, 수정 ${result.modified.length}, 삭제 ${result.deleted.length}, 이동 ${result.moved.length}`
+      const context = patchContext(hunks)
+      if (context) emitDiff(context)
+      return `패치를 적용했다: 추가 ${result.added.length}, 수정 ${result.modified.length}, 삭제 ${result.deleted.length}, 이동 ${result.moved.length}${context ? `\n\n${context}` : ""}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }

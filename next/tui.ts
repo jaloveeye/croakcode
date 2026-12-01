@@ -56,6 +56,7 @@ export type Status = {
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
+type LogLine = { text: string; diff: boolean }
 
 export type TuiOptions = {
   /** stash JSONL 파일 경로. 없으면 전역 데이터 디렉터리를 쓴다. */
@@ -97,6 +98,8 @@ function saveStash(file: string, entries: string[]): void {
 export type Tui = {
   /** 출력 라인을 로그에 추가하고 다시 그린다. */
   writeLine(line: string): void
+  /** diff 블록을 추가/삭제 색상으로 로그에 추가한다. 없으면 writeLine 으로 대체한다. */
+  writeDiff?(text: string): void
   setStatus(patch: Partial<Status>): void
   /** 주기적으로 상태를 갱신할 공급자를 등록한다(피어 수 등). */
   setStatusProvider(fn: () => Partial<Status>): void
@@ -120,7 +123,7 @@ export function createTui(
     width: stdout.columns || 80,
     height: stdout.rows || 24,
     status: { ...initial } as Status,
-    log: [] as string[],
+    log: [] as LogLine[],
     input: "",
     cursor: 0,
     history: [] as string[],
@@ -135,8 +138,8 @@ export function createTui(
 
   const write = (s: string) => stdout.write(s)
 
-  const addLog = (line: string) => {
-    state.log.push(line)
+  const addLog = (line: string, diff = false) => {
+    state.log.push({ text: line, diff })
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
     schedule()
   }
@@ -181,7 +184,8 @@ export function createTui(
       const start = Math.max(0, state.log.length - bodyHeight)
       const visible = state.log.slice(start)
       for (let i = 0; i < bodyHeight; i++) {
-        rows.push(renderLine(visible[i] ?? "", width, state.color, false))
+        const line = visible[i]
+        rows.push(renderLine(line?.text ?? "", width, state.color, line?.diff ?? false))
       }
       const promptText = "> "
       const room = Math.max(0, width - displayWidth(promptText))
@@ -481,6 +485,9 @@ export function createTui(
   return {
     writeLine(line: string) {
       addLog(line)
+    },
+    writeDiff(text: string) {
+      for (const line of text.split("\n")) addLog(line, true)
     },
     setStatus(patch: Partial<Status>) {
       Object.assign(state.status, patch)

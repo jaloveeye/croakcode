@@ -338,4 +338,18 @@ describe("tui 색상", () => {
     expect(screen).toContain("\x1b[38;5;203m-삭제\x1b[0m")
     expect(screen).toContain("\x1b[38;5;81m@@ -1 +1 @@\x1b[0m")
   })
+
+  test("writeDiff 로 들어온 도구 diff 도 색상으로 렌더링된다", async () => {
+    process.env.FORCE_COLOR = "1"
+    delete process.env.NO_COLOR
+    open = harness()
+    open.tui.writeDiff(
+      ["--- a/file.txt", "+++ b/file.txt", "@@ -1,2 +1,2 @@", " keep", "-old", "+new"].join("\n"),
+    )
+    await sleep(30)
+    const screen = open.screen()
+    expect(screen).toContain("\x1b[38;5;114m+new\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;203m-old\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;81m@@ -1,2 +1,2 @@\x1b[0m")
+  })
 })
