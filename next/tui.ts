@@ -6,7 +6,9 @@ import { dataDir } from "./paths"
 import {
   EDITOR_ACTIONS,
   VIEWER_ACTIONS,
+  WHICH_KEY_ACTIONS,
   keyFromSequence,
+  keybindActions,
   loadTuiConfig,
   matchAction,
   resolveTheme,
@@ -149,6 +151,7 @@ export function createTui(
     historyIdx: -1,
     stash: loadStash(stashFile),
     viewer: null as Viewer | null,
+    whichKey: null as { scroll: number } | null,
     mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
@@ -164,6 +167,16 @@ export function createTui(
     state.log.push({ text: line, diff })
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
     schedule()
+  }
+
+  const whichKeyLines = (): string[] => {
+    const lines: string[] = []
+    for (const entry of keybindActions()) {
+      const binding = keybinds[entry.action]
+      if (!binding || binding.trim().toLowerCase() === "none") continue
+      lines.push(`${binding.padEnd(18)} ${entry.description}`)
+    }
+    return lines
   }
 
   const draw = () => {
@@ -192,7 +205,19 @@ export function createTui(
       rows.push(`${REVERSE}${truncate(leftRaw, width)}${" ".repeat(gap)}${rightRaw}${RESET}`)
     }
 
-    if (state.viewer) {
+    if (state.whichKey) {
+      const lines = whichKeyLines()
+      const bodyHeight = height - 3
+      state.whichKey.scroll = clamp(state.whichKey.scroll, 0, Math.max(0, lines.length - bodyHeight))
+      const title = truncate(" which-key — 키바인드", width)
+      rows.push(state.color ? `${BOLD}${FG(state.theme.title)}${title}${RESET}` : `${BOLD}${title}${RESET}`)
+      for (let i = 0; i < bodyHeight; i++) {
+        rows.push(renderLine(lines[state.whichKey.scroll + i] ?? "", width, state.color, false, state.theme))
+      }
+      rows.push(
+        `${DIM}${truncate(` ${keybinds.which_key_toggle} 닫기 · ↑/↓ j/k · PgUp/PgDn 스크롤`, width)}${RESET}`,
+      )
+    } else if (state.viewer) {
       const v = state.viewer
       const bodyHeight = height - 3
       v.scroll = clamp(v.scroll, 0, Math.max(0, v.lines.length - bodyHeight))
@@ -228,7 +253,7 @@ export function createTui(
     while (rows.length < height) rows.push("")
     const frame = rows.slice(0, height).map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
     write(`${HOME}${CLEAR}${frame}`)
-    if (!state.viewer) {
+    if (!state.viewer && !state.whichKey) {
       const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
       const col = Math.min(width, displayWidth("> ") + displayWidth(before) + 1)
@@ -405,6 +430,10 @@ export function createTui(
       case "session_unshare":
         void state.session?.handleLine("/unshare")
         return
+      case "which_key_toggle":
+        state.whichKey = state.whichKey ? null : { scroll: 0 }
+        schedule()
+        return
       case "image_paste":
         attachClipboard()
         return
@@ -441,7 +470,9 @@ export function createTui(
     const button = Number(match[1])
     if (button !== 64 && button !== 65) return true
     const amount = 3
-    if (state.viewer) {
+    if (state.whichKey) {
+      state.whichKey.scroll += button === 64 ? -amount : amount
+    } else if (state.viewer) {
       state.viewer.scroll += button === 64 ? -amount : amount
     } else {
       state.logScroll = Math.max(0, state.logScroll + (button === 64 ? amount : -amount))
@@ -514,10 +545,80 @@ export function createTui(
     schedule()
   }
 
+  const handleWhichKeyKey = (sequence: string) => {
+    if (!state.whichKey) return
+    const action = matchAction(keyFromSequence(sequence), keybinds, WHICH_KEY_ACTIONS)
+    switch (action) {
+      case "which_key_toggle":
+      case "which_key_close":
+        state.whichKey = null
+        return
+      case "which_key_scroll_down":
+        state.whichKey.scroll += 1
+        return
+      case "which_key_scroll_up":
+        state.whichKey.scroll -= 1
+        return
+      case "which_key_page_down":
+        state.whichKey.scroll += state.height - 3
+        return
+      case "which_key_page_up":
+        state.whichKey.scroll -= state.height - 3
+        return
+      default:
+        return
+    }
+  }
+
+  const handleWhichKeyText = (text: string) => {
+    while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      // 패널에서는 ESC 한 번으로 닫는다.
+      if (text === "\x1b") {
+        handleWhichKeyKey(text)
+        text = ""
+        continue
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
+      const m = ESC_RE.exec(text)
+      if (m && m.index === 0) {
+        handleWhichKeyKey(m[0])
+        text = text.slice(m[0].length)
+        continue
+      }
+      if (text[0] === "\x1b") {
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleWhichKeyKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
+        handleWhichKeyKey("\x1b")
+        text = text.slice(1)
+        continue
+      }
+      const ch = text[0] as string
+      text = text.slice(1)
+      handleWhichKeyKey(ch)
+    }
+    schedule()
+  }
+
   const onData = (chunk: Buffer) => {
     if (state.closed) return
     let text = pending + chunk.toString("utf8")
     pending = ""
+    if (state.whichKey) {
+      handleWhichKeyText(text)
+      return
+    }
     if (state.viewer) {
       handleViewerText(text)
       return

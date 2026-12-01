@@ -350,6 +350,23 @@ describe("tui 설정", () => {
     expect(open.session.lines).toEqual(["/share", "/unshare"])
   })
 
+  test("which-key 패널은 설정된 키바인드를 보여주고 q 로 닫힌다", async () => {
+    open = harness()
+    open.send("\x1b\x0b") // Ctrl+Alt+K
+    await sleep(30)
+    let frame = open.frame()
+    expect(frame).toContain("which-key")
+    expect(frame).toContain("세션을 중단하고")
+    expect(frame).toContain("ctrl+c")
+    expect(frame).toContain("ctrl+alt+k 닫기")
+
+    open.send("q")
+    await sleep(30)
+    frame = open.frame()
+    expect(frame).not.toContain("which-key")
+    expect(frame).toContain("> ")
+  })
+
   test("뷰어 닫기 키도 설정으로 바꿀 수 있다", async () => {
     open = harness({
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), viewer_close: "x" } },

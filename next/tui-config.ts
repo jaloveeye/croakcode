@@ -201,6 +201,12 @@ const KEYBIND_DEFINITIONS = {
   messages_page_down: { default: "pagedown", description: "로그를 한 페이지 아래로 스크롤한다" },
   session_share: { default: "none", description: "세션 공유를 요청한다(외부 업로드는 거부된다)" },
   session_unshare: { default: "none", description: "세션 공유 해제를 요청한다" },
+  which_key_toggle: { default: "ctrl+alt+k", description: "which-key 키바인드 패널을 열고 닫는다" },
+  which_key_close: { default: "escape,q", description: "which-key 패널을 닫는다" },
+  which_key_scroll_up: { default: "up,k", description: "which-key 패널을 한 줄 위로 스크롤한다" },
+  which_key_scroll_down: { default: "down,j", description: "which-key 패널을 한 줄 아래로 스크롤한다" },
+  which_key_page_up: { default: "pageup", description: "which-key 패널을 한 페이지 위로 스크롤한다" },
+  which_key_page_down: { default: "pagedown", description: "which-key 패널을 한 페이지 아래로 스크롤한다" },
   image_paste: { default: "ctrl+v", description: "클립보드 이미지를 첨부한다" },
   stash_save: { default: "ctrl+s", description: "현재 입력을 stash에 보관한다" },
   stash_pop: { default: "ctrl+p", description: "마지막 stash를 복원한다" },
@@ -220,6 +226,9 @@ export const EDITOR_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter(
 ) as KeybindAction[]
 export const VIEWER_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter((action) =>
   action.startsWith("viewer_"),
+) as KeybindAction[]
+export const WHICH_KEY_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter((action) =>
+  action.startsWith("which_key_"),
 ) as KeybindAction[]
 
 export function keybindActions(): Array<{ action: KeybindAction; default: string; description: string }> {
@@ -264,6 +273,19 @@ const KEY_ALIASES: Record<string, string> = {
   plus: "+",
 }
 
+const MODIFIER_ORDER = ["ctrl", "alt", "shift", "meta", "super"]
+
+function canonicalModifiers(parts: string[]): string[] {
+  const mods = parts.map((part) =>
+    part === "control" ? "ctrl" : part === "opt" ? "alt" : part === "cmd" || part === "command" ? "super" : part,
+  )
+  return [...new Set(mods)].sort((a, b) => {
+    const ai = MODIFIER_ORDER.indexOf(a)
+    const bi = MODIFIER_ORDER.indexOf(b)
+    return (ai === -1 ? MODIFIER_ORDER.length : ai) - (bi === -1 ? MODIFIER_ORDER.length : bi)
+  })
+}
+
 export function normalizeKeyToken(token: string): string {
   const value = token.trim().toLowerCase()
   if (!value) return ""
@@ -271,7 +293,7 @@ export function normalizeKeyToken(token: string): string {
   const parts = value.split("+").filter(Boolean)
   if (parts.length <= 1) return KEY_ALIASES[value] ?? value
   const key = parts[parts.length - 1]!
-  const mods = parts.slice(0, -1).map((part) => (part === "control" ? "ctrl" : part === "opt" ? "alt" : part))
+  const mods = canonicalModifiers(parts.slice(0, -1))
   return [...mods, KEY_ALIASES[key] ?? key].join("+")
 }
 
@@ -323,7 +345,7 @@ export function keyFromSequence(sequence: string): string {
     return sequence.toLowerCase()
   }
   if (sequence.startsWith("\x1b") && sequence.length === 2) {
-    return `alt+${keyFromSequence(sequence[1]!)}`
+    return normalizeKeyToken(`alt+${keyFromSequence(sequence[1]!)}`)
   }
   return sequence
 }

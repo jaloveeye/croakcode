@@ -48,6 +48,7 @@ describe("tui-config 키바인드", () => {
   test("키 표기를 정규화하고 여러 키를 나눈다", () => {
     expect(parseKeybind("Ctrl+S, alt+x")).toEqual(["ctrl+s", "alt+x"])
     expect(parseKeybind("esc")).toEqual(["escape"])
+    expect(parseKeybind("alt+ctrl+k")).toEqual(["ctrl+alt+k"])
     expect(parseKeybind("none")).toEqual([])
   })
 
@@ -56,6 +57,7 @@ describe("tui-config 키바인드", () => {
     expect(keyFromSequence("\x1b[D")).toBe("left")
     expect(keyFromSequence("\x1b[5~")).toBe("pageup")
     expect(keyFromSequence("\x1bx")).toBe("alt+x")
+    expect(keyFromSequence("\x1b\x0b")).toBe("ctrl+alt+k")
     expect(keyFromSequence("\r")).toBe("enter")
     expect(keyFromSequence("A")).toBe("shift+a")
     expect(keyFromSequence(" ")).toBe("space")
