@@ -79,7 +79,7 @@
 | `lsp` | ✗ | △ 확장자·설정 자동 감지, PATH 탐색, 프로젝트 루트 마커, permit, 정의/참조/hover/심볼/구현/호출 계층 | △ |
 | `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
 | `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
-| MCP 서버 일반 도구·리소스·프롬프트 | ✗ | △ local stdio·원격 Streamable HTTP/레거시 SSE·OAuth, `/mcp [auth\|logout\|read\|prompt]`, MCP 프롬프트를 `/<이름>`으로 실행 | △ |
+| MCP 서버 일반 도구·리소스·프롬프트 | ✗ | △ local stdio·원격 Streamable HTTP/레거시 SSE·OAuth, `/mcp [auth\|logout\|reconnect\|read\|prompt]`, MCP 프롬프트를 `/<이름>`으로 실행 | △ |
 | `repo_overview` | ✗ | △ cwd 내 로컬 디렉터리 요약·`/overview` | △ |
 | `repo_clone` | ✗ | △ 원격 git 관리 캐시·read/glob/grep 절대 경로 | △ |
 | — | — | `ListAgents`, `SendMessage`(신규) | ＋ 신규 |
@@ -189,9 +189,14 @@ MCP 호출은 croak-gate의 도구 permit 대상이 아니다. 플러그인 도�
 호출마다 사용자 승인을 받는다. 세션 정책에서 `mcp` 또는 노출된 도구 이름으로 막을 수도 있다.
 원격 서버는 Streamable HTTP를 먼저 시도하고 실패하면 레거시 SSE(`event: endpoint` + 메시지 POST + 스트림 응답)로
 폴백한다. OAuth는 401 시 `needs_auth`로 표시하고 `/mcp auth <서버>`로 PKCE(S256)·동적 클라이언트 등록·
-로컬 콜백(기본 `127.0.0.1:19876/mcp/oauth/callback`)을 수행한다. 토큰·클라이언트·토큰 endpoint는
-configDir의 `mcp-auth.json`(mode 600, 서버 URL 함께 저장)에 두고 URL이 바뀌면 재사용하지 않는다.
-만료 60초 전 또는 401에서 refresh token으로 한 번 갱신하며, `/mcp logout <서버>`로 지운다.
+로컬 콜백(기본 `127.0.0.1:19876/mcp/oauth/callback`)을 수행한다. 메타데이터는 401 `WWW-Authenticate`의
+`resource_metadata` URL을 먼저 쓰고, 없으면 `/.well-known/oauth-protected-resource`와 인증 서버
+well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·등록 응답의
+`token_endpoint_auth_methods_supported`에 따라 `client_secret_basic`/`client_secret_post`를 고르고,
+인증 방식이 맞지 않아 401 이면 다른 방식으로 한 번 재시도한다. 토큰·클라이언트·토큰 endpoint는 configDir의
+`mcp-auth.json`(mode 600, 서버 URL 함께 저장)에 두고 URL이 바뀌면 재사용하지 않는다.
+만료 60초 전 또는 401에서 refresh token으로 한 번 갱신한다. 인증이 끝나면 그 서버만 현재 세션에서
+자동 재연결하고, `/mcp reconnect <서버>`로 수동 재연결, `/mcp logout <서버>`로 자격 증명 삭제를 한다.
 
 `skill`은 `cwd`의 `.croakcode/skills`(또는 `skill`), `.claude/skills`, `.agents/skills`와 전역
 `~/.claude/skills`, `~/.agents/skills`, `~/.config/croakcode/skills`, `CROAKCODE_SKILL_PATH`에서 `SKILL.md`를 찾는다.
@@ -306,7 +311,7 @@ configDir의 `mcp-auth.json`(mode 600, 서버 URL 함께 저장)에 두고 URL�
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **444 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth 토큰/갱신·레거시 SSE 단위 |
+| `bun run test:next` | **444 pass / 0 fail** | next CLI·store·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·skill·overview·read·undo·compact·timeline·계보 트리·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

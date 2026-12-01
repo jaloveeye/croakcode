@@ -684,27 +684,30 @@ describe("mcp oauth", () => {
       skipped: [],
       errors: [],
     }
-    const anonymous = await connectMcp({ config })
-    try {
-      expect(anonymous.servers[0]?.state).toBe("needs_auth")
-      expect(anonymous.servers[0]?.error).toContain("/mcp auth remote")
-    } finally {
-      await anonymous.close()
-    }
-    expect(mcpAuthStatus("remote", url)).toBe("not_authenticated")
-
-    writeFileSync(
-      join(dir, "mcp-auth.json"),
-      JSON.stringify({
-        version: 1,
-        servers: { remote: { url, tokens: { accessToken: "secret-token", expiresAt: Date.now() / 1000 + 3600 } } },
-      }),
-    )
-    expect(mcpAuthStatus("remote", url)).toBe("authenticated")
     const runtime = await connectMcp({ config })
     try {
+      expect(runtime.servers[0]?.state).toBe("needs_auth")
+      expect(runtime.servers[0]?.error).toContain("/mcp auth remote")
+      expect(mcpAuthStatus("remote", url)).toBe("not_authenticated")
+
+      writeFileSync(
+        join(dir, "mcp-auth.json"),
+        JSON.stringify({
+          version: 1,
+          servers: { remote: { url, tokens: { accessToken: "secret-token", expiresAt: Date.now() / 1000 + 3600 } } },
+        }),
+      )
+      expect(mcpAuthStatus("remote", url)).toBe("authenticated")
+
+      // 인증 뒤 새 세션 없이 같은 runtime 을 다시 연결한다.
+      await runtime.reconnect("remote")
       expect(runtime.servers[0]).toMatchObject({ state: "connected", tools: 1 })
       expect(await runtime.call("remote_echo", {})).toBe("authed")
+
+      await expect(runtime.reconnect("missing")).rejects.toThrow("찾을 수 없다")
+      removeMcpAuth("remote")
+      await expect(runtime.reconnect("remote")).rejects.toThrow()
+      expect(runtime.servers[0]).toMatchObject({ state: "needs_auth", tools: 0 })
     } finally {
       await runtime.close()
       removeMcpAuth("remote")
@@ -718,6 +721,7 @@ describe("mcp oauth", () => {
     process.env.CROAK_CONFIG_DIR = dir
     let challenge = ""
     let redirectSeen = ""
+    let challenged = false
     let server: ReturnType<typeof Bun.serve>
     const origin = () => `http://127.0.0.1:${server.port}`
     server = Bun.serve({
@@ -726,6 +730,11 @@ describe("mcp oauth", () => {
       async fetch(request) {
         const url = new URL(request.url)
         if (url.pathname === "/.well-known/oauth-protected-resource") {
+          // 401 challenge 가 우선인지 확인하려고 잘못된 인증 서버를 둔다.
+          return Response.json({ authorization_servers: ["http://127.0.0.1:1"] })
+        }
+        if (url.pathname === "/resource-metadata") {
+          challenged = true
           return Response.json({ authorization_servers: [origin()] })
         }
         if (url.pathname === "/.well-known/oauth-authorization-server") {
@@ -738,7 +747,11 @@ describe("mcp oauth", () => {
         if (url.pathname === "/register") {
           const body = (await request.json()) as { redirect_uris?: string[] }
           redirectSeen = body.redirect_uris?.[0] ?? ""
-          return Response.json({ client_id: "client-1", client_secret: "client-secret" })
+          return Response.json({
+            client_id: "client-1",
+            client_secret: "client-secret",
+            token_endpoint_auth_method: "client_secret_basic",
+          })
         }
         if (url.pathname === "/authorize") {
           challenge = url.searchParams.get("code_challenge") ?? ""
@@ -748,7 +761,12 @@ describe("mcp oauth", () => {
           return new Response(null, { status: 302, headers: { location: target.toString() } })
         }
         if (url.pathname === "/token") {
+          const expected = `Basic ${Buffer.from("client-1:client-secret").toString("base64")}`
+          if (request.headers.get("authorization") !== expected) {
+            return Response.json({ error: "invalid_client" }, { status: 401 })
+          }
           const form = new URLSearchParams(await request.text())
+          if (form.get("client_secret")) return Response.json({ error: "unexpected_secret" }, { status: 400 })
           const verifier = form.get("code_verifier") ?? ""
           const computed = createHash("sha256").update(verifier).digest("base64url")
           if (form.get("grant_type") !== "authorization_code" || form.get("code") !== "code-1" || computed !== challenge) {
@@ -763,7 +781,10 @@ describe("mcp oauth", () => {
         }
         if (url.pathname === "/mcp") {
           if (request.headers.get("authorization") !== "Bearer access-token") {
-            return new Response("unauthorized", { status: 401 })
+            return new Response("unauthorized", {
+              status: 401,
+              headers: { "www-authenticate": `Bearer resource_metadata="${origin()}/resource-metadata"` },
+            })
           }
           const body = (await request.json()) as { id?: number; method?: string }
           if (body.method === "initialize") {
@@ -797,6 +818,7 @@ describe("mcp oauth", () => {
     }
     try {
       const start = await beginMcpAuth("remote", { config, callbackPort: 0, timeout: 10_000 })
+      expect(challenged).toBe(true)
       expect(start.url).toContain("/authorize?")
       expect(start.url).toContain("code_challenge_method=S256")
       expect(redirectSeen).toContain("/mcp/oauth/callback")
@@ -806,6 +828,7 @@ describe("mcp oauth", () => {
 
       const stored = JSON.parse(readFileSync(join(dir, "mcp-auth.json"), "utf8")) as any
       expect(stored.servers.remote.client.clientId).toBe("client-1")
+      expect(stored.servers.remote.client.tokenAuthMethod).toBe("client_secret_basic")
       expect(stored.servers.remote.tokens.accessToken).toBe("access-token")
       expect(stored.servers.remote.tokenEndpoint).toBe(`${origin()}/token`)
       expect(mcpAuthStatus("remote", config.servers.remote.url)).toBe("authenticated")
@@ -832,7 +855,12 @@ describe("mcp oauth", () => {
       async fetch(request) {
         const url = new URL(request.url)
         if (url.pathname === "/token") {
+          const expected = `Basic ${Buffer.from("client-1:client-secret").toString("base64")}`
+          if (request.headers.get("authorization") !== expected) {
+            return Response.json({ error: "invalid_client" }, { status: 401 })
+          }
           const form = new URLSearchParams(await request.text())
+          if (form.get("client_secret")) return Response.json({ error: "unexpected_secret" }, { status: 400 })
           if (form.get("grant_type") !== "refresh_token" || form.get("refresh_token") !== "refresh-1") {
             return Response.json({ error: "invalid_grant" }, { status: 400 })
           }
@@ -875,7 +903,7 @@ describe("mcp oauth", () => {
         servers: {
           remote: {
             url,
-            client: { clientId: "client-1" },
+            client: { clientId: "client-1", clientSecret: "client-secret", tokenAuthMethod: "client_secret_basic" },
             tokenEndpoint: `${origin()}/token`,
             tokens: {
               accessToken: "old-token",

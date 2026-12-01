@@ -135,6 +135,8 @@ export type McpRuntime = {
   call(exposedName: string, args: Record<string, unknown>): Promise<string>
   readResource(server: string, uri: string): Promise<string>
   getPrompt(server: string, name: string, args?: Record<string, string>): Promise<string>
+  /** 설정이 바뀌었거나 OAuth 인증 뒤 서버 하나를 다시 연결한다. */
+  reconnect(server: string): Promise<void>
   close(): Promise<void>
 }
 
@@ -156,6 +158,9 @@ export function emptyMcpRuntime(): McpRuntime {
     },
     async getPrompt(server, name) {
       throw new McpError("transport", `MCP 서버가 연결되어 있지 않다: ${server} (${name})`)
+    },
+    async reconnect(server) {
+      throw new McpError("config_invalid", `MCP 서버 설정을 찾을 수 없다: ${server}`)
     },
     async close() {},
   }
@@ -551,7 +556,9 @@ type McpAuthTokens = {
   scope?: string
 }
 
-type McpAuthClient = { clientId: string; clientSecret?: string }
+type TokenAuthMethod = "client_secret_basic" | "client_secret_post"
+
+type McpAuthClient = { clientId: string; clientSecret?: string; tokenAuthMethod?: TokenAuthMethod }
 
 type McpAuthEntry = {
   url: string
@@ -568,13 +575,19 @@ export function mcpAuthFile(): string {
   return join(configDir(), MCP_AUTH_FILE)
 }
 
+function tokenAuthMethod(value: unknown): TokenAuthMethod | undefined {
+  return value === "client_secret_basic" || value === "client_secret_post" ? value : undefined
+}
+
 function authEntry(raw: unknown): McpAuthEntry | undefined {
   if (!isRecord(raw) || typeof raw.url !== "string" || !raw.url) return undefined
   const entry: McpAuthEntry = { url: raw.url }
   if (isRecord(raw.client) && typeof raw.client.clientId === "string" && raw.client.clientId) {
+    const method = tokenAuthMethod(raw.client.tokenAuthMethod)
     entry.client = {
       clientId: raw.client.clientId,
       ...(typeof raw.client.clientSecret === "string" ? { clientSecret: raw.client.clientSecret } : {}),
+      ...(method ? { tokenAuthMethod: method } : {}),
     }
   }
   if (
@@ -689,6 +702,67 @@ type RemoteAuth = {
   refresh(): Promise<boolean>
 }
 
+function preferredSecretMethod(methods: string[] | undefined): TokenAuthMethod | undefined {
+  if (!methods) return undefined
+  if (methods.includes("client_secret_basic") && !methods.includes("client_secret_post")) {
+    return "client_secret_basic"
+  }
+  return undefined
+}
+
+function tokenRequestHeaders(client: McpAuthClient, method: TokenAuthMethod | undefined): Record<string, string> {
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    "content-type": "application/x-www-form-urlencoded",
+  }
+  if (client.clientSecret && method === "client_secret_basic") {
+    const raw = `${client.clientId}:${client.clientSecret}`
+    headers.authorization = `Basic ${Buffer.from(raw).toString("base64")}`
+  }
+  return headers
+}
+
+function tokenRequestBody(
+  form: URLSearchParams,
+  client: McpAuthClient,
+  method: TokenAuthMethod | undefined,
+): URLSearchParams {
+  const body = new URLSearchParams(form)
+  if (client.clientSecret && method !== "client_secret_basic") body.set("client_secret", client.clientSecret)
+  return body
+}
+
+/** 토큰 endpoint 요청. 인증 방식이 맞지 않아 401 이면 다른 방식으로 한 번만 재시도한다. */
+async function sendTokenRequest(
+  endpoint: string,
+  form: URLSearchParams,
+  client: McpAuthClient,
+  signal: AbortSignal,
+): Promise<Response> {
+  const method = client.clientSecret ? client.tokenAuthMethod : undefined
+  const send = (next: TokenAuthMethod | undefined) =>
+    fetch(endpoint, {
+      method: "POST",
+      headers: tokenRequestHeaders(client, next),
+      body: tokenRequestBody(form, client, next),
+      signal,
+      redirect: "error",
+    })
+  let response = await send(method)
+  if (response.status === 401 && client.clientSecret) {
+    const next = method === "client_secret_basic" ? "client_secret_post" : "client_secret_basic"
+    if (next !== method) {
+      try {
+        await response.body?.cancel()
+      } catch {
+        // 재시도 전 응답 본문은 버린다.
+      }
+      response = await send(next)
+    }
+  }
+  return response
+}
+
 class OAuthSession implements RemoteAuth {
   private tokens: McpAuthTokens | undefined
   private client: McpAuthClient | undefined
@@ -726,17 +800,10 @@ class OAuthSession implements RemoteAuth {
       refresh_token: tokens.refreshToken,
       client_id: client.clientId,
     })
-    if (client.clientSecret) form.set("client_secret", client.clientSecret)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS)
     try {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
-        body: form,
-        signal: controller.signal,
-        redirect: "error",
-      })
+      const response = await sendTokenRequest(endpoint, form, client, controller.signal)
       if (!response.ok) return false
       const next = tokenFrom(await readJsonBody(response, "MCP OAuth 토큰"), tokens.refreshToken)
       if (!next) return false
@@ -782,6 +849,7 @@ type OAuthMetadata = {
   authorizationEndpoint: string
   tokenEndpoint: string
   registrationEndpoint?: string
+  tokenAuthMethods?: string[]
 }
 
 function metadataEndpoints(raw: Record<string, unknown>): OAuthMetadata | undefined {
@@ -791,28 +859,90 @@ function metadataEndpoints(raw: Record<string, unknown>): OAuthMetadata | undefi
   if (!authorizationEndpoint || !tokenEndpoint) return undefined
   const registrationEndpoint =
     typeof raw.registration_endpoint === "string" ? safeOAuthEndpoint(raw.registration_endpoint) : undefined
+  const tokenAuthMethods = Array.isArray(raw.token_endpoint_auth_methods_supported)
+    ? raw.token_endpoint_auth_methods_supported.filter((method): method is string => typeof method === "string")
+    : undefined
   return {
     authorizationEndpoint,
     tokenEndpoint,
     ...(registrationEndpoint ? { registrationEndpoint } : {}),
+    ...(tokenAuthMethods && tokenAuthMethods.length > 0 ? { tokenAuthMethods } : {}),
   }
 }
 
-/** 보호 리소스 메타데이터 → 인증 서버 메타데이터 순으로 찾는다. 없으면 서버 origin 을 쓴다. */
+function resourceMetadataUrl(header: string | null): string | undefined {
+  if (!header) return undefined
+  const quoted = /(?:^|[,\s])resource_metadata\s*=\s*"([^"]+)"/iu.exec(header)
+  const bare = quoted ? undefined : /(?:^|[,\s])resource_metadata\s*=\s*([^,\s;]+)/iu.exec(header)
+  const value = quoted?.[1] ?? bare?.[1]
+  return value ? safeOAuthEndpoint(value) : undefined
+}
+
+/** 401 WWW-Authenticate 의 resource_metadata URL 로 보호 리소스 메타데이터를 찾는다. */
+async function challengeResourceMetadata(
+  serverUrl: string,
+  timeout: number,
+): Promise<Record<string, unknown> | undefined> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), Math.min(timeout, 5_000))
+  try {
+    const response = await fetch(serverUrl, {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: "croakcode", version: "0" },
+        },
+      }),
+      signal: controller.signal,
+      redirect: "error",
+    })
+    const target = response.status === 401 ? resourceMetadataUrl(response.headers.get("www-authenticate")) : undefined
+    try {
+      await response.body?.cancel()
+    } catch {
+      // 메타데이터 URL 만 쓰고 본문은 버린다.
+    }
+    return target ? await probeJson(target, timeout) : undefined
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function authorizationServerOf(resource: Record<string, unknown> | undefined): string | undefined {
+  const list = resource?.authorization_servers
+  if (!Array.isArray(list) || typeof list[0] !== "string") return undefined
+  return safeOAuthEndpoint(list[0])
+}
+
+/** 401 challenge → 보호 리소스 well-known → 인증 서버 well-known 순으로 찾는다. 없으면 origin 을 쓴다. */
 async function discoverOAuth(serverUrl: string, timeout: number): Promise<OAuthMetadata> {
   const server = new URL(serverUrl)
-  const resourceCandidates = [
-    new URL(`/.well-known/oauth-protected-resource${server.pathname === "/" ? "" : server.pathname}`, server),
-    new URL("/.well-known/oauth-protected-resource", server),
-  ]
   let authorizationServer = server.origin
-  for (const candidate of resourceCandidates) {
-    const resource = await probeJson(candidate.toString(), timeout)
-    if (!resource) continue
-    const list = resource.authorization_servers
-    if (Array.isArray(list) && typeof list[0] === "string") {
-      const safe = safeOAuthEndpoint(list[0])
-      if (safe) authorizationServer = safe
+  const challenged = await challengeResourceMetadata(serverUrl, timeout)
+  const fromChallenge = authorizationServerOf(challenged)
+  if (fromChallenge) {
+    authorizationServer = fromChallenge
+  } else {
+    const resourceCandidates = [
+      new URL(`/.well-known/oauth-protected-resource${server.pathname === "/" ? "" : server.pathname}`, server),
+      new URL("/.well-known/oauth-protected-resource", server),
+    ]
+    for (const candidate of resourceCandidates) {
+      const safe = authorizationServerOf(await probeJson(candidate.toString(), timeout))
+      if (!safe) continue
+      authorizationServer = safe
       break
     }
   }
@@ -852,6 +982,9 @@ async function registerClient(
   }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
+  const requested = oauth.clientSecret
+    ? (preferredSecretMethod(metadata.tokenAuthMethods) ?? "client_secret_post")
+    : "none"
   try {
     const response = await fetch(metadata.registrationEndpoint, {
       method: "POST",
@@ -861,7 +994,7 @@ async function registerClient(
         redirect_uris: [redirectUri],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
-        token_endpoint_auth_method: oauth.clientSecret ? "client_secret_post" : "none",
+        token_endpoint_auth_method: requested,
         ...(oauth.scope ? { scope: oauth.scope } : {}),
       }),
       signal: controller.signal,
@@ -874,9 +1007,11 @@ async function registerClient(
     if (!isRecord(raw) || typeof raw.client_id !== "string" || !raw.client_id) {
       throw new McpError("auth_registration", `MCP OAuth 클라이언트 등록 응답에 client_id 가 없다: ${name}`)
     }
+    const method = tokenAuthMethod(raw.token_endpoint_auth_method) ?? (requested === "none" ? undefined : requested)
     return {
       clientId: raw.client_id,
-      ...(typeof raw.client_secret === "string" ? { clientSecret: raw.client_secret } : {}),
+      ...(typeof raw.client_secret === "string" && raw.client_secret ? { clientSecret: raw.client_secret } : {}),
+      ...(method ? { tokenAuthMethod: method } : {}),
     }
   } finally {
     clearTimeout(timer)
@@ -982,17 +1117,10 @@ async function exchangeCode(
     client_id: client.clientId,
     code_verifier: verifier,
   })
-  if (client.clientSecret) form.set("client_secret", client.clientSecret)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
   try {
-    const response = await fetch(metadata.tokenEndpoint, {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
-      body: form,
-      signal: controller.signal,
-      redirect: "error",
-    })
+    const response = await sendTokenRequest(metadata.tokenEndpoint, form, client, controller.signal)
     if (!response.ok) {
       let detail = ""
       try {
@@ -1049,10 +1177,16 @@ export async function beginMcpAuth(name: string, options: BeginMcpAuthOptions = 
     options.timeout ?? OAUTH_CALLBACK_TIMEOUT_MS,
   )
   let client: McpAuthClient
+  const configMethod = oauth.clientSecret ? preferredSecretMethod(metadata.tokenAuthMethods) : undefined
   try {
     client =
       oauth.clientId !== undefined
-        ? { clientId: oauth.clientId, ...(oauth.clientSecret ? { clientSecret: oauth.clientSecret } : {}) }
+        ? {
+            clientId: oauth.clientId,
+            ...(oauth.clientSecret
+              ? { clientSecret: oauth.clientSecret, ...(configMethod ? { tokenAuthMethod: configMethod } : {}) }
+              : {}),
+          }
         : (entry?.client ?? (await registerClient(name, metadata, callback.redirectUri, oauth, server.timeout)))
   } catch (error) {
     callback.close()
@@ -2081,6 +2215,20 @@ function promptResult(result: unknown): string {
 
 type Connection = { client: Client; timeout: number }
 
+type ConnectedConnection = {
+  name: string
+  server: McpServerConfig
+  client: Client
+  tools: RawTool[]
+  resources: RawResource[]
+  prompts: RawPrompt[]
+  extraErrors: string[]
+}
+
+type FailedConnection = { name: string; server: McpServerConfig; error: string; code?: string }
+
+type ConnectResult = ConnectedConnection | FailedConnection
+
 export type ConnectMcpOptions = {
   cwd?: string
   /** 내장·플러그인 도구 이름. MCP 도구가 같은 이름을 쓰면 노출하지 않는다. */
@@ -2118,7 +2266,9 @@ async function openRemote(name: string, server: McpRemoteConfig, deadline: numbe
 export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRuntime> {
   const cwd = options.cwd ?? process.cwd()
   const config = options.config ?? loadMcpConfig(cwd)
+  const serverConfigs = new Map(Object.entries(config.servers))
   const connections = new Map<string, Connection>()
+  const assignments = new Map<string, string[]>()
   const used = new Set(options.reservedTools ?? [])
   const runtime: McpRuntime = {
     tools: [],
@@ -2157,73 +2307,90 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
       )
       return promptResult(result)
     },
+    async reconnect(name) {
+      const server = serverConfigs.get(name)
+      if (!server) throw new McpError("config_invalid", `MCP 서버 설정을 찾을 수 없다: ${name}`)
+      await removeServer(name)
+      const item = await connectOne(name, server)
+      if ("error" in item) {
+        const status = failureStatus(item)
+        upsertStatus(status)
+        throw new McpError(item.code ?? "transport", status.error ?? item.error)
+      }
+      applyConnected(item)
+      sortRuntime()
+    },
     async close() {
       await Promise.all([...connections.values()].map((connection) => connection.client.close()))
       connections.clear()
     },
   }
 
-  const settled = await Promise.all(
-    Object.entries(config.servers).map(async ([name, server]) => {
-      let client: Client | undefined
-      try {
-        const deadline = Date.now() + server.timeout
-        if (server.type === "local") {
-          client = new StdioClient(server.command, server.environment, cwd)
-          await initialize(client, Math.max(1, deadline - Date.now()))
-        } else {
-          client = await openRemote(name, server, deadline)
-        }
-        let tools: RawTool[] = []
-        try {
-          tools = await listTools(client, server.timeout, deadline)
-        } catch (error) {
-          // 리소스/프롬프트만 제공하는 서버도 연결을 유지한다.
-          if (!unsupportedMethod(error)) throw error
-        }
-        const extraErrors: string[] = []
-        let resources: RawResource[] = []
-        let prompts: RawPrompt[] = []
-        try {
-          resources = await listResources(client, server.timeout, deadline)
-        } catch (error) {
-          if (!unsupportedMethod(error)) extraErrors.push(`리소스 목록: ${messageOf(error)}`)
-        }
-        try {
-          prompts = await listPrompts(client, server.timeout, deadline)
-        } catch (error) {
-          if (!unsupportedMethod(error)) extraErrors.push(`프롬프트 목록: ${messageOf(error)}`)
-        }
-        return { name, server, client, tools, resources, prompts, extraErrors }
-      } catch (error) {
-        await client?.close()
-        return {
-          name,
-          server,
-          error: messageOf(error),
-          code: error instanceof McpError ? error.code : undefined,
-        }
+  const connectOne = async (name: string, server: McpServerConfig): Promise<ConnectResult> => {
+    let client: Client | undefined
+    try {
+      const deadline = Date.now() + server.timeout
+      if (server.type === "local") {
+        client = new StdioClient(server.command, server.environment, cwd)
+        await initialize(client, Math.max(1, deadline - Date.now()))
+      } else {
+        client = await openRemote(name, server, deadline)
       }
-    }),
-  )
-
-  for (const item of settled) {
-    if ("error" in item) {
-      const needsAuth = item.code === "auth" || item.code === "auth_registration"
-      runtime.servers.push({
-        name: item.name,
-        type: item.server.type,
-        state: needsAuth ? "needs_auth" : "failed",
-        tools: 0,
-        resources: 0,
-        prompts: 0,
-        error:
-          item.code === "auth"
-            ? `OAuth 인증이 필요하다. /mcp auth ${item.name} 를 실행한다.`
-            : item.error,
-      })
-      continue
+      let tools: RawTool[] = []
+      try {
+        tools = await listTools(client, server.timeout, deadline)
+      } catch (error) {
+        // 리소스/프롬프트만 제공하는 서버도 연결을 유지한다.
+        if (!unsupportedMethod(error)) throw error
+      }
+      const extraErrors: string[] = []
+      let resources: RawResource[] = []
+      let prompts: RawPrompt[] = []
+      try {
+        resources = await listResources(client, server.timeout, deadline)
+      } catch (error) {
+        if (!unsupportedMethod(error)) extraErrors.push(`리소스 목록: ${messageOf(error)}`)
+      }
+      try {
+        prompts = await listPrompts(client, server.timeout, deadline)
+      } catch (error) {
+        if (!unsupportedMethod(error)) extraErrors.push(`프롬프트 목록: ${messageOf(error)}`)
+      }
+      return { name, server, client, tools, resources, prompts, extraErrors }
+    } catch (error) {
+      await client?.close()
+      return {
+        name,
+        server,
+        error: messageOf(error),
+        code: error instanceof McpError ? error.code : undefined,
+      }
     }
+  }
+
+  const failureStatus = (item: FailedConnection): McpServerStatus => {
+    const needsAuth = item.code === "auth" || item.code === "auth_registration"
+    return {
+      name: item.name,
+      type: item.server.type,
+      state: needsAuth ? "needs_auth" : "failed",
+      tools: 0,
+      resources: 0,
+      prompts: 0,
+      error:
+        item.code === "auth"
+          ? `OAuth 인증이 필요하다. /mcp auth ${item.name} 를 실행한다.`
+          : item.error,
+    }
+  }
+
+  const upsertStatus = (status: McpServerStatus): void => {
+    const index = runtime.servers.findIndex((server) => server.name === status.name)
+    if (index >= 0) runtime.servers[index] = status
+    else runtime.servers.push(status)
+  }
+
+  const applyConnected = (item: ConnectedConnection): void => {
     connections.set(item.name, { client: item.client, timeout: item.server.timeout })
     const accepted: McpTool[] = []
     for (const raw of item.tools) {
@@ -2242,11 +2409,12 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
         inputSchema: raw.inputSchema,
       })
     }
+    assignments.set(item.name, accepted.map((tool) => tool.exposedName))
     runtime.tools.push(...accepted)
     for (const resource of item.resources) runtime.resources.push({ server: item.name, ...resource })
     for (const prompt of item.prompts) runtime.prompts.push({ server: item.name, ...prompt })
     for (const message of item.extraErrors) runtime.errors.push({ server: item.name, message })
-    runtime.servers.push({
+    upsertStatus({
       name: item.name,
       type: item.server.type,
       state: "connected",
@@ -2255,9 +2423,40 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
       prompts: item.prompts.length,
     })
   }
-  runtime.tools.sort((a, b) => a.exposedName.localeCompare(b.exposedName))
-  runtime.resources.sort((a, b) => `${a.server}\0${a.uri}`.localeCompare(`${b.server}\0${b.uri}`))
-  runtime.prompts.sort((a, b) => `${a.server}\0${a.name}`.localeCompare(`${b.server}\0${b.name}`))
-  runtime.servers.sort((a, b) => a.name.localeCompare(b.name))
+
+  const removeServer = async (name: string): Promise<void> => {
+    for (const tool of assignments.get(name) ?? []) used.delete(tool)
+    assignments.delete(name)
+    const connection = connections.get(name)
+    connections.delete(name)
+    if (connection) {
+      try {
+        await connection.client.close()
+      } catch {
+        // 이미 끊긴 연결은 무시하고 새 연결을 시도한다.
+      }
+    }
+    runtime.tools = runtime.tools.filter((tool) => tool.server !== name)
+    runtime.resources = runtime.resources.filter((resource) => resource.server !== name)
+    runtime.prompts = runtime.prompts.filter((prompt) => prompt.server !== name)
+    runtime.errors = runtime.errors.filter((error) => error.server !== name)
+    runtime.servers = runtime.servers.filter((server) => server.name !== name)
+  }
+
+  const sortRuntime = (): void => {
+    runtime.tools.sort((a, b) => a.exposedName.localeCompare(b.exposedName))
+    runtime.resources.sort((a, b) => `${a.server}\0${a.uri}`.localeCompare(`${b.server}\0${b.uri}`))
+    runtime.prompts.sort((a, b) => `${a.server}\0${a.name}`.localeCompare(`${b.server}\0${b.name}`))
+    runtime.servers.sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  const settled = await Promise.all(
+    Object.entries(config.servers).map(([name, server]) => connectOne(name, server)),
+  )
+  for (const item of settled) {
+    if ("error" in item) upsertStatus(failureStatus(item))
+    else applyConnected(item)
+  }
+  sortRuntime()
   return runtime
 }

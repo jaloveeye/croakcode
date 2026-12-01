@@ -2355,9 +2355,34 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           config,
           onAuthorizationUrl: (url) => emit(`브라우저에서 인증을 완료한다: ${url}`),
         })
-        emit(`MCP OAuth 인증을 저장했다: ${server}. 새 세션에서 토큰을 사용한다.`)
+        emit(`MCP OAuth 인증을 저장했다: ${server}.`)
       } catch (error) {
         emit(`오류: MCP OAuth 인증에 실패했다: ${(error as Error).message}`)
+        return
+      }
+      try {
+        await mcp.reconnect(server)
+        emit(`MCP 서버에 다시 연결했다: ${server}`)
+      } catch (error) {
+        emit(`오류: MCP 재연결에 실패했다: ${(error as Error).message}`)
+      }
+      return
+    }
+    if (action === "reconnect") {
+      if (!server) {
+        emit("사용법: /mcp reconnect <서버>")
+        return
+      }
+      try {
+        await mcp.reconnect(server)
+        const status = mcp.servers.find((item) => item.name === server)
+        emit(
+          status
+            ? `MCP 서버에 다시 연결했다: ${server} (도구 ${status.tools}, 리소스 ${status.resources}, 프롬프트 ${status.prompts})`
+            : `MCP 서버에 다시 연결했다: ${server}`,
+        )
+      } catch (error) {
+        emit(`오류: MCP 재연결에 실패했다: ${(error as Error).message}`)
       }
       return
     }
@@ -2409,7 +2434,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     if (action && action !== "list") {
-      emit("사용법: /mcp [list|auth <서버>|logout <서버>|read <서버> <uri>|prompt <서버> <이름> [인자...]]")
+      emit("사용법: /mcp [list|auth <서버>|logout <서버>|reconnect <서버>|read <서버> <uri>|prompt <서버> <이름> [인자...]]")
       return
     }
     if (
@@ -2818,7 +2843,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("스킬: /skills [이름] — 설치된 스킬 보기")
         emit("명령: /commands — /init, /review, 사용자 명령, MCP 프롬프트 목록을 본다")
         emit("확장: /plugins — 로드한 플러그인과 도구, 건너뛴 프로젝트 플러그인을 본다")
-        emit("확장: /mcp [list|auth <서버>|logout <서버>|read <서버> <uri>|prompt <서버> <이름> [인자...]] — MCP 서버·도구·리소스·프롬프트·OAuth")
+        emit("확장: /mcp [list|auth <서버>|logout <서버>|reconnect <서버>|read <서버> <uri>|prompt <서버> <이름> [인자...]] — MCP 서버·도구·리소스·프롬프트·OAuth")
         emit("확장: MCP 프롬프트는 /<이름> [인자...] 로도 실행한다")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
         return
