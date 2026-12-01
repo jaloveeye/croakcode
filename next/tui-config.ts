@@ -201,6 +201,7 @@ const KEYBIND_DEFINITIONS = {
   messages_page_down: { default: "pagedown", description: "로그를 한 페이지 아래로 스크롤한다" },
   session_share: { default: "none", description: "세션 공유를 요청한다(외부 업로드는 거부된다)" },
   session_unshare: { default: "none", description: "세션 공유 해제를 요청한다" },
+  display_thinking: { default: "none", description: "모델의 사고 본문을 펼치거나 접는다" },
   which_key_toggle: { default: "ctrl+alt+k", description: "which-key 키바인드 패널을 열고 닫는다" },
   which_key_close: { default: "escape,q", description: "which-key 패널을 닫는다" },
   which_key_scroll_up: { default: "up,k", description: "which-key 패널을 한 줄 위로 스크롤한다" },
@@ -221,9 +222,12 @@ const KEYBIND_DEFINITIONS = {
 export type KeybindAction = keyof typeof KEYBIND_DEFINITIONS
 export type Keybinds = Record<KeybindAction, string>
 
-export const EDITOR_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter(
-  (action) => !action.startsWith("viewer_"),
-) as KeybindAction[]
+export const EDITOR_ACTIONS = [
+  ...Object.keys(KEYBIND_DEFINITIONS).filter(
+    (action) => !action.startsWith("viewer_") && !action.startsWith("which_key_"),
+  ),
+  "which_key_toggle",
+] as KeybindAction[]
 export const VIEWER_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter((action) =>
   action.startsWith("viewer_"),
 ) as KeybindAction[]

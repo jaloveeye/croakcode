@@ -10,6 +10,7 @@ import type { Gate } from "./gate"
 import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
+import { loadSettings } from "./settings"
 
 let root = ""
 let prevConfigDir: string | undefined
@@ -1174,6 +1175,44 @@ async function openWith(
   opened.push(session)
   return session
 }
+
+describe("thinking", () => {
+  test("사고 요약을 제목으로 보여주고 /thinking 으로 본문을 펼친다", async () => {
+    const out: string[] = []
+    const gate = scriptGate([], () => [
+      {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              reasoning_content: "**PR 흐름 점검**\n\n비밀 본문",
+              content: "응답",
+            },
+          },
+        ],
+      },
+      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    ])
+    const session = await openWith("thinking", out, { gate })
+
+    await session.handleLine("점검해")
+    let text = session.transcript().join("\n")
+    expect(text).toContain("(사고: PR 흐름 점검)")
+    expect(text).not.toContain("비밀 본문")
+    expect(text).toContain("(나) 응답")
+
+    await session.handleLine("/thinking")
+    expect(out.join("")).toContain("사고 표시: 펼침")
+    expect(loadSettings().thinking).toBe("show")
+
+    out.length = 0
+    await session.handleLine("다시 점검해")
+    text = session.transcript().join("\n")
+    expect(text).toContain("(사고: PR 흐름 점검)")
+    expect(text).toContain("비밀 본문")
+  })
+})
 
 describe("question", () => {
   test("질문 도구가 선택지를 보여주고 사용자 응답을 도구 결과로 돌려준다", async () => {

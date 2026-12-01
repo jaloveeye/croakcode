@@ -50,6 +50,7 @@ import {
   type PeerInfo,
 } from "./peers"
 import { addSub, loadHeld, loadSettings, loadSubs, saveHeld, saveSettings } from "./settings"
+import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { runShell, validateShell } from "./shell"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
@@ -689,6 +690,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let modelsFromPlugin = false
   const settings = loadSettings()
   let inbound: Inbound = settings.inbound
+  let thinkingMode = settings.thinking
   let gate: Gate | null = options.gate ?? null
   const lines: string[] = []
   let history: Message[] = options.history ? [...options.history] : []
@@ -717,6 +719,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     else if (options.tui) {
       for (const line of block) options.tui.writeLine(line)
     } else options.output.write(block.map((line) => `${line}\n`).join(""))
+  }
+
+  /** 추론 요약을 업스트림처럼 제목 헤더와 본문으로 나눠 보여준다. */
+  const emitReasoning = (text: string) => {
+    // OpenRouter 는 일부 추론 블록을 암호화해 [REDACTED] 자리표시자만 보낸다.
+    const content = text.replace("[REDACTED]", "").trim()
+    if (!content) return
+    const summary = reasoningSummary(content)
+    emit(summary.title ? `(사고: ${summary.title})` : "(사고)")
+    if (thinkingMode !== "show" || !summary.body) return
+    for (const line of summary.body.split("\n")) emit(line)
   }
 
   let lineQueue: LineQueue | null = null
@@ -1658,6 +1671,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           }
         }
       }
+      if (result.reasoning.trim()) emitReasoning(result.reasoning)
       emit(`(나) ${result.text}`)
     } catch (error) {
       const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
@@ -1955,7 +1969,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     inbound = value
-    saveSettings({ inbound })
+    saveSettings({ inbound, thinking: thinkingMode })
     syncStatus()
     emit(`수신 규칙: ${inbound}`)
     if (inbound === "accept" && held.length > 0) {
@@ -1966,6 +1980,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   let pendingLogin: { verifier: string } | null = null
+
+  const thinkingCommand = () => {
+    thinkingMode = nextThinkingMode(thinkingMode)
+    saveSettings({ inbound, thinking: thinkingMode })
+    emit(`사고 표시: ${thinkingMode === "show" ? "펼침" : "접힘"}`)
+  }
 
   const loginCommand = async (codeText: string): Promise<void> => {
     const code = codeText.trim()
@@ -2664,6 +2684,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
         emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
         emit("대화: /share, /unshare — 외부 공유 서버 업로드는 정책상 거부된다")
+        emit("대화: /thinking — 모델의 사고 본문을 펼치거나 접는다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("모델: /model [별칭] [수준] — 게이트 모델 목록에서 모델과 추론 수준을 고른다")
@@ -2711,6 +2732,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "unshare":
         emit(unshareSession())
+        return
+      case "thinking":
+        thinkingCommand()
         return
       case "compact":
         await compactCommand(argText)

@@ -78,6 +78,7 @@ const EMPTY_USAGE: TokenUsage = { input: 0, output: 0, reasoning: 0, cache: { re
 
 type StreamState = {
   text: string
+  reasoning: string
   calls: Map<number, ToolCallState>
   finishReason: string | null
   usage: TokenUsage
@@ -142,6 +143,13 @@ function parseEvent(data: string, state: StreamState, onFirst?: () => void): boo
       if (typeof d.content === "string" && d.content.length > 0) {
         state.text += d.content
       }
+      // LiteLLM/OpenAI 호환 서버는 추론 조각을 reasoning_content 로 보낸다.
+      // 일부 서버는 reasoning 을 쓰므로 둘 다 받되, 같은 조각을 두 번 더하지 않는다.
+      if (typeof d.reasoning_content === "string" && d.reasoning_content.length > 0) {
+        state.reasoning += d.reasoning_content
+      } else if (typeof d.reasoning === "string" && d.reasoning.length > 0) {
+        state.reasoning += d.reasoning
+      }
       const toolCalls = d.tool_calls
       if (toolCalls !== undefined) {
         if (!Array.isArray(toolCalls)) throw streamError("tool_calls is not an array")
@@ -185,6 +193,7 @@ async function readStream(response: Response, onFirst?: () => void): Promise<Str
   const decoder = new TextDecoder("utf-8", { fatal: true })
   const state: StreamState = {
     text: "",
+    reasoning: "",
     calls: new Map(),
     finishReason: null,
     usage: EMPTY_USAGE,
@@ -263,7 +272,7 @@ async function readStream(response: Response, onFirst?: () => void): Promise<Str
     })
   }
 
-  return { text: state.text, calls, finishReason: state.finishReason, usage: state.usage }
+  return { text: state.text, reasoning: state.reasoning, calls, finishReason: state.finishReason, usage: state.usage }
 }
 
 export async function completion(
@@ -281,7 +290,7 @@ export async function completion(
     /** 첫 스트림 청크가 도착했을 때. step-start 이벤트 타이밍에 쓴다. */
     onFirst?: () => void
   },
-): Promise<{ text: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
+): Promise<{ text: string; reasoning: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
   const toolChoice = options?.toolChoice ?? TOOL_CHOICE
   const expect = options?.expect ?? (first ? "tool" : "stop")
@@ -334,7 +343,7 @@ export async function completion(
     if (result.text.trim().length === 0) throw streamError("empty response text")
   }
 
-  return { text: result.text, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
+  return { text: result.text, reasoning: result.reasoning, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
 }
 
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
@@ -349,8 +358,9 @@ export async function chatTurn(
   reasoning?: string,
   plugin?: ChatPluginContext,
   parallel?: (call: Call) => boolean,
-): Promise<{ text: string; messages: Message[] }> {
+): Promise<{ text: string; reasoning: string; messages: Message[] }> {
   const history = [...messages]
+  let reasoningText = ""
   const emit = async (event: PluginEvent) => {
     try {
       await plugin?.onEvent?.(event)
@@ -414,6 +424,9 @@ export async function chatTurn(
       plugin,
       onFirst,
     })
+    if (result.reasoning.trim()) {
+      reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning
+    }
     if (plugin) {
       await emit({
         type: "message.part.updated",
@@ -451,7 +464,7 @@ export async function chatTurn(
       tool_calls: result.calls.length > 0 ? result.calls : undefined,
     }
     history.push(assistant)
-    if (result.calls.length === 0) return { text: result.text, messages: history }
+    if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history }
     const parallelCalls =
       parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
         ? result.calls
@@ -479,5 +492,5 @@ export async function chatTurn(
       }
     }
   }
-  return { text: "도구 호출이 너무 많아 턴을 종료했다.", messages: history }
+  return { text: "도구 호출이 너무 많아 턴을 종료했다.", reasoning: reasoningText, messages: history }
 }

@@ -350,6 +350,25 @@ describe("tui 설정", () => {
     expect(open.session.lines).toEqual(["/share", "/unshare"])
   })
 
+  test("display_thinking 키바인드는 /thinking 명령을 보낸다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), display_thinking: "ctrl+t" } },
+    })
+    open.send("\x14")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["/thinking"])
+  })
+
+  test("which-key 닫기 키는 패널 밖에서 일반 입력을 먹지 않는다", async () => {
+    open = harness()
+    open.send("q")
+    await sleep(20)
+    expect(open.frame()).toContain("> q")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["q"])
+  })
+
   test("which-key 패널은 설정된 키바인드를 보여주고 q 로 닫힌다", async () => {
     open = harness()
     open.send("\x1b\x0b") // Ctrl+Alt+K

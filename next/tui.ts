@@ -430,6 +430,9 @@ export function createTui(
       case "session_unshare":
         void state.session?.handleLine("/unshare")
         return
+      case "display_thinking":
+        void state.session?.handleLine("/thinking")
+        return
       case "which_key_toggle":
         state.whichKey = state.whichKey ? null : { scroll: 0 }
         schedule()
