@@ -273,10 +273,15 @@ export function Session() {
     if (part.id === lastSwitch) return
 
     if (part.tool === "plan_exit") {
-      local.agent.set("build")
+      // The server switches to the configured default agent. `build` may be
+      // hidden (croakcode selects dev-main), and set() refuses hidden agents,
+      // which would leave the composer on plan for the next turn.
+      const next =
+        local.agent.list().find((item) => item.name === sync.data.config.default_agent) ?? local.agent.list().at(0)
+      if (next) local.agent.set(next.name)
       lastSwitch = part.id
     } else if (part.tool === "plan_enter") {
-      local.agent.set("plan")
+      if (local.agent.list().some((item) => item.name === "plan")) local.agent.set("plan")
       lastSwitch = part.id
     }
   })

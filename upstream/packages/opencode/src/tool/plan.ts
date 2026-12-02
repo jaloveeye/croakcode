@@ -1,6 +1,7 @@
 import path from "path"
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
+import { Agent } from "@/agent/agent"
 import { Question } from "../question"
 import { Session } from "@/session/session"
 import { MessageV2 } from "../session/message-v2"
@@ -17,6 +18,7 @@ export const PlanExitTool = Tool.define(
     const session = yield* Session.Service
     const question = yield* Question.Service
     const provider = yield* Provider.Service
+    const agents = yield* Agent.Service
 
     return {
       description: EXIT_DESCRIPTION,
@@ -26,15 +28,20 @@ export const PlanExitTool = Tool.define(
           const instance = yield* InstanceState.context
           const info = yield* session.get(ctx.sessionID)
           const plan = path.relative(instance.worktree, Session.plan(info, instance))
+          // A fork may hide the built-in `build` agent and set another default
+          // (croakcode: default_agent is dev-main). Switch to the configured
+          // default; a hidden build agent cannot be selected in the TUI, which
+          // would leave the next turn running as plan again.
+          const next = yield* agents.defaultAgent()
           const answers = yield* question.ask({
             sessionID: ctx.sessionID,
             questions: [
               {
-                question: `Plan at ${plan} is complete. Would you like to switch to the build agent and start implementing?`,
-                header: "Build Agent",
+                question: `Plan at ${plan} is complete. Would you like to switch to the ${next} agent and start implementing?`,
+                header: "Switch Agent",
                 custom: false,
                 options: [
-                  { label: "Yes", description: "Switch to build agent and start implementing the plan" },
+                  { label: "Yes", description: `Switch to the ${next} agent and start implementing the plan` },
                   { label: "No", description: "Stay with plan agent to continue refining the plan" },
                 ],
               },
@@ -54,7 +61,7 @@ export const PlanExitTool = Tool.define(
             sessionID: ctx.sessionID,
             role: "user",
             time: { created: Date.now() },
-            agent: "build",
+            agent: next,
             model,
           }
           yield* session.updateMessage(msg)
@@ -68,8 +75,8 @@ export const PlanExitTool = Tool.define(
           } satisfies MessageV2.TextPart)
 
           return {
-            title: "Switching to build agent",
-            output: "User approved switching to build agent. Wait for further instructions.",
+            title: `Switching to ${next} agent`,
+            output: `User approved switching to the ${next} agent. Wait for further instructions.`,
             metadata: {},
           }
         }).pipe(Effect.orDie),
