@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { homedir } from "node:os"
+import { arch, homedir, release, type as osType } from "node:os"
 import { join } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
 import { completion, type Call, type Message } from "./chat"
@@ -33,6 +33,10 @@ import { loadTuiConfig } from "./tui-config"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
 import { assertPublicDns, parseUrl, WebFetchError } from "./webfetch"
+import { authUrl, caFile, load as loadAuthSession, sessionFile } from "./auth"
+import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, socketDir, tuiFile } from "./paths"
+import { loadSettings } from "./settings"
+import { discoverSkills } from "./skills"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -73,6 +77,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
   db migrate                스키마를 만들거나 보강한다
   db <query> [--format json|tsv]
                             읽기 전용 SQL을 실행한다
+  debug paths|info|config|startup|skill
+                            진단 정보(경로·환경·설정·시작 시간·스킬)를 출력한다
+  debug agent <역할>        에이전트 정의를 JSON으로 출력한다
   completion [bash|zsh|fish]
                             셸 자동완성 스크립트를 출력한다
 
@@ -794,7 +801,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db debug completion send"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -1044,6 +1051,95 @@ function commandSessions(): void {
   }
 }
 
+function debugRequireNoArgs(sub: string, argv: string[]): void {
+  if (argv.length > 0) fail("usage", `debug ${sub} 는 인자를 받지 않는다`)
+}
+
+function commandDebugPaths(): void {
+  const entries: Array<[string, string]> = [
+    ["data", dataDir()],
+    ["db", dbFile()],
+    ["config", configFile()],
+    ["tui", tuiFile()],
+    ["auth", sessionFile()],
+    ["auth-ca", caFile()],
+    ["peers", peersDir()],
+    ["repos", repoCacheDir()],
+    ["sockets", socketDir()],
+  ]
+  for (const file of legacyDbFiles()) entries.push(["legacy", file])
+  for (const [key, value] of entries) process.stdout.write(`${key.padEnd(10)} ${value}\n`)
+}
+
+function commandDebugInfo(): void {
+  const termProgram = [process.env.TERM_PROGRAM, process.env.TERM_PROGRAM_VERSION].filter(Boolean).join(" ")
+  const terminal = [termProgram, process.env.TERM].filter(Boolean).join(" / ") || "unknown"
+  const legacy = legacyDbFiles().filter((file) => existsSync(file))
+  process.stdout.write(`croakcode-next version: ${VERSION}\n`)
+  process.stdout.write(`os: ${osType()} ${release()} ${arch()}\n`)
+  process.stdout.write(`terminal: ${terminal}\n`)
+  process.stdout.write(`data: ${dataDir()}\n`)
+  process.stdout.write(`database: ${dbFile()}\n`)
+  process.stdout.write(`legacy: ${legacy.length > 0 ? legacy.join(", ") : "none"}\n`)
+  process.stdout.write(`gate: ${authUrl() ?? "(not set)"}\n`)
+  process.stdout.write(`auth: ${loadAuthSession() ? "logged in" : "logged out"}\n`)
+}
+
+function commandDebugConfig(): void {
+  const { themes, ...tui } = loadTuiConfig()
+  process.stdout.write(
+    JSON.stringify({ settings: loadSettings(), tui: { ...tui, themes: Object.keys(themes).sort() } }, null, 2) + "\n",
+  )
+}
+
+function commandDebugSkill(): void {
+  process.stdout.write(JSON.stringify(discoverSkills(process.cwd()), null, 2) + "\n")
+}
+
+function commandDebugAgent(argv: string[]): void {
+  if (argv.length !== 1) fail("usage", "debug agent <역할> 형식이 필요하다")
+  const name = argv[0]!
+  const agent = listAgents().find((item) => item.name === name)
+  if (!agent) {
+    fail(
+      "agent_not_found",
+      `에이전트를 찾을 수 없다: ${name} (사용 가능: ${listAgents().map((item) => item.name).join(", ")})`,
+    )
+  }
+  process.stdout.write(JSON.stringify(agent, null, 2) + "\n")
+}
+
+function commandDebug(argv: string[]): void {
+  const [sub, ...rest] = argv
+  switch (sub) {
+    case "paths":
+      debugRequireNoArgs("paths", rest)
+      commandDebugPaths()
+      return
+    case "info":
+      debugRequireNoArgs("info", rest)
+      commandDebugInfo()
+      return
+    case "config":
+      debugRequireNoArgs("config", rest)
+      commandDebugConfig()
+      return
+    case "startup":
+      debugRequireNoArgs("startup", rest)
+      process.stdout.write(`${performance.now()}\n`)
+      return
+    case "skill":
+      debugRequireNoArgs("skill", rest)
+      commandDebugSkill()
+      return
+    case "agent":
+      commandDebugAgent(rest)
+      return
+    default:
+      fail("usage", "debug 는 paths, info, config, startup, skill, agent <역할> 만 지원한다")
+  }
+}
+
 async function commandSend(): Promise<void> {
   fail("usage", "메시지 보내기는 세션 안에서 /send 로 수행한다. 세션을 열려면 session 명령을 사용하라")
 }
@@ -1118,6 +1214,9 @@ function main(argv: string[]): void | Promise<void> {
       return
     case "db":
       commandDb(rest)
+      return
+    case "debug":
+      commandDebug(rest)
       return
     case "completion":
       commandCompletion(rest)

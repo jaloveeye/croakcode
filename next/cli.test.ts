@@ -471,6 +471,57 @@ describe("croakcode-next cli", () => {
     expect(result.stdout.trim()).toBe("0.1.0-next")
   })
 
+  test("debug paths/info 는 인증 없이 경로와 환경을 출력한다", async () => {
+    const workspace = makeWorkspace()
+    const paths = await runCli(workspace, ["debug", "paths"])
+    expect(paths.code).toBe(0)
+    expect(paths.stdout).toContain(join(workspace, ".data", "croakcode-next"))
+    expect(paths.stdout).toContain(join(workspace, ".data", "croakcode-next", "sessions.db"))
+    expect(paths.stdout).toContain(join(workspace, ".config", "session.json"))
+    expect(paths.stdout).toContain("legacy")
+
+    const info = await runCli(workspace, ["debug", "info"])
+    expect(info.code).toBe(0)
+    expect(info.stdout).toContain("croakcode-next version: 0.1.0-next")
+    expect(info.stdout).toContain("os: ")
+    expect(info.stdout).toContain("terminal: ")
+    expect(info.stdout).toContain(`gate: ${baseUrl}`)
+    expect(info.stdout).toContain("auth: logged in")
+  })
+
+  test("debug config/startup 는 설정과 시작 시간을 출력한다", async () => {
+    const workspace = makeWorkspace()
+    const config = await runCli(workspace, ["debug", "config"])
+    expect(config.code).toBe(0)
+    const parsed = JSON.parse(config.stdout) as { settings: { inbound: string }; tui: { themes: string[] } }
+    expect(parsed.settings.inbound).toBe("hold")
+    expect(Array.isArray(parsed.tui.themes)).toBe(true)
+
+    const startup = await runCli(workspace, ["debug", "startup"])
+    expect(startup.code).toBe(0)
+    expect(Number(startup.stdout.trim())).toBeGreaterThan(0)
+  })
+
+  test("debug agent/skill 는 정의와 스킬을 JSON으로 출력한다", async () => {
+    const workspace = makeWorkspace()
+    const agent = await runCli(workspace, ["debug", "agent", "planner"])
+    expect(agent.code).toBe(0)
+    expect(JSON.parse(agent.stdout)).toMatchObject({ name: "planner", mode: "all" })
+
+    const missing = await runCli(workspace, ["debug", "agent", "nope"])
+    expect(missing.code).not.toBe(0)
+    expect(missing.stderr).toContain("agent_not_found")
+
+    const skillDir = join(workspace, ".croakcode", "skills", "demo")
+    mkdirSync(skillDir, { recursive: true })
+    writeFileSync(join(skillDir, "SKILL.md"), "---\nname: demo\ndescription: Demo skill\n---\nDo it.\n")
+    const skill = await runCli(workspace, ["debug", "skill"])
+    expect(skill.code).toBe(0)
+    expect(JSON.parse(skill.stdout)).toContainEqual(
+      expect.objectContaining({ name: "demo", description: "Demo skill" }),
+    )
+  })
+
   test("session list 는 표와 JSON 형식을 지원한다", async () => {
     const workspace = makeWorkspace()
     const id = seedHistory(workspace)
