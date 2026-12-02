@@ -49,7 +49,7 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-02 |
-| 기준 커밋 | `058fc3a` (문서) + 2026-12-02 작업 트리 |
+| 기준 커밋 | `92f83ea` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
 | `next` 테스트 기록 | 530 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
@@ -302,7 +302,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
 | 2026-12-02 | `fe58725` | 최초 작성: 실행 모델·도구·CLI·슬래시·세션·TUI·서버·인증·확장·배포 현황과 P0/P1/P2 로드맵 정리 | 문서 기록 기준 next 481 pass, 루트 179 pass, e2e TUI 통과(이 문서 작성 시 재실행하지 않음) |
-| 2026-12-02 | 작업 트리 | P0: `opencode.json` `permission`/`command` 연결(규칙 별칭·와일드카드·apply_patch 경로 추출, deny/ask/allow), 설정 명령 우선순위, 서버 SSE `/event`·파일/검색·공급자 조회/인증 삭제·TUI 제어·v2 세션/모델/공급자 경로와 세션 이벤트 발행. 공급자/모델은 gate 단일 공급자 범위와 추론 수준(variant) 지원을 문서화. 코드: `next/permissions.ts`, `next/config.ts`, `next/commands.ts`, `next/session.ts`, `next/server.ts` | `bun run test:next` 530 pass / 0 fail, `bun run build:next` 통과 |
+| 2026-12-02 | `92f83ea` | P0: `opencode.json` `permission`/`command` 연결(규칙 별칭·와일드카드·apply_patch 경로 추출, deny/ask/allow), 설정 명령 우선순위, 서버 SSE `/event`·파일/검색·공급자 조회/인증 삭제·TUI 제어·v2 세션/모델/공급자 경로와 세션 이벤트 발행. 공급자/모델은 gate 단일 공급자 범위와 추론 수준(variant) 지원을 문서화. 코드: `next/permissions.ts`, `next/config.ts`, `next/commands.ts`, `next/session.ts`, `next/server.ts` | `bun run test:next` 530 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | `7bc4f1a` | P0: `shell` 임의 argv 일반화와 TUI/REPL·서버 `/permission`·ACP `session/request_permission`·`run --yes` 승인(승인 전 permit 미생성), 무인자 TTY 기본 TUI 진입, `run` 세션 에이전트화(`--format json`·`--attach`·`--agent`·`--model`·`--yes`), `AGENTS.md`/`CLAUDE.md`·`instructions` 지시문, `.croakcode`/`.opencode`·설정 기반 커스텀 에이전트, `croakcode.json`/`opencode.json` 통합 설정 병합, 텍스트 XML 도구 호출 거부. 코드: `next/shell.ts`, `next/session.ts`, `next/cli.ts`, `next/server.ts`, `next/acp.ts`, `next/agents.ts`, `next/instructions.ts`, `next/config.ts`, `next/chat.ts` | `bun run test:next` 515 pass / 0 fail, `bun run test:e2e-tui` 전체 통과, `bun run build:next` 통과 |
 
 ## 17. 근거 지도
