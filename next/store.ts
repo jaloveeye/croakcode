@@ -580,6 +580,9 @@ export function forkHistory(id: string, cwd?: string, agent?: string, atMessage?
 }
 
 const MAX_IMPORT_MESSAGES = 10_000
+const EXPORT_V2_VERSION = "0.1.0-next"
+const EXPORT_V2_PROVIDER = "litellm-head"
+const EXPORT_V2_MODEL = "croak"
 
 export type ExportData = {
   version: 1
@@ -592,6 +595,18 @@ export type ExportData = {
     agent: string | null
   }
   messages: Message[]
+}
+
+export type ExportV2Message = {
+  info: Record<string, unknown>
+  parts: Array<Record<string, unknown>>
+}
+
+/** upstream croakcode의 MessageV2(info+parts) 형식과 호환되는 export. */
+export type ExportV2Data = {
+  version: 2
+  info: Record<string, unknown>
+  messages: ExportV2Message[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -627,6 +642,196 @@ export function exportHistory(id: string, sanitize = false): ExportData | null {
       agent: loaded.agent,
     },
     messages: sanitize ? loaded.messages.map(redactExportMessage) : loaded.messages,
+  }
+}
+
+function historyTimes(id: string): { created: number; updated: number } {
+  const db = openDb()
+  try {
+    const row = db.query("SELECT created_at AS created, updated_at AS updated FROM sessions WHERE id = ?").get(id) as
+      | { created: number; updated: number }
+      | null
+    const now = Date.now()
+    if (!row || (!row.created && !row.updated)) return { created: now, updated: now }
+    return {
+      created: Number.isFinite(row.created) && row.created >= 0 ? row.created : now,
+      updated: Number.isFinite(row.updated) && row.updated >= 0 ? row.updated : now,
+    }
+  } finally {
+    db.close()
+  }
+}
+
+function firstUserText(messages: Message[]): string | undefined {
+  for (const message of messages) {
+    if (message.role !== "user" || typeof message.content !== "string") continue
+    const text = message.content.trim()
+    if (text) return text.slice(0, 120)
+  }
+  return undefined
+}
+
+function safeTimestamp(base: number, offset: number): number {
+  const value = Math.floor(base) + offset
+  return Number.isFinite(value) && value >= 0 ? value : Math.max(0, Date.now() + offset)
+}
+
+function parseJsonRecord(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return isRecord(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+/** assistant 바로 뒤에 붙은 tool 메시지에서 callID별 결과를 모은다. */
+function collectToolResults(messages: Message[], assistantIndex: number): Map<string, string> {
+  const results = new Map<string, string>()
+  for (let index = assistantIndex + 1; index < messages.length; index++) {
+    const message = messages[index]!
+    if (message.role !== "tool") break
+    if (typeof message.tool_call_id !== "string" || message.tool_call_id.length === 0) continue
+    if (!results.has(message.tool_call_id)) results.set(message.tool_call_id, message.content ?? "")
+  }
+  return results
+}
+
+function buildV2Messages(
+  sessionID: string,
+  messages: Message[],
+  context: { created: number; cwd: string; agent: string },
+): ExportV2Message[] {
+  const output: ExportV2Message[] = []
+  // upstream은 메시지/파트 id를 전역 키로 쓰므로 세션 id를 섞어 다른 세션 export와 충돌하지 않게 한다.
+  const idBase = sessionID.replace(/^ses_/, "").replace(/[^A-Za-z0-9_-]/g, "_") || randomUUID()
+  let lastUserId: string | undefined
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== "user" && message.role !== "assistant") continue
+    const messageID = `msg_${idBase}_${index + 1}`
+    const created = safeTimestamp(context.created, index)
+    const parts: Array<Record<string, unknown>> = []
+    const partID = () => `prt_${idBase}_${index + 1}_${parts.length + 1}`
+
+    if (message.role === "user") {
+      if (typeof message.content === "string" && message.content.length > 0) {
+        parts.push({
+          id: partID(),
+          sessionID,
+          messageID,
+          type: "text",
+          text: message.content,
+          time: { start: created, end: created },
+        })
+      }
+      for (const image of message.images ?? []) {
+        parts.push({
+          id: partID(),
+          sessionID,
+          messageID,
+          type: "file",
+          mime: image.mime,
+          ...(image.filename ? { filename: image.filename } : {}),
+          url: `data:${image.mime};base64,${image.data}`,
+        })
+      }
+      if (parts.length === 0) continue
+      output.push({
+        info: {
+          id: messageID,
+          sessionID,
+          role: "user",
+          time: { created },
+          agent: context.agent,
+          model: { providerID: EXPORT_V2_PROVIDER, modelID: EXPORT_V2_MODEL },
+        },
+        parts,
+      })
+      lastUserId = messageID
+      continue
+    }
+
+    if (typeof message.content === "string" && message.content.length > 0) {
+      parts.push({
+        id: partID(),
+        sessionID,
+        messageID,
+        type: "text",
+        text: message.content,
+        time: { start: created, end: created + 1 },
+      })
+    }
+    const results = collectToolResults(messages, index)
+    for (const call of message.tool_calls ?? []) {
+      const result = results.get(call.id)
+      const input = parseJsonRecord(call.function.arguments)
+      parts.push({
+        id: partID(),
+        sessionID,
+        messageID,
+        type: "tool",
+        callID: call.id,
+        tool: call.function.name,
+        state:
+          result !== undefined
+            ? {
+                status: "completed",
+                input,
+                output: result,
+                title: call.function.name,
+                metadata: {},
+                time: { start: created, end: created + 1 },
+              }
+            : { status: "pending", input, raw: call.function.arguments },
+        metadata: {},
+      })
+    }
+    if (parts.length === 0) continue
+    output.push({
+      info: {
+        id: messageID,
+        sessionID,
+        role: "assistant",
+        time: { created, completed: created + 1 },
+        parentID: lastUserId ?? messageID,
+        modelID: EXPORT_V2_MODEL,
+        providerID: EXPORT_V2_PROVIDER,
+        mode: "primary",
+        agent: context.agent,
+        path: { cwd: context.cwd, root: context.cwd },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        finish: "stop",
+      },
+      parts,
+    })
+  }
+  return output
+}
+
+/** 세션을 upstream croakcode의 MessageV2(info+parts) 형식으로 내보낸다. 없으면 null. */
+export function exportHistoryV2(id: string, sanitize = false): ExportV2Data | null {
+  const loaded = loadHistory(id)
+  if (!loaded) return null
+  const messages = sanitize ? loaded.messages.map(redactExportMessage) : loaded.messages
+  const times = historyTimes(id)
+  const cwd = loaded.cwd || process.cwd()
+  const agent = loaded.agent ?? "orchestrator"
+  const title = firstUserText(messages) ?? `세션 ${loaded.id}`
+  return {
+    version: 2,
+    info: {
+      id: loaded.id,
+      slug: loaded.id,
+      projectID: "next",
+      directory: sanitize ? "[redacted:session-directory]" : cwd,
+      ...(loaded.parentId ? { parentID: loaded.parentId } : {}),
+      title: sanitize ? "[redacted:session-title]" : title,
+      ...(loaded.agent ? { agent: loaded.agent } : {}),
+      version: EXPORT_V2_VERSION,
+      time: times,
+    },
+    messages: buildV2Messages(loaded.id, messages, { created: times.created, cwd, agent }),
   }
 }
 
@@ -690,19 +895,173 @@ function normalizeImportMessage(raw: unknown, index: number): Message {
   }
 }
 
-/** next/ export JSON을 새 세션으로 가져온다. 같은 id가 이미 있으면 거부한다. */
-export function importHistory(data: unknown, cwdFallback?: string): LoadedHistory {
+function v2Message(value: unknown): value is ExportV2Message {
+  return isRecord(value) && isRecord(value.info) && Array.isArray(value.parts)
+}
+
+function v2Text(parts: unknown[]): string {
+  const chunks: string[] = []
+  for (const part of parts) {
+    if (isRecord(part) && part.type === "text" && typeof part.text === "string" && part.text.length > 0) {
+      chunks.push(part.text)
+    }
+  }
+  return chunks.join("\n")
+}
+
+/** upstream file part의 data URL을 next 이미지 첨부로 바꾼다. 지원하지 않으면 undefined. */
+function v2Image(part: Record<string, unknown>): ImageAttachment | undefined {
+  const mime = typeof part.mime === "string" ? part.mime.toLowerCase() : ""
+  if (!/^image\/(png|jpe?g|gif|webp)$/.test(mime)) return undefined
+  const url = typeof part.url === "string" ? part.url : ""
+  const match = /^data:[^,]*;base64,(.*)$/is.exec(url)
+  if (!match) return undefined
+  const data = match[1]!.replace(/\s+/g, "")
+  if (!data || data.length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 4) return undefined
+  const normalized = data.replace(/=+$/, "")
+  if (!normalized) return undefined
+  let bytes: Buffer
+  try {
+    bytes = Buffer.from(data, "base64")
+  } catch {
+    return undefined
+  }
+  if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) return undefined
+  if (Buffer.from(normalized, "base64").toString("base64").replace(/=+$/, "") !== normalized) return undefined
+  return {
+    mime,
+    data,
+    size: bytes.length,
+    ...(typeof part.filename === "string" && part.filename.length > 0 ? { filename: part.filename } : {}),
+  }
+}
+
+/** 공유 API의 평면 배열([session, message, part, ...])을 info+messages 구조로 묶는다. */
+function shareDataToV2(items: unknown[]): { info: Record<string, unknown>; messages: ExportV2Message[] } {
+  let session: Record<string, unknown> | undefined
+  const order: string[] = []
+  const messages = new Map<string, Record<string, unknown>>()
+  const parts = new Map<string, unknown[]>()
+  for (const item of items) {
+    if (!isRecord(item) || typeof item.type !== "string" || !isRecord(item.data)) continue
+    if (item.type === "session") {
+      session = item.data
+    } else if (item.type === "message") {
+      const id = item.data.id
+      if (typeof id !== "string" || id.length === 0) continue
+      if (!messages.has(id)) order.push(id)
+      messages.set(id, item.data)
+    } else if (item.type === "part") {
+      const messageID = item.data.messageID
+      if (typeof messageID !== "string" || messageID.length === 0) continue
+      const list = parts.get(messageID) ?? []
+      list.push(item.data)
+      parts.set(messageID, list)
+    }
+  }
+  if (!session || messages.size === 0) throw new Error("import_invalid")
+  return {
+    info: session,
+    messages: order.map((id) => ({ info: messages.get(id)!, parts: parts.get(id) ?? [] })),
+  }
+}
+
+function looksLikeV2(data: Record<string, unknown>): boolean {
+  if (data.version === 2) return true
+  const messages = data.messages
+  if (Array.isArray(messages) && messages.length > 0) return messages.some(v2Message)
+  const info = data.info
+  return (
+    isRecord(info) &&
+    (typeof info.directory === "string" || typeof info.slug === "string" || typeof info.projectID === "string")
+  )
+}
+
+function convertV2(raw: unknown): { info: Record<string, unknown>; messages: Message[] } {
+  const data = Array.isArray(raw) ? shareDataToV2(raw) : raw
   if (!isRecord(data)) throw new Error("import_invalid")
-  if (data.version !== undefined && data.version !== 1) throw new Error("import_unsupported_version")
+  const info = isRecord(data.info) ? data.info : {}
   const rawMessages = data.messages
   if (!Array.isArray(rawMessages) || rawMessages.length > MAX_IMPORT_MESSAGES) throw new Error("import_invalid_messages")
-  const messages = rawMessages.map((message, index) => normalizeImportMessage(message, index))
-  const info = isRecord(data.info) ? data.info : {}
+  const messages: Message[] = []
+  for (const [index, item] of rawMessages.entries()) {
+    if (!v2Message(item)) throw new Error(`import_invalid_message:${index}`)
+    const role = item.info.role
+    if (role === "user") {
+      const text = v2Text(item.parts)
+      const images: ImageAttachment[] = []
+      for (const part of item.parts) {
+        if (!isRecord(part) || part.type !== "file") continue
+        const image = v2Image(part)
+        if (!image) continue
+        images.push(image)
+        if (images.length > MAX_ATTACHMENTS) throw new Error(`import_invalid_message:${index}`)
+      }
+      if (!text && images.length === 0) continue
+      messages.push({
+        role: "user",
+        content: text || null,
+        ...(images.length > 0 ? { images } : {}),
+      })
+    } else if (role === "assistant") {
+      const text = v2Text(item.parts)
+      const calls: Call[] = []
+      const results: Message[] = []
+      const seen = new Set<string>()
+      for (const part of item.parts) {
+        if (!isRecord(part) || part.type !== "tool") continue
+        const callID = part.callID
+        if (typeof callID !== "string" || callID.length === 0 || seen.has(callID)) continue
+        seen.add(callID)
+        const state = isRecord(part.state) ? part.state : {}
+        const input = isRecord(state.input) ? state.input : {}
+        let args = "{}"
+        try {
+          args = JSON.stringify(input)
+        } catch {
+          args = "{}"
+        }
+        const tool = typeof part.tool === "string" && part.tool.length > 0 ? part.tool : "unknown"
+        calls.push({ id: callID, type: "function", function: { name: tool, arguments: args } })
+        const content =
+          typeof state.output === "string" ? state.output : typeof state.error === "string" ? state.error : ""
+        results.push({ role: "tool", content, tool_call_id: callID })
+      }
+      if (!text && calls.length === 0) continue
+      messages.push({
+        role: "assistant",
+        content: text || null,
+        ...(calls.length > 0 ? { tool_calls: calls } : {}),
+      })
+      messages.push(...results)
+    } else if (role === "system") {
+      const text = v2Text(item.parts)
+      if (text) messages.push({ role: "system", content: text })
+    } else {
+      throw new Error(`import_invalid_message:${index}`)
+    }
+    if (messages.length > MAX_IMPORT_MESSAGES) throw new Error("import_invalid_messages")
+  }
+  return { info, messages }
+}
+
+function insertImportedHistory(
+  info: Record<string, unknown>,
+  messages: Message[],
+  cwdFallback?: string,
+): LoadedHistory {
+  if (messages.length > MAX_IMPORT_MESSAGES) throw new Error("import_invalid_messages")
   const id = typeof info.id === "string" && info.id.length > 0 ? info.id : `ses_${randomUUID()}`
   if (loadHistory(id)) throw new Error("history_exists")
   const kind: HistoryKind = info.kind === "run" ? "run" : "session"
-  const cwd = typeof info.cwd === "string" ? info.cwd : (cwdFallback ?? process.cwd())
-  const parentId = typeof info.parentId === "string" ? info.parentId : null
+  const cwd =
+    typeof info.cwd === "string"
+      ? info.cwd
+      : typeof info.directory === "string"
+        ? info.directory
+        : (cwdFallback ?? process.cwd())
+  const parentId =
+    typeof info.parentId === "string" ? info.parentId : typeof info.parentID === "string" ? info.parentID : null
   const agent = typeof info.agent === "string" ? info.agent : null
   const db = openDb()
   try {
@@ -720,6 +1079,27 @@ export function importHistory(data: unknown, cwdFallback?: string): LoadedHistor
   const loaded = loadHistory(id)
   if (!loaded) throw new Error("import_failed")
   return loaded
+}
+
+/** next/ export JSON 또는 upstream v2·공유 데이터를 새 세션으로 가져온다. 같은 id가 이미 있으면 거부한다. */
+export function importHistory(data: unknown, cwdFallback?: string): LoadedHistory {
+  if (Array.isArray(data)) {
+    const converted = convertV2(data)
+    return insertImportedHistory(converted.info, converted.messages, cwdFallback)
+  }
+  if (!isRecord(data)) throw new Error("import_invalid")
+  if (data.version !== undefined && data.version !== 1 && data.version !== 2) {
+    throw new Error("import_unsupported_version")
+  }
+  if (data.version === 2 || (data.version === undefined && looksLikeV2(data))) {
+    const converted = convertV2(data)
+    return insertImportedHistory(converted.info, converted.messages, cwdFallback)
+  }
+  const rawMessages = data.messages
+  if (!Array.isArray(rawMessages) || rawMessages.length > MAX_IMPORT_MESSAGES) throw new Error("import_invalid_messages")
+  const messages = rawMessages.map((message, index) => normalizeImportMessage(message, index))
+  const info = isRecord(data.info) ? data.info : {}
+  return insertImportedHistory(info, messages, cwdFallback)
 }
 
 /** next/ DB에서 세션과 메시지를 지운다. 기존 croakcode DB는 읽기 전용이라 지우지 않는다. */

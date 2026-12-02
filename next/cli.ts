@@ -12,6 +12,7 @@ import {
   databasePath,
   deleteHistory,
   exportHistory,
+  exportHistoryV2,
   forkHistory,
   importHistory,
   importLegacyHistory,
@@ -31,6 +32,7 @@ import { createTui } from "./tui"
 import { loadTuiConfig } from "./tui-config"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
+import { assertPublicDns, parseUrl, WebFetchError } from "./webfetch"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -61,8 +63,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
   models [--format table|json]
                             게이트가 제공하는 모델과 추론 수준을 보여준다
   sessions                  실행 중인 세션 목록을 보여준다
-  export [id] [--sanitize]  세션을 JSON으로 내보낸다(기본: 가장 최근 세션)
-  import <file>             export JSON을 새 세션으로 가져온다
+  export [id] [--sanitize] [--format v1|v2]
+                            세션을 JSON으로 내보낸다(기본: 최근, v2: upstream 호환)
+  import <file|url>         export JSON 또는 공유 URL을 새 세션으로 가져온다
   agent list                사용 가능한 에이전트 역할을 보여준다
   stats [--days <n>] [--json]
                             세션/메시지 사용량을 집계한다
@@ -86,6 +89,8 @@ const DEFAULT_PROMPT = "이 파일의 내용을 한국어로 요약해 주세요
 const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
 const MAX_PROMPT_BYTES = 8 * 1024
 const MAX_IMPORT_BYTES = 8 * 1024 * 1024
+const IMPORT_URL_TIMEOUT_MS = 15_000
+const MAX_IMPORT_REDIRECTS = 5
 
 class CliError extends Error {
   code: string
@@ -518,10 +523,20 @@ function commandSessionTimeline(argv: string[]): void {
 
 function commandExport(argv: string[]): void {
   let sanitize = false
+  let format: "v1" | "v2" = "v1"
   let id: string | undefined
-  for (const arg of argv) {
+  const setFormat = (value: string | undefined) => {
+    if (value !== "v1" && value !== "v2") fail("usage", "--format 은 v1 또는 v2여야 한다")
+    format = value
+  }
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!
     if (arg === "--sanitize") {
       sanitize = true
+    } else if (arg === "--format") {
+      setFormat(argv[++index])
+    } else if (arg.startsWith("--format=")) {
+      setFormat(arg.slice("--format=".length))
     } else if (arg.startsWith("-")) {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
     } else if (id === undefined) {
@@ -532,28 +547,111 @@ function commandExport(argv: string[]): void {
   }
   const target = id ?? latestHistory()?.id
   if (!target) fail("history_not_found", "저장된 세션이 없다")
-  const data = exportHistory(target, sanitize)
+  const data = format === "v2" ? exportHistoryV2(target, sanitize) : exportHistory(target, sanitize)
   if (!data) fail("history_not_found", `세션을 찾을 수 없다: ${target}`)
   process.stdout.write(JSON.stringify(data, null, 2) + "\n")
 }
 
-function commandImport(argv: string[]): void {
-  const file = argv[0]
-  if (!file) fail("usage", "가져올 JSON 파일이 필요하다")
-  if (argv.length > 1) fail("usage", "인자가 너무 많다")
-  if (/^https?:\/\//i.test(file)) fail("url_unsupported", "URL 가져오기는 아직 지원하지 않는다")
-  let size = 0
-  try {
-    size = statSync(file).size
-  } catch {
-    fail("import_read_failed", "가져올 파일을 읽을 수 없다")
+function importUrlCandidates(url: URL): URL[] {
+  const match = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(url.pathname)
+  if (!match) return [url]
+  const api = new URL(`/api/share/${encodeURIComponent(match[1]!)}/data`, url.origin)
+  return api.toString() === url.toString() ? [url] : [api, url]
+}
+
+async function fetchImportJsonCandidate(initial: URL): Promise<unknown> {
+  let url = initial
+  let response: Response | undefined
+  for (let redirects = 0; ; redirects++) {
+    await assertPublicDns(url)
+    try {
+      response = await fetch(url, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(IMPORT_URL_TIMEOUT_MS),
+        headers: { Accept: "application/json" },
+      })
+    } catch (error) {
+      const name = (error as { name?: string }).name
+      if (name === "TimeoutError" || name === "AbortError") {
+        fail("import_fetch_failed", "URL 요청 시간이 초과됐다")
+      }
+      fail("import_fetch_failed", "URL을 가져올 수 없다")
+    }
+    if (response.status < 300 || response.status >= 400) break
+    const location = response.headers.get("location")
+    if (!location || redirects >= MAX_IMPORT_REDIRECTS) {
+      fail("import_fetch_failed", "URL 리다이렉트를 따라갈 수 없다")
+    }
+    url = parseUrl(new URL(location, url).toString())
   }
-  if (size > MAX_IMPORT_BYTES) fail("import_too_large", "가져올 파일이 너무 크다")
-  let raw: unknown
+  if (!response) fail("import_fetch_failed", "URL 응답이 없다")
+  if (!response.ok) fail("import_fetch_failed", `URL 응답이 실패했다 (HTTP ${response.status})`)
+  const length = Number(response.headers.get("content-length") ?? "0")
+  if (Number.isFinite(length) && length > MAX_IMPORT_BYTES) fail("import_too_large", "가져올 URL 응답이 너무 크다")
+  let bytes: ArrayBuffer
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"))
+    bytes = await response.arrayBuffer()
   } catch {
-    fail("import_invalid", "가져올 파일이 올바른 JSON이 아니다")
+    fail("import_fetch_failed", "URL 응답을 읽을 수 없다")
+  }
+  if (bytes.byteLength > MAX_IMPORT_BYTES) fail("import_too_large", "가져올 URL 응답이 너무 크다")
+  let text: string
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  } catch {
+    fail("import_invalid", "URL 응답이 UTF-8 JSON이 아니다")
+  }
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    fail("import_invalid", "URL 응답이 올바른 JSON이 아니다")
+  }
+}
+
+async function readImportUrl(raw: string): Promise<unknown> {
+  const url = parseUrl(raw)
+  let lastError: unknown
+  // 공유 URL은 API 경로를 먼저 시도하고, 실패하면 원래 URL로 한 번 더 시도한다.
+  for (const candidate of importUrlCandidates(url)) {
+    try {
+      return await fetchImportJsonCandidate(candidate)
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError
+}
+
+async function commandImport(argv: string[]): Promise<void> {
+  const file = argv[0]
+  if (!file) fail("usage", "가져올 JSON 파일이나 URL이 필요하다")
+  if (argv.length > 1) fail("usage", "인자가 너무 많다")
+  let raw: unknown
+  if (/^https?:\/\//i.test(file)) {
+    try {
+      raw = await readImportUrl(file)
+    } catch (error) {
+      if (error instanceof WebFetchError) {
+        if (error.code === "url_invalid" || error.code === "url_private") {
+          fail("import_url_invalid", error.message)
+        }
+        fail("import_fetch_failed", error.message)
+      }
+      throw error
+    }
+  } else {
+    let size = 0
+    try {
+      size = statSync(file).size
+    } catch {
+      fail("import_read_failed", "가져올 파일을 읽을 수 없다")
+    }
+    if (size > MAX_IMPORT_BYTES) fail("import_too_large", "가져올 파일이 너무 크다")
+    try {
+      raw = JSON.parse(readFileSync(file, "utf8")) as unknown
+    } catch {
+      fail("import_invalid", "가져올 파일이 올바른 JSON이 아니다")
+    }
   }
   try {
     const loaded = importHistory(raw, process.cwd())
@@ -566,7 +664,6 @@ function commandImport(argv: string[]): void {
     throw error
   }
 }
-
 
 function commandAgent(argv: string[]): void {
   if (argv.length !== 1 || argv[0] !== "list") fail("usage", "agent list 만 지원한다")
@@ -1012,8 +1109,7 @@ function main(argv: string[]): void | Promise<void> {
       commandExport(rest)
       return
     case "import":
-      commandImport(rest)
-      return
+      return commandImport(rest)
     case "agent":
       commandAgent(rest)
       return

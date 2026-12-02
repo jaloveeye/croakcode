@@ -8,6 +8,7 @@ import {
   createStore,
   deleteHistory,
   exportHistory,
+  exportHistoryV2,
   forkHistory,
   importHistory,
   importLegacyHistory,
@@ -620,6 +621,161 @@ describe("history store", () => {
     expect(loadedMessages(imported.id)[1]?.images).toEqual([image])
   })
 
+  test("export v2 는 upstream MessageV2 형식으로 내보내고 다시 가져온다", () => {
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist(msg("user", "안녕"))
+    store.persist({
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: JSON.stringify({ filePath: "a.txt" }) } }],
+    } as Message)
+    store.persist({ role: "tool", content: "파일 내용", tool_call_id: "call_1" } as Message)
+    store.persist(msg("assistant", "읽었다"))
+    store.setStatus("closed")
+    store.close()
+
+    const data = exportHistoryV2(id)
+    expect(data?.version).toBe(2)
+    expect(data?.info.id).toBe(id)
+    expect(data?.info.projectID).toBe("next")
+    expect(data?.info.directory).toBe(root)
+    expect(data?.info.title).toBe("안녕")
+    expect(data?.messages).toHaveLength(3)
+
+    const user = data!.messages[0]!
+    expect(user.info.role).toBe("user")
+    expect(user.parts[0]).toMatchObject({ type: "text", text: "안녕" })
+
+    const toolTurn = data!.messages[1]!
+    expect(toolTurn.info.role).toBe("assistant")
+    expect(toolTurn.info.parentID).toBe(user.info.id)
+    expect(toolTurn.parts[0]).toMatchObject({
+      type: "tool",
+      callID: "call_1",
+      tool: "read",
+      state: { status: "completed", output: "파일 내용", input: { filePath: "a.txt" } },
+    })
+
+    const imported = importHistory({ ...data, info: { ...data!.info, id: "ses_v2_imported" } }, root)
+    expect(imported.id).toBe("ses_v2_imported")
+    expect(imported.cwd).toBe(root)
+    expect(loadedMessages(imported.id)).toEqual([
+      { role: "user", content: "안녕" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: JSON.stringify({ filePath: "a.txt" }) } }],
+      },
+      { role: "tool", content: "파일 내용", tool_call_id: "call_1" },
+      { role: "assistant", content: "읽었다" },
+    ])
+  })
+
+  test("export v2 메시지/파트 id는 세션마다 겹치지 않는다", () => {
+    const first = createHistoryStore(root)
+    const firstId = first.id
+    first.persist(msg("user", "첫 번째"))
+    first.close()
+    const second = createHistoryStore(root)
+    const secondId = second.id
+    second.persist(msg("user", "두 번째"))
+    second.close()
+
+    const a = exportHistoryV2(firstId)!
+    const b = exportHistoryV2(secondId)!
+    expect(a.messages[0]!.info.id).not.toBe(b.messages[0]!.info.id)
+    expect(a.messages[0]!.parts[0]!.id).not.toBe(b.messages[0]!.parts[0]!.id)
+  })
+
+  test("export v2 --sanitize 는 제목·디렉터리·도구 출력을 가린다", () => {
+    const store = createHistoryStore(root)
+    const id = store.id
+    store.persist(msg("user", "비밀 본문"))
+    store.persist({
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"filePath":"secret.txt"}' } }],
+    } as Message)
+    store.persist({ role: "tool", content: "비밀 도구 출력", tool_call_id: "call_1" } as Message)
+    store.setStatus("closed")
+    store.close()
+
+    const data = exportHistoryV2(id, true)
+    expect(data?.info.title).toBe("[redacted:session-title]")
+    expect(data?.info.directory).toBe("[redacted:session-directory]")
+    expect(data?.messages[0]?.parts[0]).toMatchObject({ type: "text", text: "[redacted:user]" })
+    expect(data?.messages[1]?.parts[0]).toMatchObject({
+      type: "tool",
+      state: { status: "completed", output: "[redacted:tool]" },
+    })
+  })
+
+  test("import 는 공유 API 평면 배열을 info+messages 로 묶는다", () => {
+    const share: unknown[] = [
+      {
+        type: "session",
+        data: { id: "ses_shared", title: "공유", directory: root, slug: "shared", projectID: "prj", version: "1", time: { created: 1, updated: 2 } },
+      },
+      {
+        type: "message",
+        data: { id: "msg_1", sessionID: "ses_shared", role: "user", time: { created: 1 }, agent: "a", model: { providerID: "p", modelID: "m" } },
+      },
+      { type: "part", data: { id: "prt_1", sessionID: "ses_shared", messageID: "msg_1", type: "text", text: "공유 질문" } },
+      {
+        type: "message",
+        data: {
+          id: "msg_2",
+          sessionID: "ses_shared",
+          role: "assistant",
+          time: { created: 2 },
+          parentID: "msg_1",
+          modelID: "m",
+          providerID: "p",
+          mode: "primary",
+          agent: "a",
+          path: { cwd: root, root },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      },
+      {
+        type: "part",
+        data: {
+          id: "prt_2",
+          sessionID: "ses_shared",
+          messageID: "msg_2",
+          type: "tool",
+          callID: "call_1",
+          tool: "bash",
+          state: { status: "completed", input: { command: "ls" }, output: "a.txt", title: "bash", metadata: {}, time: { start: 2, end: 3 } },
+        },
+      },
+      { type: "model", data: {} },
+      { type: "session_diff", data: [] },
+    ]
+
+    const imported = importHistory(share, root)
+    expect(imported.id).toBe("ses_shared")
+    expect(imported.cwd).toBe(root)
+    expect(loadedMessages(imported.id)).toEqual([
+      { role: "user", content: "공유 질문" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_1", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "ls" }) } }],
+      },
+      { role: "tool", content: "a.txt", tool_call_id: "call_1" },
+    ])
+  })
+
+  test("import 는 빈 공유 데이터와 잘못된 v2 메시지를 거부한다", () => {
+    expect(() => importHistory([], root)).toThrow("import_invalid")
+    expect(() => importHistory({ version: 2, info: { id: "ses_bad" }, messages: [{ info: { role: "user" }, parts: "no" }] }, root)).toThrow(
+      "import_invalid_message",
+    )
+  })
+
   test("export --sanitize 는 본문·도구 인자·이미지를 가린다", () => {
     const store = createHistoryStore(root)
     const id = store.id
@@ -653,7 +809,7 @@ describe("history store", () => {
     const data = exportHistory(id)
 
     expect(() => importHistory(data, root)).toThrow("history_exists")
-    expect(() => importHistory({ version: 2, messages: [] }, root)).toThrow("import_unsupported_version")
+    expect(() => importHistory({ version: 3, messages: [] }, root)).toThrow("import_unsupported_version")
     expect(() => importHistory({ version: 1, messages: [{ role: "nope", content: "x" }] }, root)).toThrow("import_invalid")
   })
 

@@ -21,6 +21,45 @@ const ESCAPE_PATCH_TEXT = `*** Begin Patch
 *** Add File: ../ESCAPED.md
 +x
 *** End Patch`
+const SHARE_SESSION_ID = "ses_share_cli"
+const SHARE_SESSION_DIR = "/tmp/croak-share"
+const SHARE_DATA = [
+  {
+    type: "session",
+    data: {
+      id: SHARE_SESSION_ID,
+      title: "공유 세션",
+      directory: SHARE_SESSION_DIR,
+      slug: "share-cli",
+      projectID: "prj_share",
+      version: "1",
+      time: { created: 1, updated: 2 },
+    },
+  },
+  {
+    type: "message",
+    data: { id: "msg_share_1", sessionID: SHARE_SESSION_ID, role: "user", time: { created: 1 }, agent: "a", model: { providerID: "p", modelID: "m" } },
+  },
+  { type: "part", data: { id: "prt_share_1", sessionID: SHARE_SESSION_ID, messageID: "msg_share_1", type: "text", text: "공유 질문" } },
+  {
+    type: "message",
+    data: {
+      id: "msg_share_2",
+      sessionID: SHARE_SESSION_ID,
+      role: "assistant",
+      time: { created: 2 },
+      parentID: "msg_share_1",
+      modelID: "m",
+      providerID: "p",
+      mode: "primary",
+      agent: "a",
+      path: { cwd: SHARE_SESSION_DIR, root: SHARE_SESSION_DIR },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+  },
+  { type: "part", data: { id: "prt_share_2", sessionID: SHARE_SESSION_ID, messageID: "msg_share_2", type: "text", text: "공유 답" } },
+]
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex")
 
@@ -233,6 +272,9 @@ function startServer(mode: Mode): void {
           rev: 0,
         })
         return Response.json({ token })
+      }
+      if (url.pathname === "/api/share/test/data" || url.pathname === "/share/test") {
+        return Response.json(SHARE_DATA)
       }
       return new Response("not found", { status: 404 })
     },
@@ -593,6 +635,70 @@ describe("croakcode-next cli", () => {
     const listed = await runCli(workspace, ["session", "list", "--format", "json"])
     const rows = JSON.parse(listed.stdout) as Array<{ id: string }>
     expect(rows.map((row) => row.id)).toContain("ses_imported_cli")
+  })
+
+  test("export --format v2 와 v2 import 가 동작한다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+
+    const exported = await runCli(workspace, ["export", id, "--format", "v2"])
+    expect(exported.code).toBe(0)
+    const data = JSON.parse(exported.stdout) as {
+      version: number
+      info: { id: string; projectID?: string; directory?: string; title?: string }
+      messages: Array<{ info: Record<string, unknown>; parts: Array<Record<string, unknown>> }>
+    }
+    expect(data.version).toBe(2)
+    expect(data.info.id).toBe(id)
+    expect(data.info.projectID).toBe("next")
+    expect(data.info.directory).toBe(workspace)
+    expect(data.info.title).toBe("안녕")
+    expect(data.messages).toHaveLength(2)
+    expect(data.messages[0]?.info.role).toBe("user")
+    expect(data.messages[0]?.parts[0]).toMatchObject({ type: "text", text: "안녕" })
+
+    data.info.id = "ses_imported_v2_cli"
+    const file = join(workspace, "session-v2.json")
+    writeFileSync(file, JSON.stringify(data))
+    const imported = await runCli(workspace, ["import", file])
+    expect(imported.code).toBe(0)
+    expect(imported.stdout).toContain("ses_imported_v2_cli")
+  })
+
+  test("import 는 공유 URL의 API 데이터를 가져온다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const imported = await runCli(workspace, ["import", `${baseUrl}/share/test`], {
+        env: { CROAKCODE_ALLOW_PRIVATE_FETCH: "1" },
+      })
+      expect(imported.code).toBe(0)
+      expect(imported.stdout).toContain(SHARE_SESSION_ID)
+
+      const db = openSessions(workspace)
+      try {
+        const rows = db.query("SELECT body FROM messages WHERE session_id = ? ORDER BY seq").all(SHARE_SESSION_ID) as Array<{
+          body: string
+        }>
+        expect(rows.map((row) => JSON.parse(row.body))).toEqual([
+          { role: "user", content: "공유 질문" },
+          { role: "assistant", content: "공유 답" },
+        ])
+        const session = db.query("SELECT cwd FROM sessions WHERE id = ?").get(SHARE_SESSION_ID) as { cwd: string }
+        expect(session.cwd).toBe(SHARE_SESSION_DIR)
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("import URL 은 사설 네트워크 주소를 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["import", "http://127.0.0.1:1/share/test"])
+    expect(result.code).not.toBe(0)
+    expect(result.stderr).toContain("import_url_invalid")
   })
 
   test("agent list 는 역할을 보여준다", async () => {
