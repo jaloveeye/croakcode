@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto"
 import type { openGate } from "./gate"
 import { imageDataUrl, type ImageAttachment } from "./image"
-import { runChatHeaders, runChatParams, type ChatPluginContext, type PluginEvent } from "./plugins"
+import {
+  runChatHeaders,
+  runChatParams,
+  runMessagesTransform,
+  runSystemTransform,
+  runTextComplete,
+  runToolDefinitions,
+  type ChatPluginContext,
+  type PluginEvent,
+} from "./plugins"
 
 export interface Call {
   id: string
@@ -335,15 +344,37 @@ export async function completion(
     onFirst?: () => void
     /** 실행 중단 신호. 요청과 스트림 읽기를 함께 취소한다. */
     signal?: AbortSignal
+    /** 이 응답의 메시지 ID. `experimental.text.complete` 훅 입력에 쓴다. */
+    messageID?: string
   },
 ): Promise<{ text: string; reasoning: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
   const toolChoice = options?.toolChoice ?? TOOL_CHOICE
   const expect = options?.expect ?? (first ? "tool" : "stop")
+  let requestMessages = messages
+  let requestTools = tools
+  if (options?.plugin?.hooks.length) {
+    requestMessages = await runMessagesTransform(options.plugin, requestMessages)
+    requestTools = await runToolDefinitions(options.plugin, requestTools)
+    const system = requestMessages
+      .filter((message) => message.role === "system")
+      .map((message) => (typeof message.content === "string" ? message.content : ""))
+    const transformed = await runSystemTransform(
+      options.plugin,
+      { sessionID: options.plugin.sessionID, model: String(options.model ?? DEFAULT_MODEL) },
+      system,
+    )
+    if (transformed.join("\u0000") !== system.join("\u0000")) {
+      requestMessages = [
+        ...transformed.map((content) => ({ role: "system" as const, content })),
+        ...requestMessages.filter((message) => message.role !== "system"),
+      ]
+    }
+  }
   const body: Record<string, unknown> = {
     model: options?.model ?? DEFAULT_MODEL,
     stream: true,
-    messages: messages.map(toWireMessage),
+    messages: requestMessages.map(toWireMessage),
   }
   if (options?.reasoning) body.reasoning_effort = options.reasoning
   let pluginHeaders: Record<string, string> | undefined
@@ -352,10 +383,10 @@ export async function completion(
     pluginHeaders = await runChatHeaders(options.plugin, String(body.model))
   }
   if (expect === "tool") {
-    body.tools = tools
+    body.tools = requestTools
     body.tool_choice = toolChoice
-  } else if (tools.length > 0) {
-    body.tools = tools
+  } else if (requestTools.length > 0) {
+    body.tools = requestTools
   }
 
   let response: Response
@@ -372,7 +403,7 @@ export async function completion(
   const result = await readStream(response, options?.onFirst)
 
   const allowed = new Set(
-    (tools as Array<{ function?: { name?: unknown } }>)
+    (requestTools as Array<{ function?: { name?: unknown } }>)
       .map((tool) => tool.function?.name)
       .filter((name): name is string => typeof name === "string"),
   )
@@ -387,6 +418,14 @@ export async function completion(
     if (result.finishReason !== "stop") throw streamError("expected stop finish")
     if (result.calls.length > 0) throw streamError("unexpected tool call")
     if (result.text.trim().length === 0) throw streamError("empty response text")
+  }
+
+  if (options?.plugin?.hooks.length && options.messageID) {
+    result.text = await runTextComplete(
+      options.plugin,
+      { sessionID: options.plugin.sessionID, messageID: options.messageID, partID: `prt_${options.messageID}` },
+      result.text,
+    )
   }
 
   return { text: result.text, reasoning: result.reasoning, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
@@ -477,6 +516,7 @@ export async function chatTurn(
       plugin,
       onFirst,
       signal,
+      messageID,
     })
     if (result.reasoning.trim()) {
       reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning

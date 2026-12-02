@@ -2097,6 +2097,64 @@ describe("plugins", () => {
     expect(out.join("")).toContain("끝")
   })
 
+  test("요청 변환·셸 환경·응답 완료·dispose 훅을 세션에 적용한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { shell: { "bun *": "allow" } } }))
+    const disposed = join(root, "disposed")
+    install(`
+      export const server = async () => ({
+        "experimental.chat.system.transform": async (_input, output) => {
+          output.system.push("플러그인 시스템")
+        },
+        "experimental.chat.messages.transform": async (_input, output) => {
+          output.messages.push({ role: "user", content: "주입된 메시지" })
+        },
+        "tool.definition": async (input, output) => {
+          if (input.toolID === "shell") output.description = "플러그인 shell"
+        },
+        "shell.env": async (_input, output) => {
+          output.env.CROAK_PLUGIN_ENV = "from-plugin"
+        },
+        "experimental.text.complete": async (_input, output) => {
+          if (output.text) output.text += "!"
+        },
+        dispose: async () => {
+          const { writeFileSync } = await import("node:fs")
+          writeFileSync(${JSON.stringify(disposed)}, "yes")
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", {
+            command: "bun",
+            args: ["-e", "console.log(process.env.CROAK_PLUGIN_ENV)"],
+          })
+        : textEvents("끝"),
+    )
+    const session = await openWith("plugin-transform", out, { gate })
+
+    await session.handleLine("환경을 확인해줘")
+
+    const first = bodies[0] ?? { messages: [] }
+    const system = first.messages
+      .filter((message) => message.role === "system")
+      .map((message) => message.content)
+      .join("\n")
+    expect(system).toContain("플러그인 시스템")
+    expect(first.messages.some((message) => message.content === "주입된 메시지")).toBe(true)
+    const shell = (first.tools ?? []).find((entry) => entry.function?.name === "shell")
+    expect(shell?.function?.description).toBe("플러그인 shell")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toContain("from-plugin")
+    expect(out.join("")).toContain("끝!")
+
+    await session.interrupt()
+    expect(existsSync(disposed)).toBe(true)
+  })
+
   test("플러그인 도구의 ctx.ask는 사용자 승인을 받고 거부하면 실패한다", async () => {
     process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
     install(`

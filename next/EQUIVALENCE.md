@@ -12,7 +12,7 @@
 
 **아니다.** `next/`는 기존 croakcode의 부분집합 프로토타입이며, 이번 작업
 (세션 간 메시징 + TUI, 인증/토큰 갱신)으로 **추가된 기능**이 있는 반면, 명령·도구·
-세션 관리의 나머지와 플러그인 훅 일부·위임 등 사용자 경험의 상당 부분은 **미구현**이다. 기존 croakcode와
+세션 관리의 나머지와 플러그인 `auth`/`provider` 훅·위임 등 사용자 경험의 상당 부분은 **미구현**이다. 기존 croakcode와
 "동일 사용성"을 보장하려면 아래 "동등성 도달 로드맵"이 필요하다.
 
 이번 PR이 실제로 보장하는 것:
@@ -178,7 +178,7 @@ workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Carg
 이름이 겹치면 거부하고, 역할·로컬 정책이 금지한 도구는 실행하지 않으며, `tool.execute.before`의 예외는 모델이 읽을
 도구 오류가 된다. 플러그인 도구가 쓰기 승인을 요청하면(`ctx.ask`) 사용자 확인을 받고, 거부하면 실행하지 않는다. `chat.headers`는 `Authorization`·`Content-Type`·`x-croak-*` 같은 보호 헤더를 덮지 못한다. `/plugins`로 로드·
 건너뜀·오류·도구·훅을 확인한다. `chat.message`는 사용자 본문을 바꾸고, `permission.ask`는 plugin 도구 승인을
-사용자에게 묻기 전에 allow/deny로 결정한다. `event` 훅에는 `message.updated`·`message.part.updated`(`step-start`/`step-finish`, usage 토큰)·`session.idle`/`session.deleted`를 보내고, `experimental.session.compacting`(프롬프트/추가 맥락 교체)과 `experimental.compaction.autocontinue`(합성 계속 턴 on/off)를 `/compact`에 반영한다. `config` 훅이 `provider["litellm-head"].models`에 넣은 모델은 게이트 목록과 합치고, 게이트가 닿지 않으면 그 목록만으로 `/model`을 연다.
+사용자에게 묻기 전에 allow/deny로 결정한다. `event` 훅에는 `message.updated`·`message.part.updated`(`step-start`/`step-finish`, usage 토큰)·`session.idle`/`session.deleted`를 보내고, `experimental.session.compacting`(프롬프트/추가 맥락 교체)과 `experimental.compaction.autocontinue`(합성 계속 턴 on/off)를 `/compact`에 반영한다. `config` 훅이 `provider["litellm-head"].models`에 넣은 모델은 게이트 목록과 합치고, 게이트가 닿지 않으면 그 목록만으로 `/model`을 연다. 모델 요청 직전에는 `experimental.chat.messages.transform`·`experimental.chat.system.transform`·`tool.definition`을 적용하되 저장 이력과 원본 도구 스키마는 바꾸지 않고, 스트림 완료 뒤 `experimental.text.complete`로 본문을 고친다. `shell.env`가 추가한 환경변수는 세션 셸 실행에만 병합하고 이름이 유효한 문자열만 받는다. 세션 종료 시 `dispose`를 호출하며, 한 플러그인의 실패는 다른 정리를 막지 않는다. `messages.transform`은 업스트림의 `{info, parts}` 대신 `next/` 내부 `Message` 배열을 받고, `auth`/`provider` 훅은 아직 연결하지 않았다.
 
 MCP 서버는 `.opencode/mcp.json`, 위로 올라가며 찾는 `.croakcode/mcp.json`, 전역
 `~/.config/croakcode/mcp.json`·`~/.croakcode/mcp.json`, `CROAKCODE_MCP_CONFIG`(마지막 우선)에서 읽는다.
@@ -268,7 +268,7 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 | 테마/키바인드 설정 | `tui.json`(기본: `~/.local/share/croakcode-next/tui.json`, `CROAKCODE_TUI_CONFIG`로 변경) — 9개 내장 테마, `colors` 토큰 override, 동작별 `keybinds` 교체, JSON 주석 허용. `themes/*.json`은 업스트림 `defs`+`theme` 형식과 dark/light 변형을 읽고 내장 테마를 덮어쓴다 | ✅ |
 | 마우스/로그 스크롤 | 마우스 캡처(SGR), 휠·PgUp/PgDn로 로그와 뷰어 스크롤, 새 로그가 와도 보던 위치 유지. 왼쪽 버튼 드래그로 화면 텍스트를 선택하면 반전 표시 후 클립보드로 복사한다(OSC 52 + pbcopy/clip/wl-copy/xclip/xsel). `mouse: false` 또는 `CROAKCODE_DISABLE_MOUSE`로 해제 | ✅ |
 | 세션 공유 명령 | `/share`·`/unshare` 슬래시 명령과 `session_share`/`session_unshare` 키바인드(기본 `none`). 업스트림 croakcode와 같이 외부 업로드는 거부 | ✅ |
-| 플러그인 시스템 | `.croakcode` 로더·훅·도구, `/plugins`, event/experimental.compacting·autocontinue 훅 | △ 부분 |
+| 플러그인 시스템 | `.croakcode` 로더·훅·도구, `/plugins`, 요청 변환/셸 환경/완료/dispose 훅 | △ 확장 훅 구현, `auth`/`provider` 훅 없음 |
 | 입력 편집·히스토리·커서 | ←/→, Home/End, Delete, Ctrl+A/E/K/U, ↑/↓ | ✅ |
 | 메시지 전체화면 뷰어 | `/view` 뷰어(j/k, PgUp/PgDn, q/esc) | ＋ 신규 |
 | 타임라인 | `/timeline` 로그(순번·역할·도구 호출, 모달 아님) | △ |
@@ -390,7 +390,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **539 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **542 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -426,7 +426,8 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
    사이드바(Ctrl+B)·Context(토큰/맥락 비율·누적 비용)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤, 마우스 드래그 선택/복사까지 완료.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/
-   permission.ask/command/tool 훅, experimental.compacting/autocontinue, 플러그인 도구, config 모델 목록 반영) 완료.
+   permission.ask/command/tool 훅, experimental.compacting/autocontinue, messages/system transform, tool.definition,
+   text.complete, shell.env, dispose, 플러그인 도구, config 모델 목록 반영) 완료. 남음: `auth`/`provider` 훅.
 7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON + upstream v2 + 공유 URL),
    `agent list`, `models`, `stats`, `db`, `completion` 완료. MCP 서버 일반화와 `.croakcode` 플러그인 로딩도 완료.
    `debug paths/info/config/startup/skill`·`debug agent`, `serve` 헤드리스 HTTP API, 자체 포함 `web` UI, 원격 `attach`, stdio `acp`까지 완료.

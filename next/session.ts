@@ -84,8 +84,10 @@ import {
   runAutocontinue,
   runChatMessage,
   runCommandBefore,
+  runDispose,
   runEvent,
   runPermissionAsk,
+  runShellEnv,
   runSessionCompacting,
   runToolAfter,
   runToolBefore,
@@ -1230,7 +1232,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await grepTool(args.pattern, args.include, args.path)
     }
     if (name === "shell") {
-      return await shellTool(args.command, args.args, agent)
+      return await shellTool(args.command, args.args, agent, call.id)
     }
     if (name === "apply_patch") {
       return await applyPatchTool(args.patchText)
@@ -1619,6 +1621,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     rawCommand: unknown,
     rawArgs: unknown,
     agent: AgentDefinition,
+    callID?: string,
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "shell")) return "오류: 로컬 정책이 shell 도구를 금지한다"
     let request: ReturnType<typeof validateShellRequest>
@@ -1660,7 +1663,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
-      const result = await runShellArgv(cwd, request.argv)
+      const env = await runShellEnv(plugins, { cwd, sessionID: inbox.info.id, callID })
+      const result = await runShellArgv(cwd, request.argv, undefined, env)
       const status = result.timedOut ? "timeout" : `exit=${result.code}`
       const notes = [
         result.truncated ? "... (출력이 길어 잘렸다)" : "",
@@ -2387,6 +2391,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     lineQueue?.close()
     saveHeld(heldName, held)
     await runEvent(plugins, { type: "session.deleted", properties: { info: { id: inbox.info.id } } })
+    await runDispose(plugins)
     await lsp.dispose()
     await mcp.close()
     await inbox.close()

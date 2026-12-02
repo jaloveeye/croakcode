@@ -105,6 +105,33 @@ export type PluginHooks = {
     },
     output: { enabled: boolean },
   ) => void | Promise<void>
+  /** 셸 실행 환경에 추가할 변수. */
+  "shell.env"?: (
+    input: { cwd: string; sessionID?: string; callID?: string },
+    output: { env: Record<string, string> },
+  ) => void | Promise<void>
+  /** 모델로 보내기 전에 메시지 배열을 바꾼다. */
+  "experimental.chat.messages.transform"?: (
+    input: Record<string, unknown>,
+    output: { messages: Array<import("./chat").Message> },
+  ) => void | Promise<void>
+  /** 모델로 보내기 전에 시스템 프롬프트 배열을 바꾼다. */
+  "experimental.chat.system.transform"?: (
+    input: { sessionID?: string; model: Record<string, unknown> },
+    output: { system: string[] },
+  ) => void | Promise<void>
+  /** 응답 텍스트가 완성되기 전에 본문을 바꾼다. */
+  "experimental.text.complete"?: (
+    input: { sessionID: string; messageID: string; partID: string },
+    output: { text: string },
+  ) => void | Promise<void>
+  /** 모델에 보내는 도구 정의(설명·파라미터)를 바꾼다. */
+  "tool.definition"?: (
+    input: { toolID: string },
+    output: { description: string; parameters: unknown },
+  ) => void | Promise<void>
+  /** 세션 종료 시 정리 작업. */
+  dispose?: () => void | Promise<void>
   [hook: string]: unknown
 }
 
@@ -409,6 +436,139 @@ export async function runEvent(plugins: LoadedPlugins, event: PluginEvent): Prom
       // 이벤트 처리 실패는 대화 흐름을 막지 않는다.
     }
   }
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/** 세션 종료 시 플러그인 정리 훅을 모두 호출한다. 실패는 다음 정리를 막지 않는다. */
+export async function runDispose(plugins: LoadedPlugins): Promise<void> {
+  for (const hooks of plugins.hooks) {
+    if (!hooks.dispose) continue
+    try {
+      await hooks.dispose()
+    } catch {
+      // 정리 실패는 세션 종료를 막지 않는다.
+    }
+  }
+}
+
+/** 셸 환경 훅이 추가한 변수만 검증해 돌려준다. */
+export async function runShellEnv(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  input: { cwd: string; sessionID?: string; callID?: string },
+): Promise<Record<string, string>> {
+  const output = { env: {} as Record<string, string> }
+  for (const hooks of plugins.hooks) {
+    if (!hooks["shell.env"]) continue
+    await hooks["shell.env"](input, output)
+  }
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(output.env ?? {})) {
+    if (!ENV_NAME.test(key) || typeof value !== "string" || value.includes("\0")) continue
+    env[key] = value
+  }
+  return env
+}
+
+function cloneMessage(message: import("./chat").Message): import("./chat").Message {
+  return {
+    ...message,
+    ...(message.images ? { images: message.images.map((image) => ({ ...image })) } : {}),
+    ...(message.tool_calls
+      ? { tool_calls: message.tool_calls.map((call) => ({ ...call, function: { ...call.function } })) }
+      : {}),
+  }
+}
+
+/** 모델 요청 직전에 메시지 배열을 플러그인이 바꿀 수 있게 한다. 이력은 건드리지 않는다. */
+export async function runMessagesTransform(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  messages: import("./chat").Message[],
+): Promise<import("./chat").Message[]> {
+  const output = { messages: messages.map(cloneMessage) }
+  for (const hooks of plugins.hooks) {
+    if (!hooks["experimental.chat.messages.transform"]) continue
+    await hooks["experimental.chat.messages.transform"]({}, output)
+  }
+  if (!Array.isArray(output.messages)) return messages
+  return output.messages.filter(
+    (message) =>
+      message &&
+      typeof message === "object" &&
+      ["system", "user", "assistant", "tool"].includes((message as { role?: unknown }).role as string),
+  )
+}
+
+/** 시스템 프롬프트 배열을 플러그인이 바꿀 수 있게 한다. */
+export async function runSystemTransform(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  context: { sessionID?: string; model: string },
+  system: string[],
+): Promise<string[]> {
+  const output = { system: [...system] }
+  const input = {
+    sessionID: context.sessionID,
+    model: { providerID: "litellm-head", modelID: context.model, id: context.model },
+  }
+  for (const hooks of plugins.hooks) {
+    if (!hooks["experimental.chat.system.transform"]) continue
+    await hooks["experimental.chat.system.transform"](input, output)
+  }
+  return Array.isArray(output.system) ? output.system.filter((item) => typeof item === "string") : system
+}
+
+/** 스트림이 끝난 응답 본문을 플러그인이 마지막으로 고칠 수 있게 한다. */
+export async function runTextComplete(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  input: { sessionID: string; messageID: string; partID: string },
+  text: string,
+): Promise<string> {
+  const output = { text }
+  for (const hooks of plugins.hooks) {
+    if (!hooks["experimental.text.complete"]) continue
+    await hooks["experimental.text.complete"](input, output)
+  }
+  return typeof output.text === "string" ? output.text : text
+}
+
+function cloneToolSchema(tool: unknown): unknown {
+  if (!tool || typeof tool !== "object") return tool
+  const fn = (tool as { function?: unknown }).function
+  if (!fn || typeof fn !== "object") return tool
+  const record = fn as Record<string, unknown>
+  let parameters = record.parameters
+  if (parameters !== undefined) {
+    try {
+      parameters = JSON.parse(JSON.stringify(parameters))
+    } catch {
+      parameters = record.parameters
+    }
+  }
+  return { ...(tool as Record<string, unknown>), function: { ...record, parameters } }
+}
+
+/** 모델에 보내는 도구 정의를 플러그인이 바꿀 수 있게 한다. 원본 스키마는 보존한다. */
+export async function runToolDefinitions(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  tools: unknown[],
+): Promise<unknown[]> {
+  const cloned = tools.map(cloneToolSchema)
+  for (const tool of cloned) {
+    if (!tool || typeof tool !== "object") continue
+    const fn = (tool as { function?: Record<string, unknown> }).function
+    if (!fn || typeof fn.name !== "string") continue
+    const output = {
+      description: typeof fn.description === "string" ? fn.description : "",
+      parameters: fn.parameters,
+    }
+    for (const hooks of plugins.hooks) {
+      if (!hooks["tool.definition"]) continue
+      await hooks["tool.definition"]({ toolID: fn.name }, output)
+    }
+    fn.description = output.description
+    fn.parameters = output.parameters
+  }
+  return cloned
 }
 
 export async function runSessionCompacting(

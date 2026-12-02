@@ -13,11 +13,17 @@ import {
   runChatMessage,
   runChatParams,
   runCommandBefore,
+  runDispose,
   runEvent,
+  runMessagesTransform,
   runPermissionAsk,
   runSessionCompacting,
+  runShellEnv,
+  runSystemTransform,
+  runTextComplete,
   runToolAfter,
   runToolBefore,
+  runToolDefinitions,
 } from "./plugins"
 
 let root = ""
@@ -248,6 +254,76 @@ describe("plugin hook runners", () => {
     expect(pluginResult("ok")).toBe("ok")
     expect(pluginResult({ ok: true })).toBe('{"ok":true}')
     expect(pluginResult(undefined)).toBe("")
+  })
+})
+
+describe("request transform hooks", () => {
+  test("메시지·시스템·도구 정의·응답 본문 변환을 적용한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`
+      export const server = async () => ({
+        "experimental.chat.messages.transform": async (_input, output) => {
+          output.messages.push({ role: "user", content: "주입" })
+        },
+        "experimental.chat.system.transform": async (input, output) => {
+          output.system.push("모델:" + input.model.modelID)
+        },
+        "tool.definition": async (input, output) => {
+          if (input.toolID === "read") {
+            output.description = "바뀐 설명"
+            output.parameters = { type: "object", properties: {} }
+          }
+        },
+        "experimental.text.complete": async (input, output) => {
+          output.text += " [" + input.messageID + "/" + input.partID + "]"
+        },
+      })
+    `)
+    const loaded = await loadPlugins({ cwd: root })
+    const messages = [{ role: "system" as const, content: "기본" }, { role: "user" as const, content: "질문" }]
+
+    const transformed = await runMessagesTransform(loaded, messages)
+    expect(transformed.at(-1)).toEqual({ role: "user", content: "주입" })
+    expect(messages).toHaveLength(2)
+
+    expect(await runSystemTransform(loaded, { sessionID: "s", model: "croak" }, ["기본"])).toEqual([
+      "기본",
+      "모델:croak",
+    ])
+
+    const tools = [{ type: "function", function: { name: "read", description: "원래", parameters: { type: "object" } } }]
+    const changed = (await runToolDefinitions(loaded, tools)) as Array<{
+      function: { description: string; parameters: unknown }
+    }>
+    expect(changed[0]?.function.description).toBe("바뀐 설명")
+    expect(changed[0]?.function.parameters).toEqual({ type: "object", properties: {} })
+    expect(tools[0]?.function.description).toBe("원래")
+
+    expect(
+      await runTextComplete(loaded, { sessionID: "s", messageID: "m", partID: "p" }, "본문"),
+    ).toBe("본문 [m/p]")
+  })
+
+  test("셸 환경변수는 이름이 유효한 문자열만 통과시키고 dispose 실패는 삼킨다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(`
+      export const server = async () => ({
+        "shell.env": async (_input, output) => {
+          output.env.GOOD = "1"
+          output.env["BAD-NAME"] = "2"
+          output.env.EMPTY = 3
+        },
+        dispose: async () => {
+          globalThis.__disposed = (globalThis.__disposed ?? 0) + 1
+          throw new Error("정리 실패")
+        },
+      })
+    `)
+    const loaded = await loadPlugins({ cwd: root })
+    expect(await runShellEnv(loaded, { cwd: root, sessionID: "s", callID: "c" })).toEqual({ GOOD: "1" })
+    await runDispose(loaded)
+    expect((globalThis as { __disposed?: number }).__disposed).toBe(1)
+    delete (globalThis as { __disposed?: number }).__disposed
   })
 })
 

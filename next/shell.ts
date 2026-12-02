@@ -168,14 +168,18 @@ export async function runShellArgv(
   cwd: string,
   argv: readonly string[],
   timeoutMs = SHELL_TIMEOUT_MS,
+  extraEnv: Record<string, string> = {},
 ): Promise<ShellResult> {
   if (argv.length === 0) fail("shell_invalid", "명령이 비어 있다")
   const [program, ...args] = argv
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) => key === "PATH" || key === "HOME" || key === "TMPDIR" || key === "LANG" || key === "LC_ALL",
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => key === "PATH" || key === "HOME" || key === "TMPDIR" || key === "LANG" || key === "LC_ALL",
+      ),
     ),
-  )
+    ...extraEnv,
+  }
   let proc: ReturnType<typeof Bun.spawn>
   try {
     proc = Bun.spawn([program as string, ...args], {
