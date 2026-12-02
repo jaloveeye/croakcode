@@ -289,7 +289,7 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 
 | 항목 | `next/` 구현 | 상태 | 남은 차이 |
 |---|---|---|---|
-| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider` | △ | 공급자 인증은 CLI 전용, 다중 provider 설정 없음 |
+| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider` | △ | `/auth` API로 자격 증명을 저장하지만 모델 라우팅은 게이트 단일 공급자, 다중 provider 설정 없음 |
 | 프로젝트 지시문 | cwd→루트의 `AGENTS.md`/`CLAUDE.md`, 전역 `dataDir` 지시문, `instructions` 추가 경로를 시스템 프롬프트에 연결 | △ | 조건부 규칙·중첩 우선순위·크기 초과 시 경고 없음 |
 | 커스텀 에이전트 | `.croakcode\|.opencode`의 `agent(s)/**/*.md` frontmatter(`description`, `mode`, `tools`, `deny`, `ask`) + 설정 `agent` 정의 | △ | 도구 표현·권한 세밀도, `agent create` CLI 없음 |
 | 셸 승인 | TUI/REPL, 서버 API, ACP `session/request_permission`, `run --yes` | △ | 영속 승인 규칙·전용 대화상자 없음 |
@@ -343,11 +343,19 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 `session.error`/`message.updated`/`permission.asked`를 SSE로 보낸다. 파일 API는 `GET /file?path=`,
 `GET /file/content?path=`, `GET /file/status`, 검색은 `GET /find?pattern=&include=`, `GET /find/file?query=`,
 `GET /find/symbol?query=`를 제공하며 cwd·비밀 경로·16 KiB 읽기 제한을 그대로 따른다. 공급자는
-`GET /provider`, `GET /provider/auth`, `POST /provider/:id/oauth/authorize`, `DELETE /auth/:id`를 제공하지만
-인증 저장은 `croakcode auth login` CLI만 지원한다. TUI 제어 경로(`/tui/*`)는 연결된 TUI가 없으면 `false` 또는 204다.
+`GET /provider`, `GET /provider/auth`, `POST /provider/:id/oauth/authorize`, `PUT|DELETE /auth/:id`를 제공한다.
+`/auth/:id` PUT은 upstream `Auth.Info`(`api`/`oauth`/`wellknown`)를 검증해 `~/.config/croak/auth.json`(mode 600)에
+저장하고 `/provider`와 v2 `/api/provider`의 `connected`/`enabled`에 반영한다. 모델 호출 라우팅은 여전히 게이트
+단일 공급자다. TUI 제어 경로(`/tui/control/next|response`, `/tui/append-prompt|submit-prompt|clear-prompt|
+open-help|open-sessions|open-themes|open-models|execute-command|show-toast|publish|select-session`)는
+인프로세스 요청/응답 큐와 SSE 이벤트 발행으로 동작한다. 요청이 없을 때 `/tui/control/next`는 대기하며
+클라이언트 abort 시 204를 돌려준다. 원격 TUI 클라이언트가 이 이벤트를 소비하는 경로는 아직 없다.
 v2 경로는 `GET /api/session`, `POST /api/session/:id/prompt`, `GET /api/session/:id/message|context`,
-`POST /api/session/:id/wait|compact`, `GET /api/model`, `GET /api/provider`를 제공한다. v2 메시지는 아직
-legacy `{info, parts}` 형태다.
+`POST /api/session/:id/wait|compact`, `GET /api/model`, `GET /api/provider`를 제공한다. v2 세션·메시지·모델은
+upstream `SessionV2.Info`·`SessionMessage.Message`·`ModelV2.Ref` 형태로 투영되고, `limit`/`cursor` 기반
+페이지네이션(`previous`/`next`)을 지원한다. 세션 목록은 최신순 기본이며 `order=asc`로 뒤집고,
+`path`(디렉터리)·`search`·`roots`·`start` 필터를 적용한다. `search`는 세션 title을 보며, next/는 별도
+title 컬럼이 없어 첫 사용자 텍스트에서 title을 파생한다.
 
 `web`은 같은 서버에 자체 포함 웹 UI를 붙인다. 루트(`/`)에서 세션 목록·검색·생성, 메시지/도구 결과 조회,
 프롬프트·이미지 파일 전송(선택 버튼·클립보드 붙여넣기, 미리보기·제거)을 제공하고, 브라우저에는 Basic 인증
@@ -379,7 +387,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **515 pass / 0 fail** (2026-12-02 재실행) | next CLI·store·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **530 pass / 0 fail** (2026-12-02 재실행) | next CLI·store·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
