@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SafeError } from "./fsafe"
-import { runShell, runShellArgv, SHELL_MAX_OUTPUT_BYTES, validateShell, validateShellRequest } from "./shell"
+import { parseShellInput, runShell, runShellArgv, SHELL_MAX_OUTPUT_BYTES, validateShell, validateShellRequest } from "./shell"
 
 const root = mkdtempSync(join(tmpdir(), "croak-shell-"))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -50,6 +50,21 @@ describe("shell 일반화", () => {
     const result = await runShellArgv(root, ["bun", "-e", "console.log('approved')"])
     expect(result.code).toBe(0)
     expect(result.output.trim()).toBe("approved")
+  })
+})
+
+describe("! 셸 입력", () => {
+  test("따옴표와 백슬래시를 argv로 나눈다", () => {
+    expect(parseShellInput("bun -e \"console.log('hi there')\"")).toEqual(["bun", "-e", "console.log('hi there')"])
+    expect(parseShellInput("echo 'a b' c\\ d")).toEqual(["echo", "a b", "c d"])
+    expect(parseShellInput("printf \"a\\\"b\"")).toEqual(["printf", 'a"b'])
+  })
+
+  test("닫히지 않은 따옴표와 셸 연산자를 거부한다", () => {
+    expect(() => parseShellInput("echo '열림")).toThrow(SafeError)
+    expect(() => parseShellInput("ls | grep x")).toThrow(SafeError)
+    expect(() => parseShellInput("ls > out.txt")).toThrow(SafeError)
+    expect(() => parseShellInput("   ")).toThrow(SafeError)
   })
 })
 

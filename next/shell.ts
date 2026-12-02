@@ -67,6 +67,62 @@ export function validateShellRequest(command: unknown, args: unknown, allow = SH
 }
 
 /**
+ * `!명령 인자...` 입력을 argv로 나눈다. 따옴표와 백슬래시 이스케이프를 지원하지만
+ * 셸을 거치지 않으므로 파이프·리다이렉션·변수 확장은 하지 않는다.
+ */
+export function parseShellInput(input: string): string[] {
+  const argv: string[] = []
+  let current = ""
+  let started = false
+  let quote: "'" | '"' | null = null
+  const text = input.trim()
+  if (!text) fail("shell_invalid", "명령이 비어 있다")
+  const push = () => {
+    if (!started) return
+    argv.push(current)
+    current = ""
+    started = false
+  }
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i] as string
+    if (quote === "'") {
+      if (char === "'") quote = null
+      else current += char
+      continue
+    }
+    if (quote === '"') {
+      if (char === '"') {
+        quote = null
+      } else if (char === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\")) {
+        current += text[++i] ?? ""
+      } else {
+        current += char
+      }
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      started = true
+    } else if (/\s/.test(char)) {
+      push()
+    } else if (char === "\\" && i + 1 < text.length) {
+      current += text[++i] ?? ""
+      started = true
+    } else {
+      current += char
+      started = true
+    }
+  }
+  if (quote) fail("shell_invalid", "따옴표가 닫히지 않았다")
+  push()
+  if (argv.length === 0) fail("shell_invalid", "명령이 비어 있다")
+  if (argv.some((arg) => ["|", "||", "&&", ";", ">", ">>", "<"].includes(arg))) {
+    fail("shell_invalid", "파이프·리다이렉션은 지원하지 않는다. 명령을 하나만 실행하라")
+  }
+  return argv
+}
+
+/**
  * 사용자 승인 없이 실행 가능한 argv만 통과시킨다. 기존 호출부와 테스트의
  * 안전 기본값을 유지하려고 남겨 둔 엄격한 검증이다.
  */

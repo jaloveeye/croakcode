@@ -54,7 +54,7 @@ import {
 import { addSub, loadHeld, loadSettings, loadSubs, saveHeld, saveSettings } from "./settings"
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
-import { runShellArgv, validateShellRequest } from "./shell"
+import { parseShellInput, runShellArgv, validateShellRequest } from "./shell"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
@@ -2896,6 +2896,24 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     const trimmed = line.trim()
     if (!trimmed) return
+    if (trimmed.startsWith("!")) {
+      const commandLine = trimmed.slice(1).trim()
+      if (!commandLine) {
+        emit("사용법: !<명령> [인자...]")
+        return
+      }
+      let argv: string[]
+      try {
+        argv = parseShellInput(commandLine)
+      } catch (error) {
+        emit(`오류: ${(error as Error).message}`)
+        return
+      }
+      const [command, ...args] = argv
+      const result = await shellTool(command, args, activeAgent)
+      for (const outputLine of result.split("\n")) emit(outputLine)
+      return
+    }
     if (trimmed[0] !== "/") {
       const images = pendingImages
       pendingImages = []
@@ -2945,6 +2963,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("확장: /plugins — 로드한 플러그인과 도구, 건너뛴 프로젝트 플러그인을 본다")
         emit("확장: /mcp [list|auth <서버>|logout <서버>|reconnect <서버>|read <서버> <uri>|prompt <서버> <이름> [인자...]] — MCP 서버·도구·리소스·프롬프트·OAuth")
         emit("확장: MCP 프롬프트는 /<이름> [인자...] 로도 실행한다")
+        emit("셸: !<명령> [인자...] — 승인·permit을 거쳐 argv로 실행한다(파이프·리다이렉션 없음)")
         emit("슬래시 없이 입력하면 모델과 대화한다.")
         return
       case "commands":

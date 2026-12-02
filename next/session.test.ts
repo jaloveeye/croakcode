@@ -1649,6 +1649,29 @@ describe("shell approval", () => {
     expect(prompts).toEqual([])
     expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("exit=0")
   })
+
+  test("! 입력은 모델을 부르지 않고 승인 후 셸을 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, () => {
+      throw new Error("! 셸 모드는 채팅을 호출하면 안 된다")
+    })
+    const session = await openWith("bang-shell", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("!bun -e \"console.log('bang-mode')\"")
+
+    expect(prompts.join("\n")).toContain("shell 승인 필요")
+    expect(out.join("")).toContain("bang-mode")
+    expect(out.join("")).toContain("exit=0")
+    expect(bodies).toHaveLength(0)
+  })
 })
 
 describe("config permission", () => {
