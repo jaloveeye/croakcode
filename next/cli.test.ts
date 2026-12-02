@@ -869,6 +869,218 @@ describe("croakcode-next cli", () => {
     expect(unknown.stderr).toContain("provider_not_found")
   })
 
+  test("mcp add/list 는 전역 설정을 쓰고 프로젝트 설정은 신뢰 옵트인을 따른다", async () => {
+    const workspace = makeWorkspace()
+    const home = join(workspace, ".home")
+
+    const add = await runCli(workspace, [
+      "mcp",
+      "add",
+      "fs",
+      "--command",
+      "node server.mjs",
+      "--env",
+      "TOKEN=abc",
+      "--global",
+      "--json",
+    ])
+    expect(add.code).toBe(0)
+    const added = JSON.parse(add.stdout) as { added: boolean; name: string; file: string; mode: string }
+    expect(added).toEqual({
+      added: true,
+      name: "fs",
+      file: join(workspace, ".config", "mcp.json"),
+      mode: "add",
+    })
+    const saved = JSON.parse(readFileSync(join(workspace, ".config", "mcp.json"), "utf8")) as any
+    expect(saved.mcpServers.fs).toMatchObject({
+      type: "local",
+      command: ["node", "server.mjs"],
+      environment: { TOKEN: "abc" },
+    })
+
+    const duplicate = await runCli(workspace, ["mcp", "add", "fs", "--command", "node next.mjs", "--global"])
+    expect(duplicate.code).not.toBe(0)
+    expect(duplicate.stderr).toContain("config_exists")
+
+    const forced = await runCli(workspace, [
+      "mcp",
+      "add",
+      "fs",
+      "--command",
+      "node next.mjs",
+      "--global",
+      "--force",
+      "--json",
+    ])
+    expect(forced.code).toBe(0)
+    expect((JSON.parse(forced.stdout) as { mode: string }).mode).toBe("replace")
+
+    const listed = await runCli(workspace, ["mcp", "list", "--format", "json"])
+    expect(listed.code).toBe(0)
+    const global = JSON.parse(listed.stdout) as {
+      files: string[]
+      servers: Array<{ name: string; type: string; state: string; command?: string[] }>
+    }
+    expect(global.files).toContain(join(workspace, ".config", "mcp.json"))
+    expect(global.servers.find((item) => item.name === "fs")).toMatchObject({
+      type: "local",
+      state: "failed",
+      command: ["node", "next.mjs"],
+    })
+
+    const project = await runCli(
+      workspace,
+      ["mcp", "add", "remote", "--url", "http://127.0.0.1:1/mcp", "--oauth", "--timeout", "1000", "--json"],
+      { env: { HOME: home } },
+    )
+    expect(project.code).toBe(0)
+    expect((JSON.parse(project.stdout) as { file: string }).file).toBe(join(workspace, ".croakcode", "mcp.json"))
+
+    const untrusted = await runCli(workspace, ["mcp", "list", "--format", "json"], { env: { HOME: home } })
+    const untrustedJson = JSON.parse(untrusted.stdout) as {
+      skipped: Array<{ file: string; reason: string }>
+      servers: Array<{ name: string }>
+    }
+    expect(untrustedJson.skipped).toContainEqual({ file: join(workspace, ".croakcode", "mcp.json"), reason: "untrusted" })
+    expect(untrustedJson.servers.some((item) => item.name === "remote")).toBe(false)
+
+    const trusted = await runCli(workspace, ["mcp", "list", "--format", "json"], {
+      env: { CROAKCODE_TRUST_PROJECT_MCP: "1", HOME: home },
+    })
+    expect(trusted.code).toBe(0)
+    const trustedJson = JSON.parse(trusted.stdout) as {
+      servers: Array<{ name: string; type: string; state: string; auth: string; url?: string }>
+    }
+    expect(trustedJson.servers.find((item) => item.name === "remote")).toMatchObject({
+      type: "remote",
+      state: "failed",
+      auth: "not_authenticated",
+      url: "http://127.0.0.1:1/mcp",
+    })
+  })
+
+  test("mcp auth/list/debug/logout 은 저장 토큰을 원문 없이 다룬다", async () => {
+    const workspace = makeWorkspace()
+    const accessToken = "debug-access-token"
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        if (request.headers.get("authorization") !== `Bearer ${accessToken}`) {
+          return new Response("unauthorized", { status: 401 })
+        }
+        const body = (await request.json()) as { id?: number; method?: string }
+        if (body.method === "initialize") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2024-11-05",
+              capabilities: { tools: {} },
+              serverInfo: { name: "debug", version: "1" },
+            },
+          })
+        }
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+        if (body.method === "tools/list") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [{ name: "echo", description: "인증된 도구", inputSchema: { type: "object", properties: {} } }],
+            },
+          })
+        }
+        return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "unknown" } })
+      },
+    })
+    try {
+      const url = `http://127.0.0.1:${server.port}/mcp`
+      const add = await runCli(workspace, [
+        "mcp",
+        "add",
+        "remote",
+        "--url",
+        url,
+        "--oauth",
+        "--client-id",
+        "client-1",
+        "--timeout",
+        "3000",
+        "--global",
+        "--json",
+      ])
+      expect(add.code).toBe(0)
+      writeFileSync(
+        join(workspace, ".config", "mcp-auth.json"),
+        JSON.stringify({
+          version: 1,
+          servers: {
+            remote: {
+              url,
+              client: { clientId: "client-1", clientSecret: "client-secret" },
+              tokens: {
+                accessToken,
+                refreshToken: "refresh-secret",
+                expiresAt: Math.floor(Date.now() / 1000) + 3600,
+                scope: "read",
+              },
+            },
+          },
+        }),
+      )
+
+      const authList = await runCli(workspace, ["mcp", "auth", "list", "--json"])
+      expect(authList.code).toBe(0)
+      expect(authList.stdout).not.toContain(accessToken)
+      expect(authList.stdout).not.toContain("refresh-secret")
+      const authJson = JSON.parse(authList.stdout) as {
+        servers: Array<{ name: string; status: string; hasAccessToken: boolean; hasRefreshToken: boolean }>
+      }
+      expect(authJson.servers[0]).toMatchObject({
+        name: "remote",
+        status: "authenticated",
+        hasAccessToken: true,
+        hasRefreshToken: true,
+      })
+
+      const already = await runCli(workspace, ["mcp", "auth", "remote", "--json"])
+      expect(already.code).toBe(0)
+      expect(JSON.parse(already.stdout)).toMatchObject({
+        authenticated: true,
+        changed: false,
+        server: "remote",
+        auth: "authenticated",
+      })
+
+      const debug = await runCli(workspace, ["mcp", "debug", "remote", "--json"])
+      expect(debug.code).toBe(0)
+      expect(debug.stdout).not.toContain(accessToken)
+      const debugJson = JSON.parse(debug.stdout) as {
+        auth: string
+        stored: { hasAccessToken: boolean; hasClient: boolean; hasRefreshToken: boolean }
+        connection: { state: string; tools: number }
+      }
+      expect(debugJson).toMatchObject({
+        auth: "authenticated",
+        stored: { hasAccessToken: true, hasClient: true, hasRefreshToken: true },
+        connection: { state: "connected", tools: 1 },
+      })
+
+      const logout = await runCli(workspace, ["mcp", "logout", "remote", "--json"])
+      expect(logout.code).toBe(0)
+      expect(JSON.parse(logout.stdout)).toEqual({ loggedOut: ["remote"] })
+
+      const after = await runCli(workspace, ["mcp", "auth", "list", "--json"])
+      expect((JSON.parse(after.stdout) as { servers: Array<{ status: string }> }).servers[0]?.status).toBe(
+        "not_authenticated",
+      )
+    } finally {
+      server.stop(true)
+    }
+  })
+
   test("pr 은 gh 로 체크아웃하고 포크 원격을 추적한다", async () => {
     const workspace = makeWorkspace()
     initGitRepo(workspace)

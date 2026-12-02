@@ -50,7 +50,8 @@
 | `export`, `import` | `export [id] [--sanitize] [--format v1\|v2]`, `import <file\|url>` (next/ JSON + upstream v2, 공유 URL; 중복 id는 거부) | △ |
 | `models` | `models [--format table\|json]` — `GET /v1/croak/models`의 별칭·화면 이름·추론 수준·한도, 실패 시 마지막 캐시 | ✅ |
 | `providers` | `providers list [--format table\|json]`, `providers login [<공급자>] [--provider <id>] [--method <번호>] [--key <키>] [--url <주소>] [--code <코드>] [--no-browser] [--json]`, `providers logout [<공급자>] [--provider <id>] [--json]` (별칭 `auth`) — 게이트 자격 증명 파일·로그인 상태·환경 변수와 플러그인 `auth`/`provider` 훅 공급자. 게이트는 PKCE 확인 코드, 플러그인은 선언한 OAuth/API 키 방법으로 로그인. 모델 변형은 추론 수준(`/model <별칭> <수준>`, `/provider` variants)으로 노출 | △ 게이트 단일 공급자(의도적 범위), 플러그인 공급자 모델 라우팅 없음 |
-| `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>`, `plugin <module> [--global\|--force]` (별칭 `plug`), 세션 `/mcp`·`/plugins` (MCP 서버 도구·리소스·프롬프트, 플러그인 로딩·설치) | △ |
+| `agent`, `plugin`, `db` | `agent list`, `db path/migrate/<query>`, `plugin <module> [--global\|--force]` (별칭 `plug`), 세션 `/plugins` (플러그인 로딩·설치) | △ |
+| `mcp` | `mcp list [--format table\|json]`, `mcp add <이름> (--command <명령>\|--url <주소>) [--global\|--file <경로>] [--oauth\|--no-oauth] [--client-id <id>] [--client-secret <비밀>] [--scope <범위>] [--callback-port <포트>] [--redirect-uri <주소>] [--header <이름: 값>] [--env <이름=값>] [--timeout <ms>] [--force] [--json]`, `mcp auth [list] [<이름>] [--no-browser] [--force] [--callback-port <포트>] [--json]`, `mcp logout [<이름>\|--all] [--json]`, `mcp debug <이름> [--json]` — 설정 쓰기·연결/OAuth 상태·PKCE 인증·자격 증명 삭제·토큰 원문 없는 진단, 세션 `/mcp` | △ 프로젝트 설정은 신뢰 옵트인 필요, OAuth는 원격 서버만 |
 | `github`, `pr` | `pr <번호> [--branch <이름>] [--no-session] [--agent <역할>] [--model <별칭>]` — `gh pr checkout`, cross-repo 포크 원격·추적, PR 본문 공유 URL import 후 재개. `github install [--path] [--command] [--force] [--stdout]` — 코멘트 트리거 워크플로 생성, `github run [--event] [--event-name] [--prompt] [--mentions] [--dry-run]` — `/croak`·`/oc`·`/opencode` 코멘트를 프롬프트로 실행 | △ GitHub App 토큰 교환·코멘트/PR 게시는 없음 |
 | `debug` | `debug paths/info/config/startup/skill`, `debug agent <역할>` (인증 없이 경로·환경·설정 요약·시작 시간·스킬/에이전트 정의 JSON) | △ |
 | `upgrade`, `uninstall`, `generate`, `console` | 없음 | ✗ |
@@ -86,7 +87,7 @@
 | `lsp` | ✗ | △ 확장자·설정 자동 감지, PATH 탐색, 프로젝트 루트 마커, permit, 정의/참조/hover/심볼/구현/호출 계층 | △ |
 | `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
 | `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
-| MCP 서버 일반 도구·리소스·프롬프트 | ✗ | △ local stdio·원격 Streamable HTTP/레거시 SSE·OAuth, `/mcp [auth\|logout\|reconnect\|read\|prompt]`, MCP 프롬프트를 `/<이름>`으로 실행 | △ |
+| MCP 서버 일반 도구·리소스·프롬프트 | ✗ | △ local stdio·원격 Streamable HTTP/레거시 SSE·OAuth, `/mcp [auth\|logout\|reconnect\|read\|prompt]`, MCP 프롬프트를 `/<이름>`으로 실행, `mcp add/list/auth/logout/debug` CLI | △ |
 | `repo_overview` | ✗ | △ cwd 내 로컬 디렉터리 요약·`/overview` | △ |
 | `repo_clone` | ✗ | △ 원격 git 관리 캐시·read/glob/grep 절대 경로 | △ |
 | — | — | `ListAgents`, `SendMessage`(신규) | ＋ 신규 |
@@ -189,7 +190,13 @@ MCP 서버는 `.opencode/mcp.json`, 위로 올라가며 찾는 `.croakcode/mcp.j
 `{ mcp: ... }`·`{ servers: ... }`·`{ mcpServers: ... }` 또는 서버 이름을 바로 키로 둔 객체를 받고,
 `local`(`command` 배열·`environment`/`env`·`timeout`)과 `remote`(`url`·`headers`·`oauth`·`timeout`, https 또는 루프백 http)를
 지원한다. `oauth:false` 로 자동 인증을 끄고, 객체로 `clientId`/`clientSecret`/`scope`/`callbackPort`/`redirectUri`를 준다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을 거부하고 항목 오류는 모아서 알린다. 프로젝트 설정은
-`CROAKCODE_TRUST_PROJECT_MCP=1`이 없으면 읽지 않으며, `CROAKCODE_DISABLE_GLOBAL_MCP=1`은 전역 설정을 끈다.
+`CROAKCODE_TRUST_PROJECT_MCP=1`이 없으면 읽지 않으며, `CROAKCODE_DISABLE_GLOBAL_MCP=1`은 전역 설정을 끄고
+같은 경로가 상향 탐색에서 프로젝트 설정으로 다시 읽히지도 않게 한다.
+`mcp add`는 기본으로 프로젝트 `.croakcode/mcp.json`에, `--global`이면 로더가 읽는 전역 `mcp.json`에,
+`--file`이면 지정 경로에 원자적으로 쓴다. 기존 `{mcp}`/`{servers}`/`{mcpServers}` 래퍼와 다른 항목을 보존하고
+같은 이름은 `--force` 없이는 거부한다. `mcp list`는 설정·연결·OAuth 상태와 도구/리소스/프롬프트 수를,
+`mcp auth list`·`mcp debug`는 토큰 원문 없이 자격 증명·만료·연결을 보여 준다. `mcp auth <서버>`는 세션 `/mcp auth`와
+같은 PKCE 흐름을 CLI에서 수행하고, `mcp logout`은 `mcp-auth.json`의 해당 서버 자격 증명을 지운다.
 세션 시작 시 설정된 서버에 병렬로 붙어 `tools/list` 도구를 내장·플러그인 도구와 이름이 겹치지 않게 노출하고,
 `tools/call` 결과의 text/image/audio/resource/structuredContent를 모델이 읽을 문자열로 바꾼다. 이어서
 `resources/list`·`prompts/list`를 읽어 `/mcp`에 서버별 개수와 목록을 보여 주고, `/mcp read <서버> <uri>`는
@@ -201,7 +208,7 @@ MCP 호출은 croak-gate의 도구 permit 대상이 아니다. 플러그인 도�
 책임으로 두고, 읽기 전용 역할과 `tester`·`developer-restricted`는 MCP 도구를 받지 않으며 `developer`는
 호출마다 사용자 승인을 받는다. 세션 정책에서 `mcp` 또는 노출된 도구 이름으로 막을 수도 있다.
 원격 서버는 Streamable HTTP를 먼저 시도하고 실패하면 레거시 SSE(`event: endpoint` + 메시지 POST + 스트림 응답)로
-폴백한다. OAuth는 401 시 `needs_auth`로 표시하고 `/mcp auth <서버>`로 PKCE(S256)·동적 클라이언트 등록·
+폴백한다. 레거시 SSE endpoint 이 설정한 `timeout` 안에 오지 않으면 그 서버만 실패한다. OAuth는 401 시 `needs_auth`로 표시하고 `/mcp auth <서버>`로 PKCE(S256)·동적 클라이언트 등록·
 로컬 콜백(기본 `127.0.0.1:19876/mcp/oauth/callback`)을 수행한다. 메타데이터는 401 `WWW-Authenticate`의
 `resource_metadata` URL을 먼저 쓰고, 없으면 `/.well-known/oauth-protected-resource`와 인증 서버
 well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·등록 응답의
@@ -401,7 +408,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **568 pass / 0 fail** (2026-12-02 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **575 pass / 0 fail** (2026-12-02 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

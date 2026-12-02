@@ -79,6 +79,21 @@ import {
   githubWorkflow,
 } from "./github"
 import { createPlugTask } from "./plugin-install"
+import { commandArguments } from "./commands"
+import {
+  addMcpServer,
+  authenticateMcp,
+  connectMcp,
+  listMcpAuth,
+  loadMcpConfig,
+  McpError,
+  mcpAuthStatus,
+  mcpAuthSummary,
+  removeMcpAuth,
+  type McpAuthStatus,
+  type McpServerConfig,
+  type McpServerDraft,
+} from "./mcp"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -131,6 +146,19 @@ const USAGE = `사용법: croakcode-next <command> [args]
                              게이트는 PKCE로, 플러그인 auth 훅은 선언한 방법으로 로그인한다
     logout [<provider>] [--provider <id>] [--json]
                              게이트 세션 또는 플러그인 공급자 자격 증명을 지운다
+  mcp list [--format table|json]
+                            MCP 서버 설정·연결 상태·OAuth 상태를 보여준다
+  mcp add <이름> (--command <명령>|--url <주소>) [--global|--file <경로>]
+        [--oauth|--no-oauth] [--client-id <id>] [--client-secret <비밀>]
+        [--scope <범위>] [--callback-port <포트>] [--redirect-uri <주소>]
+        [--header <이름: 값>] [--env <이름=값>] [--timeout <ms>] [--force] [--json]
+                            MCP 서버를 .croakcode/mcp.json 또는 전역 설정에 추가한다
+  mcp auth [list] [<이름>] [--no-browser] [--force] [--callback-port <포트>] [--json]
+                            원격 MCP OAuth 로그인 상태를 보거나 인증한다
+  mcp logout [<이름>] [--all] [--json]
+                            저장된 MCP OAuth 자격 증명을 지운다
+  mcp debug <이름> [--json]
+                            OAuth·토큰·연결 상태를 진단한다(토큰 원문은 숨김)
   sessions                  실행 중인 세션 목록을 보여준다
   export [id] [--sanitize] [--format v1|v2]
                             세션을 JSON으로 내보낸다(기본: 최근, v2: upstream 호환)
@@ -298,7 +326,13 @@ function firstUserMessage(filename: string, prompt: string): string {
 
 function safeErrorReason(error: unknown): string {
   if (error instanceof CliError) return `${error.code}: ${error.message}`
-  if (error instanceof SessionError || error instanceof PeerError || error instanceof AttachError || error instanceof AcpError) {
+  if (
+    error instanceof SessionError ||
+    error instanceof PeerError ||
+    error instanceof AttachError ||
+    error instanceof AcpError ||
+    error instanceof McpError
+  ) {
     return `${error.code}: ${error.message}`
   }
   const code = (error as { code?: unknown } | null)?.code
@@ -947,6 +981,637 @@ async function commandPlugin(argv: string[]): Promise<void> {
   if (!mod?.trim()) fail("usage", "plugin <module> 형식이 필요하다")
   const ok = await createPlugTask({ mod, global, force })({ directory: process.cwd() })
   if (!ok) process.exitCode = 1
+}
+
+function mcpUsage(): string {
+  return `사용법: croakcode-next mcp <command> [...]
+  list [--format table|json]
+  add <이름> (--command <명령>|--url <주소>) [--global|--file <경로>]
+      [--oauth|--no-oauth] [--client-id <id>] [--client-secret <비밀>]
+      [--scope <범위>] [--callback-port <포트>] [--redirect-uri <주소>]
+      [--header <이름: 값>] [--env <이름=값>] [--timeout <ms>] [--force] [--json]
+  auth [list] [<이름>] [--no-browser] [--force] [--callback-port <포트>] [--json]
+  logout [<이름>] [--all] [--json]
+  debug <이름> [--json]`
+}
+
+function mcpAuthLabel(status: McpAuthStatus | null): string {
+  if (status === "authenticated") return "인증됨"
+  if (status === "expired") return "만료"
+  if (status === "not_authenticated") return "없음"
+  return "-"
+}
+
+function mcpStateLabel(state: string): string {
+  if (state === "connected") return "연결"
+  if (state === "needs_auth") return "인증 필요"
+  if (state === "failed") return "실패"
+  return "미확인"
+}
+
+function mcpAuthExpiry(expiresAt: number | undefined): string {
+  return expiresAt === undefined ? "-" : new Date(expiresAt * 1000).toISOString()
+}
+
+function parseMcpPort(raw: string | undefined): number {
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 0 || value > 65535) {
+    fail("usage", "--callback-port 는 0~65535 사이의 정수여야 한다")
+  }
+  return value
+}
+
+function parseMcpTimeout(raw: string | undefined): number {
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 1_000 || value > 120_000) {
+    fail("usage", "--timeout 은 1000~120000 사이의 정수(ms)여야 한다")
+  }
+  return value
+}
+
+function parseMcpHeader(raw: string): [string, string] {
+  const index = raw.indexOf(":")
+  if (index <= 0) fail("usage", "--header 는 '이름: 값' 형식이어야 한다")
+  return [raw.slice(0, index).trim(), raw.slice(index + 1).trim()]
+}
+
+function parseMcpEnvironment(raw: string): [string, string] {
+  const index = raw.indexOf("=")
+  if (index <= 0) fail("usage", "--env 는 '이름=값' 형식이어야 한다")
+  return [raw.slice(0, index), raw.slice(index + 1)]
+}
+
+async function commandMcpList(argv: string[]): Promise<void> {
+  let format: "table" | "json" = "table"
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--json") format = "json"
+    else if (arg === "--format") {
+      const value = argv[++i]
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+    } else if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+    } else if (arg === "--help" || arg === "-h") {
+      process.stdout.write(mcpUsage() + "\n")
+      return
+    } else {
+      fail("usage", "알 수 없는 mcp list 인자다. --help를 참고하라")
+    }
+  }
+  const config = loadMcpConfig(process.cwd())
+  let runtime: Awaited<ReturnType<typeof connectMcp>> | null = null
+  try {
+    if (Object.keys(config.servers).length > 0) runtime = await connectMcp({ config })
+    const servers = Object.entries(config.servers).map(([name, server]) => {
+      const status = runtime?.servers.find((item) => item.name === name)
+      const auth = server.type === "remote" ? mcpAuthStatus(name, server.url) : null
+      return {
+        name,
+        type: server.type,
+        state: status?.state ?? "not_initialized",
+        auth,
+        tools: status?.tools ?? 0,
+        resources: status?.resources ?? 0,
+        prompts: status?.prompts ?? 0,
+        error: status?.error ?? null,
+        ...(server.type === "remote" ? { url: server.url } : { command: server.command }),
+      }
+    })
+    const errors = runtime?.errors ?? []
+    if (format === "json") {
+      process.stdout.write(
+        JSON.stringify(
+          {
+            files: config.files,
+            skipped: config.skipped,
+            configErrors: config.errors,
+            servers,
+            errors,
+          },
+          null,
+          2,
+        ) + "\n",
+      )
+      return
+    }
+    for (const file of config.files) process.stdout.write(`MCP 설정: ${file}\n`)
+    for (const skip of config.skipped) {
+      process.stdout.write(`건너뜀: ${skip.file} (${skip.reason === "untrusted" ? "프로젝트 신뢰 필요" : skip.reason})\n`)
+    }
+    for (const error of config.errors) process.stdout.write(`설정 오류: ${error.file} — ${error.message}\n`)
+    if (servers.length === 0) {
+      process.stdout.write("설정된 MCP 서버가 없다. mcp add 또는 .croakcode/mcp.json 으로 추가한다.\n")
+    } else {
+      process.stdout.write("NAME\tTYPE\tSTATE\tAUTH\tTOOLS\tRESOURCES\tPROMPTS\tDETAIL\n")
+      for (const server of servers) {
+        const detail = "url" in server ? server.url : server.command.join(" ")
+        const reason = server.error ? ` — ${server.error}` : ""
+        process.stdout.write(
+          `${server.name}\t${server.type}\t${mcpStateLabel(server.state)}\t${mcpAuthLabel(server.auth)}\t` +
+            `${server.tools}\t${server.resources}\t${server.prompts}\t${detail}${reason}\n`,
+        )
+      }
+    }
+    for (const error of errors) process.stdout.write(`연결 오류: ${error.server} — ${error.message}\n`)
+  } finally {
+    await runtime?.close()
+  }
+}
+
+async function commandMcpAdd(argv: string[]): Promise<void> {
+  let name: string | null = null
+  let commandText: string | null = null
+  let url: string | null = null
+  let global = false
+  let file: string | undefined
+  let force = false
+  let json = false
+  let timeout: number | undefined
+  let oauthMode: boolean | null = null
+  const oauth: { clientId?: string; clientSecret?: string; scope?: string; callbackPort?: number; redirectUri?: string } = {}
+  const headers: Record<string, string> = {}
+  const environment: Record<string, string> = {}
+  const positionals: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(mcpUsage() + "\n")
+      return
+    }
+    if (arg === "--global" || arg === "-g") global = true
+    else if (arg === "--project") global = false
+    else if (arg === "--force" || arg === "-f") force = true
+    else if (arg === "--json") json = true
+    else if (arg === "--oauth") oauthMode = true
+    else if (arg === "--no-oauth") oauthMode = false
+    else if (arg === "--command") {
+      const value = argv[++i]
+      if (value === undefined || !value.trim()) fail("usage", "--command 뒤에 실행 명령이 필요하다")
+      commandText = commandText ? `${commandText} ${value}` : value
+    } else if (arg.startsWith("--command=")) {
+      const value = arg.slice("--command=".length)
+      if (!value.trim()) fail("usage", "--command 뒤에 실행 명령이 필요하다")
+      commandText = commandText ? `${commandText} ${value}` : value
+    } else if (arg === "--url") {
+      url = argv[++i] ?? ""
+      if (!url.trim()) fail("usage", "--url 뒤에 주소가 필요하다")
+    } else if (arg.startsWith("--url=")) {
+      url = arg.slice("--url=".length)
+      if (!url.trim()) fail("usage", "--url 뒤에 주소가 필요하다")
+    } else if (arg === "--file") {
+      file = argv[++i]
+      if (!file?.trim()) fail("usage", "--file 뒤에 경로가 필요하다")
+    } else if (arg.startsWith("--file=")) {
+      file = arg.slice("--file=".length)
+      if (!file.trim()) fail("usage", "--file 뒤에 경로가 필요하다")
+    } else if (arg === "--client-id") {
+      oauth.clientId = argv[++i] ?? ""
+      if (!oauth.clientId) fail("usage", "--client-id 뒤에 값이 필요하다")
+    } else if (arg.startsWith("--client-id=")) {
+      oauth.clientId = arg.slice("--client-id=".length)
+      if (!oauth.clientId) fail("usage", "--client-id 뒤에 값이 필요하다")
+    } else if (arg === "--client-secret") {
+      oauth.clientSecret = argv[++i] ?? ""
+      if (!oauth.clientSecret) fail("usage", "--client-secret 뒤에 값이 필요하다")
+    } else if (arg.startsWith("--client-secret=")) {
+      oauth.clientSecret = arg.slice("--client-secret=".length)
+      if (!oauth.clientSecret) fail("usage", "--client-secret 뒤에 값이 필요하다")
+    } else if (arg === "--scope") {
+      oauth.scope = argv[++i] ?? ""
+      if (!oauth.scope) fail("usage", "--scope 뒤에 값이 필요하다")
+    } else if (arg.startsWith("--scope=")) {
+      oauth.scope = arg.slice("--scope=".length)
+      if (!oauth.scope) fail("usage", "--scope 뒤에 값이 필요하다")
+    } else if (arg === "--callback-port") {
+      oauth.callbackPort = parseMcpPort(argv[++i])
+    } else if (arg.startsWith("--callback-port=")) {
+      oauth.callbackPort = parseMcpPort(arg.slice("--callback-port=".length))
+    } else if (arg === "--redirect-uri") {
+      oauth.redirectUri = argv[++i] ?? ""
+      if (!oauth.redirectUri) fail("usage", "--redirect-uri 뒤에 주소가 필요하다")
+    } else if (arg.startsWith("--redirect-uri=")) {
+      oauth.redirectUri = arg.slice("--redirect-uri=".length)
+      if (!oauth.redirectUri) fail("usage", "--redirect-uri 뒤에 주소가 필요하다")
+    } else if (arg === "--header") {
+      const value = argv[++i]
+      if (value === undefined) fail("usage", "--header 뒤에 '이름: 값'이 필요하다")
+      const [key, item] = parseMcpHeader(value)
+      headers[key] = item
+    } else if (arg.startsWith("--header=")) {
+      const [key, item] = parseMcpHeader(arg.slice("--header=".length))
+      headers[key] = item
+    } else if (arg === "--env") {
+      const value = argv[++i]
+      if (value === undefined) fail("usage", "--env 뒤에 '이름=값'이 필요하다")
+      const [key, item] = parseMcpEnvironment(value)
+      environment[key] = item
+    } else if (arg.startsWith("--env=")) {
+      const [key, item] = parseMcpEnvironment(arg.slice("--env=".length))
+      environment[key] = item
+    } else if (arg === "--timeout") {
+      timeout = parseMcpTimeout(argv[++i])
+    } else if (arg.startsWith("--timeout=")) {
+      timeout = parseMcpTimeout(arg.slice("--timeout=".length))
+    } else if (arg === "--") {
+      for (const value of argv.slice(i + 1)) positionals.push(value)
+      break
+    } else if (arg.startsWith("-")) {
+      fail("usage", `알 수 없는 mcp add 옵션이다: ${arg}`)
+    } else if (name === null) {
+      name = arg
+    } else {
+      positionals.push(arg)
+    }
+  }
+  if (global && file) fail("usage", "--global 과 --file 은 함께 쓸 수 없다")
+  if (!commandText && !url && positionals.length > 0) {
+    if (positionals.length === 1 && /^https?:\/\//u.test(positionals[0] as string)) url = positionals[0] as string
+    else commandText = positionals.join(" ")
+  } else if (positionals.length > 0) {
+    fail("usage", "남는 위치 인자는 --command 또는 --url 과 함께 쓸 수 없다")
+  }
+  let reader: ReturnType<typeof stdinLineQueue> | null = null
+  const ask = async (message: string, fallback?: string): Promise<string> => {
+    reader ??= stdinLineQueue()
+    if (process.stdin.isTTY) {
+      process.stdout.write(`${message}${fallback !== undefined ? ` [${fallback}]` : ""}: `)
+    }
+    const value = (await reader.next())?.trim() ?? ""
+    return value || fallback || ""
+  }
+  try {
+    if (!name) {
+      if (!process.stdin.isTTY) fail("usage", "mcp add <이름> ... 형식이 필요하다")
+      name = await ask("MCP 서버 이름")
+      if (!name) fail("usage", "MCP 서버 이름이 필요하다")
+    }
+    if (!commandText && !url) {
+      if (!process.stdin.isTTY) fail("usage", "mcp add 는 --command 또는 --url 이 필요하다")
+      const type = (await ask("유형 (local/remote)", "local")).toLowerCase()
+      if (type === "remote") {
+        url = await ask("MCP 서버 URL")
+        if (!url) fail("usage", "MCP 서버 URL이 필요하다")
+        if (oauthMode === null && Object.keys(oauth).length === 0) {
+          const answer = (await ask("OAuth 사용? (Y/n)", "y")).toLowerCase()
+          if (answer === "n" || answer === "no") oauthMode = false
+        }
+      } else {
+        commandText = await ask("실행 명령")
+        if (!commandText) fail("usage", "실행 명령이 필요하다")
+      }
+    }
+    if (commandText && url) fail("usage", "--command 와 --url 은 함께 쓸 수 없다")
+    if (oauthMode === false && Object.keys(oauth).length > 0) {
+      fail("usage", "--no-oauth 와 OAuth 클라이언트 옵션은 함께 쓸 수 없다")
+    }
+    let server: McpServerDraft
+    if (url) {
+      const auth: false | typeof oauth | undefined =
+        oauthMode === false ? false : oauthMode === true || Object.keys(oauth).length > 0 ? oauth : undefined
+      server = {
+        type: "remote",
+        url,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        ...(auth !== undefined ? { oauth: auth } : {}),
+        ...(timeout !== undefined ? { timeout } : {}),
+      }
+    } else {
+      const command = commandArguments(commandText as string)
+      if (command.length === 0) fail("usage", "실행 명령이 비어 있다")
+      server = {
+        type: "local",
+        command,
+        ...(Object.keys(environment).length > 0 ? { environment } : {}),
+        ...(timeout !== undefined ? { timeout } : {}),
+      }
+    }
+    const result = addMcpServer({ name, server, global, file, force, cwd: process.cwd() })
+    if (json) {
+      process.stdout.write(JSON.stringify({ added: true, name, file: result.file, mode: result.mode }) + "\n")
+      return
+    }
+    process.stdout.write(`MCP 서버를 ${result.mode === "replace" ? "교체" : "추가"}했다: ${name} (${result.file})\n`)
+    if (!global && !file) {
+      process.stdout.write("프로젝트 MCP 설정은 CROAKCODE_TRUST_PROJECT_MCP=1 일 때 연결한다.\n")
+    }
+  } finally {
+    reader?.close()
+  }
+}
+
+function commandMcpAuthList(argv: string[]): void {
+  let format: "table" | "json" = "table"
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--json") format = "json"
+    else if (arg === "--format") {
+      const value = argv[++i]
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+    } else if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+    } else if (arg === "--help" || arg === "-h") {
+      process.stdout.write(mcpUsage() + "\n")
+      return
+    } else {
+      fail("usage", "알 수 없는 mcp auth list 인자다. --help를 참고하라")
+    }
+  }
+  const config = loadMcpConfig(process.cwd())
+  const rows = Object.entries(config.servers)
+    .filter((entry): entry is [string, Extract<McpServerConfig, { type: "remote" }>] => {
+      const server = entry[1]
+      return server.type === "remote" && server.oauth !== false
+    })
+    .map(([name, server]) => {
+      const summary = mcpAuthSummary(name)
+      const status = mcpAuthStatus(name, server.url)
+      return {
+        name,
+        url: server.url,
+        status,
+        hasAccessToken: summary?.hasAccessToken ?? false,
+        hasClient: summary?.hasClient ?? false,
+        hasRefreshToken: summary?.hasRefreshToken ?? false,
+        expiresAt: summary?.expiresAt ?? null,
+      }
+    })
+  if (format === "json") {
+    process.stdout.write(JSON.stringify({ servers: rows }, null, 2) + "\n")
+    return
+  }
+  if (rows.length === 0) {
+    process.stdout.write("OAuth를 쓸 수 있는 원격 MCP 서버가 없다.\n")
+    return
+  }
+  process.stdout.write("NAME\tSTATUS\tCLIENT\tREFRESH\tEXPIRES\tURL\n")
+  for (const row of rows) {
+    process.stdout.write(
+      `${row.name}\t${mcpAuthLabel(row.status)}\t${row.hasClient ? "있음" : "-"}\t` +
+        `${row.hasRefreshToken ? "있음" : "-"}\t${mcpAuthExpiry(row.expiresAt ?? undefined)}\t${row.url}\n`,
+    )
+  }
+}
+
+async function commandMcpAuth(argv: string[]): Promise<void> {
+  if (argv[0] === "list" || argv[0] === "ls") return commandMcpAuthList(argv.slice(1))
+  let name: string | null = null
+  let noBrowser = false
+  let force = false
+  let json = false
+  let callbackPort: number | undefined
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(mcpUsage() + "\n")
+      return
+    }
+    if (arg === "--no-browser") noBrowser = true
+    else if (arg === "--force") force = true
+    else if (arg === "--json") json = true
+    else if (arg === "--callback-port") callbackPort = parseMcpPort(argv[++i])
+    else if (arg.startsWith("--callback-port=")) callbackPort = parseMcpPort(arg.slice("--callback-port=".length))
+    else if (arg.startsWith("-")) fail("usage", `알 수 없는 mcp auth 옵션이다: ${arg}`)
+    else if (name === null) name = arg
+    else fail("usage", "mcp auth 는 서버 이름을 하나만 받는다")
+  }
+  const config = loadMcpConfig(process.cwd())
+  let reader: ReturnType<typeof stdinLineQueue> | null = null
+  try {
+    if (!name) {
+      const candidates = Object.entries(config.servers).filter(
+        (entry): entry is [string, Extract<McpServerConfig, { type: "remote" }>] => {
+          const server = entry[1]
+          return server.type === "remote" && server.oauth !== false
+        },
+      )
+      if (!process.stdin.isTTY) {
+        if (candidates.length === 0) fail("mcp_auth_missing", "OAuth를 쓸 수 있는 원격 MCP 서버가 없다")
+        fail("usage", `mcp auth <이름> 형식이 필요하다: ${candidates.map(([id]) => id).join(", ")}`)
+      }
+      if (candidates.length === 0) fail("mcp_auth_missing", "OAuth를 쓸 수 있는 원격 MCP 서버가 없다")
+      process.stdout.write("OAuth 서버:\n")
+      for (const [id, server] of candidates) {
+        process.stdout.write(`${id}\t${mcpAuthLabel(mcpAuthStatus(id, server.url))}\t${server.url}\n`)
+      }
+      reader = stdinLineQueue()
+      process.stdout.write("인증할 MCP 서버 이름: ")
+      name = (await reader.next())?.trim() ?? ""
+      if (!name) fail("usage", "MCP 서버 이름이 필요하다")
+    }
+    const server = config.servers[name]
+    if (!server) fail("mcp_server_missing", `MCP 서버를 찾을 수 없다: ${name}`)
+    if (server.type !== "remote" || server.oauth === false) {
+      fail("mcp_not_oauth", `OAuth를 쓸 수 있는 원격 MCP 서버가 아니다: ${name}`)
+    }
+    const before = mcpAuthStatus(name, server.url)
+    if (before === "authenticated" && !force) {
+      if (!process.stdin.isTTY) {
+        if (json) {
+          process.stdout.write(JSON.stringify({ authenticated: true, changed: false, server: name, auth: before }) + "\n")
+          return
+        }
+        process.stdout.write(`${name} MCP OAuth는 이미 인증되어 있다. 다시 인증하려면 --force 를 쓴다.\n`)
+        return
+      }
+      reader ??= stdinLineQueue()
+      process.stdout.write(`${name} MCP OAuth는 이미 인증되어 있다. 다시 인증할까? (y/N): `)
+      const answer = ((await reader.next())?.trim() ?? "").toLowerCase()
+      if (answer !== "y" && answer !== "yes") {
+        process.stdout.write("MCP OAuth 인증을 건너뛴다.\n")
+        return
+      }
+    }
+    try {
+      await authenticateMcp(name, {
+        config,
+        ...(callbackPort !== undefined ? { callbackPort } : {}),
+        open: !noBrowser,
+        onAuthorizationUrl: (url) => {
+          const line = `인증 주소: ${url}\n`
+          if (json) process.stderr.write(line)
+          else process.stdout.write(line)
+        },
+      })
+    } catch (error) {
+      fail("mcp_auth_failed", `MCP OAuth 인증에 실패했다: ${(error as Error).message}`)
+    }
+    const runtime = await connectMcp({
+      config: { servers: { [name]: server }, files: [], skipped: [], errors: [] },
+    })
+    let connection: { state: string; tools: number; resources: number; prompts: number; error: string | null }
+    try {
+      const status = runtime.servers.find((item) => item.name === name)
+      connection = {
+        state: status?.state ?? "failed",
+        tools: status?.tools ?? 0,
+        resources: status?.resources ?? 0,
+        prompts: status?.prompts ?? 0,
+        error: status?.error ?? null,
+      }
+    } finally {
+      await runtime.close()
+    }
+    const auth = mcpAuthStatus(name, server.url)
+    if (json) {
+      process.stdout.write(
+        JSON.stringify({ authenticated: true, changed: true, server: name, auth, connection }, null, 2) + "\n",
+      )
+      return
+    }
+    process.stdout.write(`MCP OAuth 인증을 저장했다: ${name} (${mcpAuthLabel(auth)})\n`)
+    process.stdout.write(
+      connection.state === "connected"
+        ? `MCP 서버에 연결했다: ${name} (도구 ${connection.tools}, 리소스 ${connection.resources}, 프롬프트 ${connection.prompts})\n`
+        : `MCP 서버 연결 상태: ${name} — ${mcpStateLabel(connection.state)}${connection.error ? ` (${connection.error})` : ""}\n`,
+    )
+  } finally {
+    reader?.close()
+  }
+}
+
+function commandMcpLogout(argv: string[]): void {
+  let name: string | null = null
+  let all = false
+  let json = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(mcpUsage() + "\n")
+      return
+    }
+    if (arg === "--all") all = true
+    else if (arg === "--json") json = true
+    else if (arg.startsWith("-")) fail("usage", `알 수 없는 mcp logout 옵션이다: ${arg}`)
+    else if (name === null) name = arg
+    else fail("usage", "mcp logout 은 서버 이름을 하나만 받는다")
+  }
+  const stored = listMcpAuth()
+  if (stored.length === 0) {
+    if (json) process.stdout.write(JSON.stringify({ loggedOut: [] }) + "\n")
+    else process.stdout.write("저장된 MCP OAuth 자격 증명이 없다.\n")
+    return
+  }
+  let targets: string[]
+  if (all) {
+    targets = stored.map((item) => item.name)
+  } else if (name) {
+    if (!stored.some((item) => item.name === name)) {
+      fail("mcp_auth_missing", `MCP OAuth 자격 증명을 찾을 수 없다: ${name}`)
+    }
+    targets = [name]
+  } else {
+    if (json) {
+      process.stdout.write(JSON.stringify({ loggedOut: [], credentials: stored }, null, 2) + "\n")
+      return
+    }
+    process.stdout.write("NAME\tSTATUS\tURL\n")
+    for (const item of stored) process.stdout.write(`${item.name}\t${mcpAuthLabel(item.status)}\t${item.url}\n`)
+    process.stdout.write("지울 서버 이름을 지정하거나 --all 을 쓴다.\n")
+    return
+  }
+  for (const target of targets) removeMcpAuth(target)
+  if (json) {
+    process.stdout.write(JSON.stringify({ loggedOut: targets }, null, 2) + "\n")
+    return
+  }
+  process.stdout.write(`${targets.join(", ")} MCP OAuth 자격 증명을 지웠다.\n`)
+}
+
+async function commandMcpDebug(argv: string[]): Promise<void> {
+  let name: string | null = null
+  let json = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(mcpUsage() + "\n")
+      return
+    }
+    if (arg === "--json") json = true
+    else if (arg.startsWith("-")) fail("usage", `알 수 없는 mcp debug 옵션이다: ${arg}`)
+    else if (name === null) name = arg
+    else fail("usage", "mcp debug 는 서버 이름을 하나만 받는다")
+  }
+  if (!name) fail("usage", "mcp debug <이름> 형식이 필요하다")
+  const config = loadMcpConfig(process.cwd())
+  const server = config.servers[name]
+  if (!server) fail("mcp_server_missing", `MCP 서버를 찾을 수 없다: ${name}`)
+  if (server.type !== "remote") fail("mcp_not_remote", `원격 MCP 서버가 아니다: ${name}`)
+  if (server.oauth === false) fail("mcp_not_oauth", `OAuth가 꺼져 있다: ${name}`)
+  const runtime = await connectMcp({
+    config: { servers: { [name]: server }, files: [], skipped: [], errors: [] },
+  })
+  try {
+    const status = runtime.servers.find((item) => item.name === name)
+    const summary = mcpAuthSummary(name)
+    const auth = mcpAuthStatus(name, server.url)
+    const result = {
+      server: name,
+      url: server.url,
+      auth,
+      stored: summary
+        ? {
+            hasAccessToken: summary.hasAccessToken,
+            hasClient: summary.hasClient,
+            hasRefreshToken: summary.hasRefreshToken,
+            expiresAt: summary.expiresAt ?? null,
+            scope: summary.scope ?? null,
+          }
+        : null,
+      connection: {
+        state: status?.state ?? "failed",
+        tools: status?.tools ?? 0,
+        resources: status?.resources ?? 0,
+        prompts: status?.prompts ?? 0,
+        error: status?.error ?? null,
+      },
+    }
+    if (json) {
+      process.stdout.write(JSON.stringify(result, null, 2) + "\n")
+      return
+    }
+    process.stdout.write(`MCP 서버: ${name}\n`)
+    process.stdout.write(`URL: ${server.url}\n`)
+    process.stdout.write(`OAuth: ${mcpAuthLabel(auth)}\n`)
+    if (summary) {
+      process.stdout.write(`액세스 토큰: ${summary.hasAccessToken ? "있음" : "없음"}\n`)
+      process.stdout.write(`갱신 토큰: ${summary.hasRefreshToken ? "있음" : "없음"}\n`)
+      process.stdout.write(`클라이언트: ${summary.hasClient ? "있음" : "없음"}\n`)
+      if (summary.expiresAt !== undefined) {
+        const expired = summary.expiresAt * 1000 <= Date.now()
+        process.stdout.write(`만료: ${mcpAuthExpiry(summary.expiresAt)}${expired ? " (만료됨)" : ""}\n`)
+      }
+      if (summary.scope) process.stdout.write(`범위: ${summary.scope}\n`)
+    } else {
+      process.stdout.write("저장된 OAuth 자격 증명이 없다.\n")
+    }
+    const reason = result.connection.error ? ` — ${result.connection.error}` : ""
+    process.stdout.write(
+      `연결: ${mcpStateLabel(result.connection.state)} (도구 ${result.connection.tools}, ` +
+        `리소스 ${result.connection.resources}, 프롬프트 ${result.connection.prompts})${reason}\n`,
+    )
+  } finally {
+    await runtime.close()
+  }
+}
+
+async function commandMcp(argv: string[]): Promise<void> {
+  const [sub, ...rest] = argv
+  if (sub === undefined || sub === "--help" || sub === "-h") {
+    process.stdout.write(mcpUsage() + "\n")
+    return
+  }
+  if (sub === "list" || sub === "ls") return commandMcpList(rest)
+  if (sub === "add") return commandMcpAdd(rest)
+  if (sub === "auth") return commandMcpAuth(rest)
+  if (sub === "logout") return commandMcpLogout(rest)
+  if (sub === "debug") return commandMcpDebug(rest)
+  fail("usage", "mcp 는 list, add, auth, logout, debug 중 하나가 필요하다")
 }
 
 function commandAgent(argv: string[]): void {
@@ -2671,6 +3336,8 @@ function main(argv: string[]): void | Promise<void> {
     case "plugin":
     case "plug":
       return commandPlugin(rest)
+    case "mcp":
+      return commandMcp(rest)
     case "stats":
       commandStats(rest)
       return

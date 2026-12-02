@@ -391,8 +391,11 @@ function globalConfigFiles(): string[] {
 
 function configFiles(cwd: string): ConfigFile[] {
   const files: ConfigFile[] = []
-  if (process.env.CROAKCODE_DISABLE_GLOBAL_MCP !== "1") {
-    for (const file of globalConfigFiles()) files.push({ file, trusted: true })
+  const globals = globalConfigFiles()
+  const globalSet = new Set(globals)
+  const disabled = process.env.CROAKCODE_DISABLE_GLOBAL_MCP === "1"
+  if (!disabled) {
+    for (const file of globals) files.push({ file, trusted: true })
   }
   files.push({ file: join(cwd, ".opencode", "mcp.json"), trusted: false })
   const ancestors: string[] = []
@@ -404,6 +407,7 @@ function configFiles(cwd: string): ConfigFile[] {
     dir = parent
   }
   for (const file of ancestors.reverse()) {
+    if (disabled && globalSet.has(file)) continue
     if (!files.some((item) => item.file === file)) files.push({ file, trusted: false })
   }
   const explicit = process.env.CROAKCODE_MCP_CONFIG
@@ -420,6 +424,123 @@ function entriesOf(raw: unknown, file: string): Record<string, unknown> {
     if (isRecord(raw[key])) return raw[key] as Record<string, unknown>
   }
   return raw
+}
+
+/** `mcp add --global`이 쓰는 전역 설정 파일. 로더가 읽는 경로와 맞춘다. */
+export function globalMcpConfigPath(): string {
+  if (process.env.CROAK_CONFIG_DIR) return join(configDir(), "mcp.json")
+  return join(homedir(), ".config", "croakcode", "mcp.json")
+}
+
+/** `mcp add`가 기본으로 쓰는 프로젝트 설정 파일. */
+export function projectMcpConfigPath(cwd = process.cwd()): string {
+  return join(resolve(cwd), ".croakcode", "mcp.json")
+}
+
+export type McpServerDraft =
+  | {
+      type: "local"
+      command: string[]
+      environment?: Record<string, string>
+      timeout?: number
+    }
+  | {
+      type: "remote"
+      url: string
+      headers?: Record<string, string>
+      oauth?: false | McpOAuthConfig
+      timeout?: number
+    }
+
+export type AddMcpServerInput = {
+  name: string
+  server: McpServerDraft
+  cwd?: string
+  /** 전역 설정에 추가한다. `file`이 있으면 무시한다. */
+  global?: boolean
+  /** 명시한 설정 파일. 상대 경로는 cwd 기준이다. */
+  file?: string
+  /** 같은 이름이 있으면 교체한다. */
+  force?: boolean
+}
+
+export type AddMcpServerResult = { file: string; mode: "add" | "replace" }
+
+function configTarget(input: AddMcpServerInput): string {
+  const cwd = input.cwd ?? process.cwd()
+  if (input.file) return isAbsolute(input.file) ? input.file : resolve(cwd, input.file)
+  if (input.global) return globalMcpConfigPath()
+  return projectMcpConfigPath(cwd)
+}
+
+function configDocument(file: string): { root: Record<string, unknown>; wrapper: string | null } {
+  if (!existsSync(file)) return { root: {}, wrapper: null }
+  const raw = readConfigFile(file)
+  if (!isRecord(raw)) throw new McpError("config_invalid", `MCP 설정은 객체여야 한다: ${file}`)
+  for (const candidate of ["mcp", "servers", "mcpServers"]) {
+    if (isRecord(raw[candidate])) return { root: raw, wrapper: candidate }
+  }
+  return { root: raw, wrapper: null }
+}
+
+function serverDocument(server: McpServerConfig): Record<string, unknown> {
+  if (server.type === "local") {
+    return {
+      type: "local",
+      command: server.command,
+      ...(server.environment ? { environment: server.environment } : {}),
+      timeout: server.timeout,
+    }
+  }
+  return {
+    type: "remote",
+    url: server.url,
+    ...(server.headers ? { headers: server.headers } : {}),
+    ...(server.oauth === false ? { oauth: false } : server.oauth ? { oauth: server.oauth } : {}),
+    timeout: server.timeout,
+  }
+}
+
+function writeConfigAtomic(file: string, value: unknown): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 })
+    renameSync(tmp, file)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw new McpError("config_write", `MCP 설정을 저장하지 못했다: ${file} (${messageOf(error)})`)
+  }
+}
+
+/** 검증한 MCP 서버 하나를 기존 설정 파일에 더하거나 교체한다. 파일의 기존 항목은 보존한다. */
+export function addMcpServer(input: AddMcpServerInput): AddMcpServerResult {
+  const file = configTarget(input)
+  if (!SERVER_NAME_RE.test(input.name)) {
+    throw new McpError("config_invalid", `MCP 서버 이름이 올바르지 않다: ${input.name}`)
+  }
+  const parsed = parseServer(input.name, input.server, file)
+  if (!parsed) throw new McpError("config_invalid", `비활성화된 서버는 추가할 수 없다: ${input.name}`)
+  const document = configDocument(file)
+  const wrapper = document.wrapper
+  const entries = wrapper ? (document.root[wrapper] as Record<string, unknown>) : document.root
+  if (entries[input.name] !== undefined && !input.force) {
+    throw new McpError("config_exists", `MCP 서버가 이미 있다: ${input.name} (${file})`)
+  }
+  if (!wrapper && ["mcp", "servers", "mcpServers"].includes(input.name) && Object.keys(entries).length > 0) {
+    throw new McpError("config_invalid", `예약된 MCP 설정 키라 서버 이름으로 쓸 수 없다: ${input.name}`)
+  }
+  const mode = entries[input.name] === undefined ? "add" : "replace"
+  const next = { ...entries, [input.name]: serverDocument(parsed) }
+  const freshDocument = !wrapper && Object.keys(entries).length === 0
+  if (!wrapper && (freshDocument || ["mcp", "servers", "mcpServers"].includes(input.name))) {
+    writeConfigAtomic(file, { mcpServers: next })
+  } else if (wrapper) {
+    writeConfigAtomic(file, { ...document.root, [wrapper]: next })
+  } else {
+    writeConfigAtomic(file, next)
+  }
+  return { file, mode }
 }
 
 /** `.croakcode/mcp.json` 등에서 서버 정의를 읽는다. 잘못된 파일/항목은 건너뛰고 모은다. */
@@ -665,6 +786,43 @@ export function removeMcpAuth(name: string): void {
   mutateAuthStore((store) => {
     delete store.servers[name]
   })
+}
+
+export type McpAuthSummary = {
+  name: string
+  url: string
+  status: McpAuthStatus
+  expiresAt?: number
+  scope?: string
+  hasAccessToken: boolean
+  hasClient: boolean
+  hasRefreshToken: boolean
+}
+
+/** 토큰 원문 없이 CLI 목록·디버그에 보여 줄 OAuth 저장 상태. */
+export function mcpAuthSummary(name: string): McpAuthSummary | null {
+  const entry = readAuthStore().servers[name]
+  if (!entry) return null
+  const status = mcpAuthStatus(name)
+  return {
+    name,
+    url: entry.url,
+    status,
+    ...(entry.tokens?.expiresAt !== undefined ? { expiresAt: entry.tokens.expiresAt } : {}),
+    ...(entry.tokens?.scope ? { scope: entry.tokens.scope } : {}),
+    hasAccessToken: Boolean(entry.tokens?.accessToken),
+    hasClient: Boolean(entry.client),
+    hasRefreshToken: Boolean(entry.tokens?.refreshToken),
+  }
+}
+
+export function listMcpAuth(): McpAuthSummary[] {
+  return Object.keys(readAuthStore().servers)
+    .sort()
+    .flatMap((name) => {
+      const summary = mcpAuthSummary(name)
+      return summary ? [summary] : []
+    })
 }
 
 function safeOAuthEndpoint(value: string): string | undefined {
@@ -1629,10 +1787,21 @@ class SseMcpClient implements Client {
     private readonly url: string,
     private readonly headers: Record<string, string> | undefined,
     private readonly auth?: RemoteAuth,
+    handshakeTimeout = 5_000,
   ) {
     const endpoint = new Promise<void>((resolve, reject) => {
-      this.resolveEndpoint = resolve
-      this.rejectEndpoint = reject
+      const timer = setTimeout(() => {
+        const error = new McpError("timeout", "MCP SSE endpoint 시간 초과")
+        this.rejectEndpoint(error)
+      }, handshakeTimeout)
+      this.resolveEndpoint = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      this.rejectEndpoint = (error) => {
+        clearTimeout(timer)
+        reject(error)
+      }
     })
     // 요청이 붙기 전에 스트림이 실패해도 unhandled rejection 이 되지 않게 한다.
     endpoint.catch(() => {})
@@ -2252,7 +2421,7 @@ async function openRemote(name: string, server: McpRemoteConfig, deadline: numbe
     await http.close()
     if (error instanceof McpError && (error.code === "auth" || error.code === "auth_registration")) throw error
   }
-  const sse = new SseMcpClient(server.url, server.headers, auth)
+  const sse = new SseMcpClient(server.url, server.headers, auth, remaining())
   try {
     await initialize(sse, remaining())
     return sse

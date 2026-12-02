@@ -4,10 +4,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import {
+  addMcpServer,
   beginMcpAuth,
   connectMcp,
+  listMcpAuth,
   loadMcpConfig,
+  McpError,
   mcpAuthStatus,
+  mcpAuthSummary,
   mcpToolSchema,
   removeMcpAuth,
   type McpConfig,
@@ -31,6 +35,7 @@ beforeEach(() => {
     "CROAKCODE_TRUST_PROJECT_MCP",
     "CROAKCODE_MCP_CONFIG",
     "CROAK_CONFIG_DIR",
+    "HOME",
   ]) {
     saveEnv(name)
   }
@@ -233,6 +238,22 @@ describe("mcp config", () => {
     expect(config.errors).toHaveLength(1)
   })
 
+  test("CROAKCODE_DISABLE_GLOBAL_MCP=1 이면 전역 경로를 상향 탐색에서 제외한다", () => {
+    const dir = tempDir()
+    const globalDir = join(dir, ".croakcode")
+    process.env.CROAK_CONFIG_DIR = globalDir
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    mkdirSync(globalDir, { recursive: true })
+    writeFileSync(
+      join(globalDir, "mcp.json"),
+      JSON.stringify({ mcpServers: { leaked: { type: "remote", url: "https://example.com/mcp" } } }),
+    )
+    const config = loadMcpConfig(dir)
+    expect(config.servers).toEqual({})
+    expect(config.skipped).toEqual([])
+    expect(config.files).toEqual([])
+  })
+
   test("잘못된 URL·심볼릭 링크·JSON 은 파일/항목 오류로 모은다", () => {
     process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
     const dir = tempDir()
@@ -258,6 +279,115 @@ describe("mcp config", () => {
     process.env.CROAKCODE_MCP_CONFIG = broken
     const invalid = loadMcpConfig(dir)
     expect(invalid.errors.some((error) => error.message.includes("JSON"))).toBe(true)
+  })
+})
+
+describe("mcp config write", () => {
+  test("전역 설정에 서버를 더하고 같은 이름은 --force 없이는 거부한다", () => {
+    const dir = tempDir()
+    process.env.CROAK_CONFIG_DIR = dir
+    const local = addMcpServer({
+      name: "fs",
+      server: { type: "local", command: ["node", "server.mjs"], environment: { TOKEN: "abc" }, timeout: 3000 },
+      global: true,
+    })
+    expect(local).toEqual({ file: join(dir, "mcp.json"), mode: "add" })
+    let document = JSON.parse(readFileSync(local.file, "utf8")) as any
+    expect(document).toEqual({
+      mcpServers: {
+        fs: { type: "local", command: ["node", "server.mjs"], environment: { TOKEN: "abc" }, timeout: 3000 },
+      },
+    })
+
+    try {
+      addMcpServer({ name: "fs", server: { type: "local", command: ["node", "next.mjs"] }, global: true })
+      throw new Error("expected duplicate failure")
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpError)
+      expect((error as McpError).code).toBe("config_exists")
+    }
+
+    const remote = addMcpServer({
+      name: "remote",
+      server: {
+        type: "remote",
+        url: "https://example.com/mcp",
+        headers: { Authorization: "Bearer x" },
+        oauth: { clientId: "id", scope: "read" },
+      },
+      global: true,
+      force: true,
+    })
+    expect(remote.mode).toBe("add")
+    document = JSON.parse(readFileSync(remote.file, "utf8")) as any
+    expect(Object.keys(document.mcpServers)).toEqual(["fs", "remote"])
+    expect(document.mcpServers.remote).toMatchObject({
+      type: "remote",
+      url: "https://example.com/mcp",
+      oauth: { clientId: "id", scope: "read" },
+    })
+
+    const replaced = addMcpServer({
+      name: "fs",
+      server: { type: "local", command: ["node", "changed.mjs"] },
+      global: true,
+      force: true,
+    })
+    expect(replaced.mode).toBe("replace")
+    document = JSON.parse(readFileSync(replaced.file, "utf8")) as any
+    expect(document.mcpServers.fs.command).toEqual(["node", "changed.mjs"])
+  })
+
+  test("프로젝트 설정의 기존 래퍼와 항목을 보존한다", () => {
+    const dir = tempDir()
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const file = writeConfig(dir, {
+      mcp: { legacy: { type: "remote", url: "https://example.com/legacy" } },
+    })
+    const result = addMcpServer({
+      name: "new",
+      server: { type: "local", command: ["node", "new.mjs"] },
+      cwd: dir,
+    })
+    expect(result.file).toBe(file)
+    const document = JSON.parse(readFileSync(file, "utf8")) as any
+    expect(Object.keys(document.mcp)).toEqual(["legacy", "new"])
+    expect(loadMcpConfig(dir).servers.new).toMatchObject({ type: "local", command: ["node", "new.mjs"] })
+  })
+
+  test("OAuth 저장 상태 요약은 토큰 원문을 노출하지 않는다", () => {
+    const dir = tempDir()
+    process.env.CROAK_CONFIG_DIR = dir
+    const expiresAt = Math.floor(Date.now() / 1000) + 3600
+    writeFileSync(
+      join(dir, "mcp-auth.json"),
+      JSON.stringify({
+        version: 1,
+        servers: {
+          remote: {
+            url: "https://example.com/mcp",
+            client: { clientId: "client-1", clientSecret: "super-secret" },
+            tokens: { accessToken: "access-secret", refreshToken: "refresh-secret", expiresAt, scope: "read" },
+          },
+          empty: { url: "https://example.com/empty" },
+        },
+      }),
+    )
+    const summary = mcpAuthSummary("remote")
+    expect(summary).toMatchObject({
+      name: "remote",
+      url: "https://example.com/mcp",
+      status: "authenticated",
+      expiresAt,
+      scope: "read",
+      hasAccessToken: true,
+      hasClient: true,
+      hasRefreshToken: true,
+    })
+    expect(JSON.stringify(summary)).not.toContain("secret")
+    expect(listMcpAuth().map((item) => item.name)).toEqual(["empty", "remote"])
+    expect(listMcpAuth()[0]).toMatchObject({ hasAccessToken: false, hasClient: false, hasRefreshToken: false })
+    expect(mcpAuthStatus("remote", "https://example.com/other")).toBe("not_authenticated")
   })
 })
 
@@ -529,6 +659,43 @@ describe("mcp remote", () => {
     }
   })
 })
+
+  test("레거시 SSE endpoint 가 오지 않으면 서버 타임아웃으로 실패한다", async () => {
+    const encoder = new TextEncoder()
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        if (request.method === "POST") return new Response("streamable not supported", { status: 405 })
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(": waiting\n\n"))
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    })
+    const config: McpConfig = {
+      servers: {
+        silent: { type: "remote", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 500 },
+      },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const started = Date.now()
+    const runtime = await connectMcp({ config })
+    try {
+      expect(Date.now() - started).toBeLessThan(3_000)
+      expect(runtime.servers[0]).toMatchObject({ name: "silent", state: "failed" })
+      expect(runtime.servers[0]?.error).toContain("시간 초과")
+    } finally {
+      await runtime.close()
+      server.stop(true)
+    }
+  })
 
 describe("mcp oauth", () => {
   test("OAuth 설정을 읽고 잘못된 값은 항목 오류로 모은다", () => {
