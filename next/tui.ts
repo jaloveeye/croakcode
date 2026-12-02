@@ -1,6 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { spawn, spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { TokenUsage } from "./chat"
 import type { Session } from "./session"
@@ -220,6 +221,7 @@ export function createTui(
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
     color: colorEnabled(stdout),
+    suspended: false,
     closed: false,
   }
 
@@ -324,7 +326,7 @@ export function createTui(
   }
 
   const draw = () => {
-    if (state.closed) return
+    if (state.closed || state.suspended) return
     const { width, height } = state
     state.width = width
     state.height = height
@@ -434,11 +436,89 @@ export function createTui(
 
   let frame: ReturnType<typeof setTimeout> | null = null
   const schedule = () => {
+    if (state.suspended) return
     if (frame) return
     frame = setTimeout(() => {
       frame = null
       draw()
     }, 16)
+  }
+
+  /** 외부 편집기를 위해 화면과 raw 입력을 잠시 되돌린다. */
+  const suspend = () => {
+    if (state.suspended || state.closed) return
+    state.suspended = true
+    if (frame) {
+      clearTimeout(frame)
+      frame = null
+    }
+    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_SHOW}${ALT_OFF}`)
+    if (stdin.isTTY) stdin.setRawMode(false)
+    stdin.off("data", onData)
+    stdin.pause()
+  }
+
+  const resume = () => {
+    if (!state.suspended || state.closed) return
+    state.suspended = false
+    write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
+    if (stdin.isTTY) stdin.setRawMode(true)
+    stdin.on("data", onData)
+    stdin.resume()
+    draw()
+  }
+
+  /** `$VISUAL`/`$EDITOR`로 현재 입력을 편집하고 결과를 입력줄에 되돌린다. */
+  const openExternalEditor = async () => {
+    const editor = (process.env.VISUAL || process.env.EDITOR || "").trim()
+    if (!editor) {
+      addLog("$VISUAL 또는 $EDITOR가 설정되지 않았다.")
+      return
+    }
+    const file = join(tmpdir(), `croakcode-editor-${randomUUID()}.md`)
+    try {
+      writeFileSync(file, state.input, { encoding: "utf8", mode: 0o600 })
+    } catch {
+      addLog("편집기 임시 파일을 만들 수 없다.")
+      return
+    }
+    suspend()
+    const parts = editor.split(/\s+/)
+    let code = -1
+    try {
+      code = await new Promise<number>((resolve) => {
+        let settled = false
+        const finish = (value: number) => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        }
+        try {
+          const proc = spawn(parts[0] as string, [...parts.slice(1), file], {
+            cwd: process.cwd(),
+            stdio: "inherit",
+            shell: process.platform === "win32",
+          })
+          proc.on("error", () => finish(-1))
+          proc.on("close", (value) => finish(value ?? -1))
+        } catch {
+          finish(-1)
+        }
+      })
+    } finally {
+      if (code === 0) {
+        try {
+          const content = readFileSync(file, "utf8").replace(/\r\n/g, "\n").replace(/\n+$/, "")
+          setInput(content, content.length)
+        } catch {
+          addLog("편집기 결과를 읽을 수 없다.")
+        }
+      } else {
+        addLog(`편집기를 정상 종료하지 않았다(exit=${code}).`)
+      }
+      rmSync(file, { force: true })
+      resume()
+    }
   }
 
   const submit = () => {
@@ -622,6 +702,9 @@ export function createTui(
         return
       case "stash_list":
         listStash()
+        return
+      case "input_editor":
+        void openExternalEditor()
         return
       default:
         return

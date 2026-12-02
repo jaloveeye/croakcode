@@ -257,6 +257,7 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 | thinking 모드 | `reasoning_content`/`reasoning` 스트림을 모아 `(사고: 제목)` 헤더로 표시하고, `/thinking` 또는 `display_thinking` 키바인드(기본 `none`)로 본문 펼침/접힘을 전환한다. 선택은 설정 파일에 유지된다 | △ 스트리밍 표시 없음 |
 | 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI/REPL에 명령 argv와 `[y/N]` 질문을 보여 주고, 승인한 경우에만 permit 후 실행한다. 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다 | △ 전용 대화상자 없음 |
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
+| `$EDITOR` | Ctrl+X(설정 가능)로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 되돌린다. 실행 중 화면·raw 입력을 해제하고 종료 후 복구한다 | ✅ |
 | 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫는다. 세션 id·모델/수준·에이전트·수신 규칙·피어·thinking, 작업 디렉터리, 마지막 턴 토큰/맥락 비율·세션 누적 비용(USD), MCP 서버 상태, 연결된 LSP 서버 목록, 할 일, 도구가 고친 파일의 누적 추가/삭제 줄 수를 보여주고 상태 변경을 즉시 반영한다. 왼쪽 패널 위 휠로 사이드바를 스크롤한다 | ✅ |
 | which-key | Ctrl+Alt+K(설정 가능)로 모든 키바인드와 설명을 전체화면 패널에 표시. ↑/↓·j/k·PgUp/PgDn 스크롤, q/esc/토글 키로 닫기 | ✅ |
 | diff 뷰어 | `/diff [--staged] [경로...]` — git diff를 전체화면 뷰어로 열고 추가/삭제/헌크 줄에 색상 적용 | △ |
@@ -388,7 +389,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **536 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **537 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

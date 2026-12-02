@@ -74,6 +74,7 @@ describe("tui-config 키바인드", () => {
     const config = parseTuiConfig({ keybinds: { stash_save: "ctrl+x", no_such_action: "ctrl+y" } })
     expect(config.keybinds.stash_save).toBe("ctrl+x")
     expect(config.keybinds.stash_pop).toBe("ctrl+p")
+    expect(config.keybinds.input_editor).toBe("ctrl+x")
     expect("no_such_action" in config.keybinds).toBe(false)
   })
 })

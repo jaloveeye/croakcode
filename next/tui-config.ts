@@ -213,6 +213,7 @@ const KEYBIND_DEFINITIONS = {
   stash_save: { default: "ctrl+s", description: "현재 입력을 stash에 보관한다" },
   stash_pop: { default: "ctrl+p", description: "마지막 stash를 복원한다" },
   stash_list: { default: "ctrl+o", description: "stash 목록을 연다" },
+  input_editor: { default: "ctrl+x", description: "$VISUAL/$EDITOR로 현재 입력을 편집한다" },
   viewer_close: { default: "q,escape,ctrl+c", description: "뷰어를 닫는다" },
   viewer_scroll_down: { default: "j,down", description: "뷰어를 한 줄 아래로 스크롤한다" },
   viewer_scroll_up: { default: "k,up", description: "뷰어를 한 줄 위로 스크롤한다" },

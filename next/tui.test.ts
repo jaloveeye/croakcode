@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { readFileSync, rmSync } from "node:fs"
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
@@ -243,6 +243,30 @@ describe("tui stash", () => {
     open.send("\x13")
     await sleep(10)
     expect(readFileSync(stashFile, "utf8")).toContain('"input":"파일에 저장"')
+  })
+})
+
+describe("tui $EDITOR", () => {
+  test("Ctrl+X 로 외부 편집 결과를 입력줄에 넣는다", async () => {
+    const script = join(tmpdir(), `croak-tui-editor-${randomUUID()}.sh`)
+    writeFileSync(script, "#!/bin/sh\nprintf 'edited line\\nsecond line\\n' > \"$1\"\n")
+    chmodSync(script, 0o755)
+    const previous = process.env.EDITOR
+    process.env.EDITOR = script
+    try {
+      open = harness()
+      open.send("초기 입력")
+      open.send("\x18") // Ctrl+X
+      for (let i = 0; i < 100 && !open.screen().includes("edited line"); i++) await sleep(10)
+      expect(open.screen()).toContain("edited line")
+      open.send("\r")
+      await sleep(20)
+      expect(open.session.lines).toEqual(["edited line\nsecond line"])
+    } finally {
+      if (previous === undefined) delete process.env.EDITOR
+      else process.env.EDITOR = previous
+      rmSync(script, { force: true })
+    }
   })
 })
 

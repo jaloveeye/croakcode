@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-02 |
 | 기준 커밋 | `0f5a8eb` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 536 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 537 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -180,7 +180,7 @@
 | 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | 뷰어·which-key·stash 중심 | 부분 | 대부분의 대화상자 없음 |
 | 파일 멘션 `@` | 파일 컨텍스트 첨부 | 없음 | 없음 | 파일 지정·선택 컨텍스트 불가 |
 | 에디터 컨텍스트 | 열린 파일/선택 영역 전달 | 없음 | 없음 | IDE 연동 대화 컨텍스트 없음 |
-| `$EDITOR` 편집 | 지원 | 없음 | 없음 | 긴 프롬프트 외부 편집 불가 |
+| `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
 | 셸 모드 `!` | 지원 | 지원 — `!명령 [인자...]`을 argv로 파싱해 기존 셸 승인·permit 경로로 실행. 파이프·리다이렉션 없음 | 부분~동등 | 셸 연산자·변수 확장 없음 |
 | 승인 UI | 도구 실행 전 승인 | TUI/REPL 텍스트 승인 + 게이트 permit (셸 임의 명령), 서버 `/permission`·ACP `session/request_permission`·`run --yes` | 부분 | 전용 승인 대화상자·세밀한 영속 규칙 없음 |
 | 사이드바 | 있음 | 세션·모델·비용·MCP·LSP·todo·수정 파일 | 부분~동등 | — |
@@ -194,7 +194,7 @@
 | 메시지 뷰어/타임라인 | 대화상자 | `/view`, `/timeline` | 부분 | 대화상자·포크 연동 차이 |
 | 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI | 부분 | undo/redo/compact/이미지/승인 없음 |
 
-TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문과 `!` 셸 모드도 들어갔지만, **마크다운·대화상자·파일 멘션·에디터·
+TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드·`$EDITOR` 편집도 들어갔지만, **마크다운·대화상자·파일 멘션·
 전용 승인 UI**가 빠져 있어 기존 사용자가 느끼는 완성도 차이가 크다.
 
 ## 9. 서버 / 웹 / 원격 / IDE
@@ -247,7 +247,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문과 `!` 셸 모�
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별 | 부분~동등 | 프로젝트별 집계 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 536 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass | next 537 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -277,7 +277,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문과 `!` 셸 모�
 
 - [ ] 세션: 자동 압축, 파일 스냅샷 기반 undo/revert, 자동 제목/요약, 프로젝트/워크스페이스
 - [x] TUI `!` 셸 모드: `!명령 [인자...]`을 argv로 파싱해 TUI/REPL 승인·permit 경로로 실행(파이프·리다이렉션 없음)
-- [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, `$EDITOR`, 메시지 액션
+- [x] TUI `$EDITOR`: `$VISUAL`/`$EDITOR`로 현재 입력을 편집(Ctrl+X)하고 결과를 입력줄에 반영
+- [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, 메시지 액션
 - [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
 - [ ] CLI: `mcp`, `plugin`, `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. 프로젝트별 집계는 남음
@@ -303,6 +304,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문과 `!` 셸 모�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-02 | editor | TUI `$EDITOR`: Ctrl+X로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 반영. 편집 중 화면·raw 입력을 해제하고 종료 후 복구(`next/tui.ts`, `next/tui-config.ts`) | `bun run test:next` 537 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | shell | TUI/REPL `!` 셸 모드: `!명령 [인자...]`을 따옴표·백슬래시 지원 argv 파서로 나눠 기존 셸 승인·permit 경로로 실행하고 모델 호출을 건너뛴다. 파이프·리다이렉션은 거부(`next/shell.ts`, `next/session.ts`) | `bun run test:next` 536 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | stats | `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 `model`/`usage`/`cost`를 저장하고 `stats`·`stats --json`이 합산. 서버 요청 직렬화에서 통계 메타데이터를 제외(`next/chat.ts`) | `bun run test:next` 533 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | `0f5a8eb` | P0 서버 API 마감: `/auth/:id` PUT/DELETE와 `~/.config/croak/auth.json` 저장(`next/provider-auth.ts`), `/tui/*` 인프로세스 제어 큐·SSE 이벤트 발행(`next/tui-control.ts`), v2 세션/메시지/모델을 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션 적용(`next/v2.ts`), 이를 `next/server.ts`에 연결 | `bun run test:next` 530 pass / 0 fail, `bun run build:next` 통과 |
