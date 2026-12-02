@@ -51,6 +51,46 @@ describe("config", () => {
     expect(config.agents?.extra?.mode).toBe("subagent")
   })
 
+  test("permission 은 키별로 병합하고 command 는 template 이 있는 항목만 읽는다", () => {
+    const global = join(root, "data", "croakcode-next", "croakcode.json")
+    const project = join(root, "project")
+    write(global, {
+      permission: {
+        shell: "ask",
+        edit: { "*.md": "allow" },
+        websearch: "deny",
+      },
+    })
+    write(join(project, "croakcode.json"), {
+      permission: {
+        shell: { "git *": "allow" },
+        read: "deny",
+        broken: "maybe",
+      },
+      command: {
+        deploy: { template: "Deploy $ARGUMENTS", description: "배포", agent: "developer", subtask: true },
+        empty: { description: "템플릿 없음" },
+        bad: 42,
+      },
+    })
+    const config = loadConfig(project)
+    expect(config.permission).toEqual({
+      shell: { "git *": "allow" },
+      edit: { "*.md": "allow" },
+      websearch: "deny",
+      read: "deny",
+    })
+    expect(config.commands?.deploy).toEqual({
+      template: "Deploy $ARGUMENTS",
+      description: "배포",
+      agent: "developer",
+      model: undefined,
+      subtask: true,
+    })
+    expect(config.commands?.empty).toBeUndefined()
+    expect(config.commands?.bad).toBeUndefined()
+  })
+
   test(".opencode/opencode.json 도 읽고 잘못된 JSON/에이전트 항목은 무시한다", () => {
     const project = join(root, "project")
     write(join(project, ".opencode", "opencode.json"), {

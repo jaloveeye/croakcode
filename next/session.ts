@@ -107,6 +107,7 @@ import {
 } from "./agents"
 import { loadConfig } from "./config"
 import { instructionPrompt } from "./instructions"
+import { evaluatePermission, permissionRules } from "./permissions"
 import type { Inbound } from "./paths"
 
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
@@ -681,6 +682,19 @@ function createLineQueue(input: NodeJS.ReadableStream): LineQueue {
 export async function startSession(options: SessionOptions): Promise<Session> {
   const cwd = options.cwd ?? process.cwd()
   const config = loadConfig(cwd)
+  const configuredPermissions = permissionRules(config.permission)
+  /**
+   * opencode.json `permission` 판정. 설정이 없으면 null 이고, 에이전트 ask 규칙을 그대로 쓴다.
+   * deny 는 항상 막고, allow 는 에이전트 ask 보다 우선한다(업스트림의 세션 권한 병합과 같은 방향).
+   */
+  const permissionFor = (tool: string, args: Record<string, unknown>) =>
+    evaluatePermission(configuredPermissions, tool, args)
+  const wantsAsk = (agent: AgentDefinition, tool: string): boolean => {
+    if (agent.ask.includes(tool)) return true
+    if (tool === "shell" && agent.ask.includes("bash")) return true
+    if ((tool === "write" || tool === "apply_patch") && agent.ask.includes("edit")) return true
+    return false
+  }
   const token = randomUUID()
   let activeAgent: AgentDefinition
   try {
@@ -1013,7 +1027,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (!args || typeof args !== "object" || Array.isArray(args)) {
         return "오류: 도구 인자가 객체가 아니다"
       }
-      if (agent.ask.includes("mcp")) {
+      const decision = permissionFor("mcp", args) ?? permissionFor(name, args)
+      if (decision === "deny") return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      if (decision === "ask" || (decision === null && agent.ask.includes("mcp"))) {
         const answer = await askUser(
           `MCP 도구 '${mcpTool.exposedName}'(${mcpTool.server})를 실행할까?\n계속하려면 yes, 거부하려면 no:`,
         )
@@ -1028,6 +1044,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       } catch (error) {
         if (error instanceof McpError) return `오류: ${error.message}`
         return `오류: MCP 도구 실행 실패: ${(error as Error).message ?? "알 수 없는 오류"}`
+      }
+    }
+    // shell 은 실행 형식이 달라 자체 승인 문구를 쓰고, plan/question 은 도구 자체가 질문한다.
+    if (name !== "shell" && name !== "plan" && name !== "question") {
+      const decision = permissionFor(name, args)
+      if (decision === "deny") return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
+        const answer = await askUser(
+          `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
+        )
+        if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+          return `오류: 사용자가 ${name} 도구 실행을 거부했다`
+        }
       }
     }
     if (name === "plan") {
@@ -1200,7 +1229,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await grepTool(args.pattern, args.include, args.path)
     }
     if (name === "shell") {
-      return await shellTool(args.command, args.args)
+      return await shellTool(args.command, args.args, agent)
     }
     if (name === "apply_patch") {
       return await applyPatchTool(args.patchText)
@@ -1224,6 +1253,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         args = parsed as Record<string, unknown>
       } catch {
         return "오류: 도구 인자가 JSON이 아니다"
+      }
+      const decision = permissionFor(name, args)
+      if (decision === "deny") return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
+        const answer = await askUser(`도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`)
+        if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+          return `오류: 사용자가 ${name} 도구 실행을 거부했다`
+        }
       }
       const before = await runToolBefore(plugins, { tool: name, sessionID: inbox.info.id, callID: call.id }, args)
       if (before.error) return before.error
@@ -1577,7 +1614,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const shellTool = async (rawCommand: unknown, rawArgs: unknown): Promise<string> => {
+  const shellTool = async (
+    rawCommand: unknown,
+    rawArgs: unknown,
+    agent: AgentDefinition,
+  ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "shell")) return "오류: 로컬 정책이 shell 도구를 금지한다"
     let request: ReturnType<typeof validateShellRequest>
     try {
@@ -1586,8 +1627,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return `오류: ${(error as Error).message}`
     }
     const [command, ...args] = request.argv
+    const decision = permissionFor("shell", { command, args })
+    if (decision === "deny") return "오류: 설정 권한이 shell 도구를 금지한다"
+    // allow 는 허용목록 밖 명령도 승인 없이 실행한다. ask/에이전트 ask 는 허용목록도 다시 묻는다.
+    const needsApproval =
+      decision === "allow" ? false : decision === "ask" ? true : !request.allowlisted || wantsAsk(agent, "shell")
     // 승인 전에는 게이트 permit 을 만들지 않는다. 거부된 명령이 서명 permit 을 남기면 안 된다.
-    if (!request.allowlisted) {
+    if (needsApproval) {
       let answer: string
       try {
         answer = await askUser(

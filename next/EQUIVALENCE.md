@@ -49,7 +49,7 @@
 | `attach` | `attach <url> [--session <id>\|--continue] [--fork] [--dir <경로>] [--password <암호>] [--username <이름>] [--tui\|--no-tui]` — 실행 중인 서버 세션에 TUI/REPL로 붙고, 이력·프롬프트·세션 전환·목록·포크·todo·상태를 원격 API로 다룬다 | △ |
 | `export`, `import` | `export [id] [--sanitize] [--format v1\|v2]`, `import <file\|url>` (next/ JSON + upstream v2, 공유 URL; 중복 id는 거부) | △ |
 | `models` | `models [--format table\|json]` — `GET /v1/croak/models`의 별칭·화면 이름·추론 수준·한도, 실패 시 마지막 캐시 | ✅ |
-| `providers` | `providers list [--format table\|json]`, `providers login [--url <주소>] [--code <코드>] [--no-browser] [--json]`, `providers logout [--json]` (별칭 `auth`) — 게이트 자격 증명 파일·로그인 상태·환경 변수, PKCE 확인 코드 로그인 | △ 게이트 단일 공급자 |
+| `providers` | `providers list [--format table\|json]`, `providers login [--url <주소>] [--code <코드>] [--no-browser] [--json]`, `providers logout [--json]` (별칭 `auth`) — 게이트 자격 증명 파일·로그인 상태·환경 변수, PKCE 확인 코드 로그인. 모델 변형은 추론 수준(`/model <별칭> <수준>`, `/provider` variants)으로 노출 | △ 게이트 단일 공급자(의도적 범위) |
 | `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>`, 세션 `/mcp`·`/plugins` (MCP 서버 도구·리소스·프롬프트, 플러그인 로딩) | △ |
 | `github`, `pr` | `pr <번호> [--branch <이름>] [--no-session] [--agent <역할>] [--model <별칭>]` — `gh pr checkout`, cross-repo 포크 원격·추적, PR 본문 공유 URL import 후 재개. `github install [--path] [--command] [--force] [--stdout]` — 코멘트 트리거 워크플로 생성, `github run [--event] [--event-name] [--prompt] [--mentions] [--dry-run]` — `/croak`·`/oc`·`/opencode` 코멘트를 프롬프트로 실행 | △ GitHub App 토큰 교환·코멘트/PR 게시는 없음 |
 | `debug` | `debug paths/info/config/startup/skill`, `debug agent <역할>` (인증 없이 경로·환경·설정 요약·시작 시간·스킬/에이전트 정의 JSON) | △ |
@@ -278,6 +278,7 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 | `/logout`, `/whoami` | `/logout`, `/whoami`(계정·등급·규칙 표시) | ✅ |
 | 게이트 모드 + 서명 permit | permit-gated `read`·`lsp`(gate.ts) | △ 부분 |
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
+| 모델·variant | 게이트 모델 목록, `/model <별칭> <수준>`, `reasoning_effort`, `/provider`의 `variants` | △ 다중 공급자 없음(의도적 gate 범위) |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
 | 위임 런타임(Phase 4 전체: 감사·영속 태스크) | 경량 동기 `task`(깊이 3, 부모∩자식 도구, 한 턴 다중 task 병렬) | △ |
 | 에이전트 역할(`/agents`), task 위임 | `/agents [역할]`, `--agent`, `task`(역할 deny·permit·정책) | ✅ |
@@ -288,10 +289,11 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 
 | 항목 | `next/` 구현 | 상태 | 남은 차이 |
 |---|---|---|---|
-| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `provider` | △ | permission·command·공급자 인증은 별도 파일/미구현 |
+| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider` | △ | 공급자 인증은 CLI 전용, 다중 provider 설정 없음 |
 | 프로젝트 지시문 | cwd→루트의 `AGENTS.md`/`CLAUDE.md`, 전역 `dataDir` 지시문, `instructions` 추가 경로를 시스템 프롬프트에 연결 | △ | 조건부 규칙·중첩 우선순위·크기 초과 시 경고 없음 |
 | 커스텀 에이전트 | `.croakcode\|.opencode`의 `agent(s)/**/*.md` frontmatter(`description`, `mode`, `tools`, `deny`, `ask`) + 설정 `agent` 정의 | △ | 도구 표현·권한 세밀도, `agent create` CLI 없음 |
 | 셸 승인 | TUI/REPL, 서버 API, ACP `session/request_permission`, `run --yes` | △ | 영속 승인 규칙·전용 대화상자 없음 |
+| 설정 권한 | `permission`의 `allow`/`deny`/`ask`와 패턴 객체를 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용. `apply_patch`는 패치 경로별 규칙, 셸은 argv 문자열로 매칭. 선언 순서대로 마지막 일치 규칙이 이기고 규칙이 없으면 기존 에이전트 `ask`를 존중 | △ | 세션 중 규칙 변경·와일드카드 이외 정규식 없음 |
 
 설정은 뒤에 읽는 프로젝트 파일이 전역을 덮는다. 지시문은 64 KiB·16개 상한으로 읽고, 커스텀 에이전트는
 `.croakcode`/`.opencode` 파일을 먼저 읽은 뒤 설정 정의가 같은 이름을 덮는다. `run`은 `--agent`/`--model`이
@@ -312,7 +314,9 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 (깊이 4, 100개, 64KB 제한, 심볼릭 링크 제외). 같은 이름은 전역 → 프로젝트 → `CROAKCODE_COMMAND_PATH` 순으로
 덮어쓰며, `CROAKCODE_DISABLE_GLOBAL_COMMANDS=1`이면 전역을 건너뛴다. `CROAK_CONFIG_DIR`이 설정돼 있으면 그 디렉터리도
 전역 후보에 포함한다.
-프런트매터의 `description`·`agent`·`model`·`subtask`를 실행에 반영한다. `model`은 그 명령의 요청 본문
+`opencode.json`/`croakcode.json`의 `command` 설정도 같은 명령으로 읽는다. 설정 명령은 `template`이 필수이고
+`description`·`agent`·`model`·`subtask`를 받으며, 같은 이름의 파일 명령보다 우선한다(잘못된 이름은 무시).
+프런트매터와 설정의 `description`·`agent`·`model`·`subtask`를 실행에 반영한다. `model`은 그 명령의 요청 본문
 `model`로 보내고(형식이 틀리면 요청 전에 거부), `agent`는 인라인 실행 동안 현재 역할을 바꾼다.
 `subtask: true` 명령은 `agent`가 있으면 그 역할, 없으면 내장 `general` 하위 에이전트로 실행하며 결과를
 사용자 명령(확장된 프롬프트)과 어시스턴트 응답으로 대화 이력에 남긴다. 하위 실행도 게이트 permit·정책을
@@ -333,8 +337,17 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 요구하며 `/global/health`와 루트(`/`) UI만 인증 없이 연다. `POST /session/:id/message`와 `/prompt_async`는
 `text`와 이미지 `file` 파트(data URL, png/jpeg/gif/webp)를 받고, 프롬프트는 CLI와 같은 8 KiB, 이미지는
 메시지당 4개·개당 5 MiB로 제한한다. `POST /session/:id/abort`는 실행 중인 모델 요청과 대기 중인 셸 승인을 즉시 취소하고
-`true`를 돌려준다. `GET /permission?sessionID=`와 `POST /permission/:requestID/reply`로 셸 승인 요청을
+`true`를 돌려준다. `GET /permission?sessionID=`와 `POST /permission/:requestID/reply`로 도구 승인 요청을
 조회·응답하며, abort/stop/세션 종료 시 대기 요청은 거부로 정리한다. 서버가 시작된 cwd 밖 세션 생성은 거부한다.
+`GET /event`는 `server.connected`·`server.heartbeat`와 `session.updated`/`session.status`/`session.deleted`/
+`session.error`/`message.updated`/`permission.asked`를 SSE로 보낸다. 파일 API는 `GET /file?path=`,
+`GET /file/content?path=`, `GET /file/status`, 검색은 `GET /find?pattern=&include=`, `GET /find/file?query=`,
+`GET /find/symbol?query=`를 제공하며 cwd·비밀 경로·16 KiB 읽기 제한을 그대로 따른다. 공급자는
+`GET /provider`, `GET /provider/auth`, `POST /provider/:id/oauth/authorize`, `DELETE /auth/:id`를 제공하지만
+인증 저장은 `croakcode auth login` CLI만 지원한다. TUI 제어 경로(`/tui/*`)는 연결된 TUI가 없으면 `false` 또는 204다.
+v2 경로는 `GET /api/session`, `POST /api/session/:id/prompt`, `GET /api/session/:id/message|context`,
+`POST /api/session/:id/wait|compact`, `GET /api/model`, `GET /api/provider`를 제공한다. v2 메시지는 아직
+legacy `{info, parts}` 형태다.
 
 `web`은 같은 서버에 자체 포함 웹 UI를 붙인다. 루트(`/`)에서 세션 목록·검색·생성, 메시지/도구 결과 조회,
 프롬프트·이미지 파일 전송(선택 버튼·클립보드 붙여넣기, 미리보기·제거)을 제공하고, 브라우저에는 Basic 인증
@@ -407,7 +420,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
    `agent list`, `models`, `stats`, `db`, `completion` 완료. MCP 서버 일반화와 `.croakcode` 플러그인 로딩도 완료.
    `debug paths/info/config/startup/skill`·`debug agent`, `serve` 헤드리스 HTTP API, 자체 포함 `web` UI, 원격 `attach`, stdio `acp`까지 완료.
    이후 `providers`/`auth`, `pr`, `github install/run`, `serve` 실행 중단(abort)이 추가됐다.
-   남음: `upgrade`/`uninstall`/`generate`/`console`, `serve`의 공유, GitHub App 게시·다중 공급자.
+   남음: `upgrade`/`uninstall`/`generate`/`console`, `serve`의 공유, GitHub App 게시. 다중 공급자는 게이트 단일 공급자로 범위를 고정했다.
 
 대안: `next/`를 `upstream/`에 통합해 세션 메시징·TUI 기능만 기존 코어에 얹는 경로.
 이 경우 "동일 사용성"은 자연히 확보되고, `next/` 신규 기능은 이식 대상이 된다.

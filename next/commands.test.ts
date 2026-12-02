@@ -130,6 +130,32 @@ describe("commands", () => {
     expect(findCommand(root, "nul")).toBeUndefined()
     expect(findCommand(root, "linked")).toBeUndefined()
   })
+
+  test("croakcode.json command 항목을 읽고 파일 명령보다 우선한다", () => {
+    command("deploy", "file deploy")
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({
+        command: {
+          deploy: { template: "config deploy $ARGUMENTS", description: "설정 배포", agent: "developer" },
+          ship: { template: "Ship it", subtask: true },
+          bad: { description: "템플릿 없음" },
+          "../escape": { template: "nope" },
+        },
+      }),
+    )
+    const commands = discoverCommands(root)
+    const deploy = commands.find((item) => item.name === "deploy")!
+    expect(deploy.template).toBe("config deploy $ARGUMENTS")
+    expect(deploy.description).toBe("설정 배포")
+    expect(deploy.agent).toBe("developer")
+    expect(deploy.source).toBe("config")
+    expect(deploy.hints).toEqual(["$ARGUMENTS"])
+    expect(commands.find((item) => item.name === "ship")?.subtask).toBe(true)
+    expect(commands.find((item) => item.name === "bad")).toBeUndefined()
+    expect(commands.find((item) => item.name === "../escape")).toBeUndefined()
+    expect(commands.filter((item) => item.name === "deploy")).toHaveLength(1)
+  })
 })
 
 describe("expandCommand", () => {

@@ -20,7 +20,7 @@
 | 배포 대체 | 기존 `croakcode` 바이너리를 실제로 대체할 수 있는가 | 25~30% |
 
 **현재 한 줄 결론:** 표면 기능은 상당히 갖췄고 `run`·서버/ACP 셸 승인·지시문·커스텀 에이전트까지 연결했지만,
-파일 복구·통합 권한/명령 설정·다중 공급자·성숙한 TUI가 부족해 아직 **“부분 대체 시제품”** 단계다.
+파일 복구·자동 압축·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
 
 ## 1. 갱신 규칙 (필수)
 
@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-02 |
-| 기준 커밋 | `7bc4f1a` |
+| 기준 커밋 | `058fc3a` (문서) + 2026-12-02 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 515 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 530 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -67,8 +67,8 @@
 | 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | 한 턴 동기 위임, 깊이 3, 최대 4 병렬 | 부분 | 장기 실행·감사·재개·취소·백그라운드 없음 |
 | `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현 | 부분 | 세부 정책·UI 차이 |
 | 프로젝트 지시문 | `AGENTS.md`, `CLAUDE.md`, `config.instructions` 로드 | cwd→루트 `AGENTS.md`/`CLAUDE.md` + 전역 + `instructions` 추가 파일을 시스템 프롬프트에 연결 | 부분~동등 | 조건부/중첩 규칙 우선순위 없음 |
-| 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, provider 병합 | 부분 | permission/command 설정과 공급자 인증은 아직 분리 |
-| 공급자/모델 | 다중 공급자 인증·모델·변형(variant) | croak-gate 단일 공급자 + 플러그인 config 모델 | 부분 | Anthropic/OpenAI 등 임의 공급자 사용 불가 |
+| 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 인증·다중 provider 설정은 아직 분리 |
+| 공급자/모델 | 다중 공급자 인증·모델·변형(variant) | **게이트 단일 공급자로 범위를 고정**하고, 모델은 게이트 목록·플러그인 config, 변형은 `/model <별칭> <수준>`과 `reasoning_effort`, `/provider`의 `variants`로 지원 | 의도적 | Anthropic/OpenAI 등 임의 공급자 인증 없음(정책상 gate 범위) |
 
 ## 4. 도구(tool)
 
@@ -140,7 +140,7 @@
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
 | `/init`, `/review` | 내장 | 내장 + upstream 템플릿 | 부분~동등 | 템플릿을 `upstream`에서 import |
-| 사용자 `.md` 명령 | `.croakcode/command/**` | `.croakcode`·`.opencode` + 전역 | 부분~동등 | `opencode.json`의 `command` 설정은 없음 |
+| 사용자 `.md` 명령 | `.croakcode/command/**` | `.croakcode`·`.opencode` + 전역 + `opencode.json` `command` 설정(설정이 파일 명령보다 우선) | 부분~동등 | 설정 명령의 `agent`/`model`/`subtask` 실행 반영은 파일 명령과 동일 |
 | 명령 frontmatter | `agent/model/subtask` | 반영 | 부분~동등 | `model`/`agent`/`subtask` 동작 |
 | MCP 프롬프트 | `/<이름>` | `/<이름>` | 부분~동등 | 인자 매핑 정도 |
 | 스킬 명령 | 스킬을 명령으로 등록 | `/skills` 조회·`skill` 도구만 | 부분 | `/<스킬명>` 직접 실행 불가 |
@@ -201,7 +201,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션 목록/생성/상태/메시지/todo/fork/abort/셸 권한 조회·응답, health/config/path/agent/skill/models | 부분 | SSE 이벤트, 파일/검색, 공급자 인증, TUI 제어, v2 API 없음 |
+| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션·메시지·권한 조회/응답, health/config/path/agent/skill/models, SSE `/event`, `/file`·`/file/content`·`/file/status`, `/find`·`/find/file`·`/find/symbol`, `/provider`·`/provider/auth`·`/auth/:id`, `/tui/*`, v2 `/api/session`·`prompt`·`message`·`context`·`wait`·`compact`·`/api/model`·`/api/provider` | 부분~동등 | 파일/검색·SSE·TUI 제어는 구현, 공급자 인증 저장은 CLI 전용. v2 응답은 legacy 메시지 형태이고 TUI 브리지는 연결된 TUI가 없으면 `false`/204 |
 | `web` | 본격 웹 UI | 자체 포함 기본 UI | 부분 | 세션·메시지·이미지 전송 중심 |
 | `attach` | 원격 전체 TUI | TUI/REPL + 일부 명령 | 부분 | undo/redo/compact/이미지/승인 없음 |
 | `acp` | ACP 서버 | ACP 메서드 + `session/request_permission` 셸 승인 | 부분~동등 | 전용 승인 대화상자 없음 |
@@ -215,7 +215,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
 | gate 로그인/로그아웃/whoami | 있음 | PKCE, 토큰 자동 갱신 | 부분~동등 | gate 한정 |
-| 다중 공급자 인증 | 있음 | 없음 | 없음 | API 키/OAuth 공급자 인증 없음 |
+| 다중 공급자 인증 | 있음 | 없음(게이트 단일 공급자 범위 고정) | 의도적 | API 키/OAuth 공급자 인증 없음, 모델 변형은 추론 수준으로 지원 |
 | 정책(전역/세션 deny, 패턴) | 있음 | `deny`, `sessions[*]`, `prefix*`, `/agent-perm` | 부분~동등 | 세부 규칙 차이 |
 | 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 사용자 승인 뒤 permit | 부분 | 일반 도구 승인 UI·세밀한 영속 규칙 없음 |
 | 프로젝트 신뢰 옵트인 | 있음 | MCP/LSP/plugin trust env | 부분~동등 | — |
@@ -223,7 +223,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | 감사/관측 | 위임 감사 포함 | 경량 task만 | 부분 | 위임 감사·영속 태스크 없음 |
 | console/org | 있음 | 없음 | 없음 | 계정·조직 관리 없음 |
 
-보안은 오히려 `next/`가 더 보수적인 부분이 있다. 반면 **승인 UX와 다중 공급자**는 기존 대비 부족하다.
+보안은 오히려 `next/`가 더 보수적인 부분이 있다. 반면 **승인 UX**는 기존 대비 부족하고, 다중 공급자는 게이트 단일 공급자로 의도적으로 범위를 좁혔다.
 
 ## 11. 확장성
 
@@ -233,9 +233,9 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
 | 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 | 부분 | 훅 일부, `plugin` 설치 CLI 없음 |
 | 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` | 부분 | 명령 등록 없음 |
-| 사용자 명령 | config + `.md` | `.md` | 부분 | config 기반 명령 없음 |
+| 사용자 명령 | config + `.md` | `.md` + `croakcode.json`/`opencode.json` `command` | 부분~동등 | config 명령은 파일 명령보다 우선 |
 | 커스텀 에이전트 | config/`.md` | `.croakcode`/`.opencode` `agent(s)/**/*.md` + `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
-| 통합 설정 | `opencode.json` | `croakcode.json`/`opencode.json`에서 model·default_agent·instructions·agent·provider 병합 | 부분 | permission·command·공급자 인증은 아직 분리 |
+| 통합 설정 | `opencode.json` | `croakcode.json`/`opencode.json`에서 model·default_agent·instructions·agent·provider·permission·command 병합 | 부분~동등 | 공급자 인증은 CLI 전용 |
 
 ## 12. 배포 / 운영
 
@@ -257,8 +257,9 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 
 | 구분 | 항목 |
 |---|---|
-| 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스 |
-| 단순 미구현 | 자동 압축, 파일 revert, 전용 승인 대화상자, 통합 권한/명령 설정, 다중 공급자, TUI 대화상자/마크다운, 서버 SSE/파일 API, 7개 CLI 명령, 배포 전환 |
+| 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
+| 단순 미구현 | 자동 압축, 파일 revert, 전용 승인 대화상자, TUI 대화상자/마크다운, v2 API의 legacy 메시지 형태, 연결된 TUI 브리지, 7개 CLI 명령, 배포 전환 |
+| 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
 
@@ -267,9 +268,9 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 - [x] `shell` 일반화 + TUI/REPL 승인: 임의 argv, 허용목록 밖 사용자 승인, 승인 전 permit 미생성
 - [x] `shell` 승인 응답을 서버/ACP/`run` 비대화형에 연결: `/permission` API, ACP `session/request_permission`, `run --yes`
 - [x] `run`을 완전한 비대화형 에이전트로: 세션 도구·이력·`--format json`·첨부·모델/에이전트·`--yes`
-- [ ] 통합 설정 + 지시문 + 커스텀 에이전트: `AGENTS.md`/`CLAUDE.md`·`instructions`·`.md`/설정 에이전트는 연결, `opencode.json`급 permission/command 설정은 남음
-- [ ] 공급자/모델 동등: 다중 공급자 인증·모델·variant (또는 gate 단일 공급자 범위를 명시)
-- [ ] 서버 API 동등: SSE 이벤트·권한·파일/검색·공급자 인증·TUI 제어·v2 API
+- [x] 통합 설정 + 지시문 + 커스텀 에이전트: `AGENTS.md`/`CLAUDE.md`·`instructions`·`.md`/설정 에이전트, `opencode.json` `permission`/`command` 연결
+- [x] 공급자/모델 동등: gate 단일 공급자 범위를 명시하고 모델·추론 수준(variant)을 `/model`·`/models`·`/provider` variants로 지원
+- [ ] 서버 API 동등: SSE·권한·파일/검색·공급자 조회·TUI 제어·v2 세션/모델 경로 구현, v2 메시지 형태와 공급자 인증 저장·TUI 브리지는 남음
 - [x] 기본 진입 TUI: 인자 없이 `croakcode` 실행 시 TUI (TTY), 비TTY는 사용법
 
 ### P1 — 실사용 동등성
@@ -301,6 +302,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
 | 2026-12-02 | `fe58725` | 최초 작성: 실행 모델·도구·CLI·슬래시·세션·TUI·서버·인증·확장·배포 현황과 P0/P1/P2 로드맵 정리 | 문서 기록 기준 next 481 pass, 루트 179 pass, e2e TUI 통과(이 문서 작성 시 재실행하지 않음) |
+| 2026-12-02 | 작업 트리 | P0: `opencode.json` `permission`/`command` 연결(규칙 별칭·와일드카드·apply_patch 경로 추출, deny/ask/allow), 설정 명령 우선순위, 서버 SSE `/event`·파일/검색·공급자 조회/인증 삭제·TUI 제어·v2 세션/모델/공급자 경로와 세션 이벤트 발행. 공급자/모델은 gate 단일 공급자 범위와 추론 수준(variant) 지원을 문서화. 코드: `next/permissions.ts`, `next/config.ts`, `next/commands.ts`, `next/session.ts`, `next/server.ts` | `bun run test:next` 530 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | `7bc4f1a` | P0: `shell` 임의 argv 일반화와 TUI/REPL·서버 `/permission`·ACP `session/request_permission`·`run --yes` 승인(승인 전 permit 미생성), 무인자 TTY 기본 TUI 진입, `run` 세션 에이전트화(`--format json`·`--attach`·`--agent`·`--model`·`--yes`), `AGENTS.md`/`CLAUDE.md`·`instructions` 지시문, `.croakcode`/`.opencode`·설정 기반 커스텀 에이전트, `croakcode.json`/`opencode.json` 통합 설정 병합, 텍스트 XML 도구 호출 거부. 코드: `next/shell.ts`, `next/session.ts`, `next/cli.ts`, `next/server.ts`, `next/acp.ts`, `next/agents.ts`, `next/instructions.ts`, `next/config.ts`, `next/chat.ts` | `bun run test:next` 515 pass / 0 fail, `bun run test:e2e-tui` 전체 통과, `bun run build:next` 통과 |
 
 ## 17. 근거 지도

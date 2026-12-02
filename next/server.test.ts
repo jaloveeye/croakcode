@@ -562,3 +562,125 @@ describe("serve API", () => {
     expect(invalid.status).toBe(400)
   })
 })
+
+describe("serve API 동등 표면", () => {
+  test("provider 목록·인증 경로를 제공한다", async () => {
+    const models = [{ id: "croak", display: "Croak", levels: ["low"], default: "low" }]
+    const server = await serve({ gate: withModelList(textGate("응답"), models) })
+
+    const list = (await (await request(server, "/provider")).json()) as Json
+    expect(list.default).toEqual({ "litellm-head": "croak" })
+    expect((list.all as Json[])[0]).toMatchObject({ id: "litellm-head", name: "croak-gate" })
+
+    const auth = (await (await request(server, "/provider/auth")).json()) as Json
+    expect(auth["litellm-head"]).toEqual([{ type: "oauth", label: "croak-gate 로그인" }])
+
+    const deleted = await request(server, "/auth/litellm-head", "DELETE")
+    expect(deleted.status).toBe(200)
+    expect(await deleted.json()).toBe(true)
+
+    const missing = await request(server, "/auth/unknown", "DELETE")
+    expect(missing.status).toBe(404)
+  })
+
+  test("파일·검색 경로가 목록, 내용, grep, 파일명 검색을 돌려준다", async () => {
+    mkdirSync(join(root, "src"))
+    writeFileSync(join(root, "src", "server.ts"), "export const answer = 42\n")
+    writeFileSync(join(root, "README.md"), "# croak\n")
+    const server = await serve()
+
+    const nodes = (await (await request(server, "/file?path=.")).json()) as Json[]
+    expect(nodes.map((node) => node.name)).toContain("src")
+    expect(nodes.find((node) => node.name === "src")?.type).toBe("directory")
+
+    const nested = (await (await request(server, "/file?path=src")).json()) as Json[]
+    expect(nested[0]).toMatchObject({ name: "server.ts", path: "src/server.ts", type: "file" })
+
+    const content = (await (await request(server, "/file/content?path=src/server.ts")).json()) as Json
+    expect(content).toMatchObject({ type: "text", content: "export const answer = 42\n" })
+
+    const found = (await (await request(server, "/find?pattern=answer&include=*.ts")).json()) as Json[]
+    expect(found[0]).toMatchObject({ path: "src/server.ts", line_number: 1 })
+
+    const files = (await (await request(server, "/find/file?query=server")).json()) as string[]
+    expect(files).toContain("src/server.ts")
+
+    expect(await (await request(server, "/find/symbol?query=answer")).json()).toEqual([])
+    expect(await (await request(server, "/file/status")).json()).toEqual([])
+
+    const escape = await request(server, "/file/content?path=../../etc/passwd")
+    expect(escape.status).toBe(400)
+  })
+
+  test("SSE는 연결과 세션 갱신 이벤트를 보낸다", async () => {
+    const server = await serve()
+    const controller = new AbortController()
+    const response = await fetch(server.url + "/event", { signal: controller.signal })
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toContain("text/event-stream")
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    const next = async (needle: string): Promise<string> => {
+      for (let i = 0; i < 200; i++) {
+        if (buffer.includes(needle)) return buffer
+        const chunk = await reader.read()
+        if (chunk.done) break
+        buffer += decoder.decode(chunk.value, { stream: true })
+      }
+      throw new Error(`이벤트를 받지 못했다: ${needle}\n${buffer}`)
+    }
+    await next("server.connected")
+    const created = await createSession(server, { title: "SSE" })
+    const seen = await next("session.updated")
+    expect(seen).toContain(created.id as string)
+    controller.abort()
+  })
+
+  test("v2 세션·모델·공급자 경로가 동작한다", async () => {
+    const models = [{ id: "croak", display: "Croak", levels: ["low"], default: "low" }]
+    const server = await serve({ gate: withModelList(textGate("v2 응답"), models) })
+    const created = await createSession(server, { title: "v2" })
+    const id = created.id as string
+
+    const prompt = await request(server, `/api/session/${id}/prompt`, "POST", {
+      prompt: { parts: [{ type: "text", text: "안녕" }] },
+    })
+    expect(prompt.status).toBe(200)
+    expect(((await prompt.json()) as Json).info).toMatchObject({ role: "assistant" })
+
+    const messages = (await (await request(server, `/api/session/${id}/message`)).json()) as Json
+    expect(messages.cursor).toEqual({})
+    expect((messages.items as Json[]).length).toBe(2)
+
+    const context = (await (await request(server, `/api/session/${id}/context`)).json()) as Json[]
+    expect(context.map((item) => (item.info as Json).role)).toEqual(["user", "assistant"])
+
+    const list = (await (await request(server, "/api/session")).json()) as Json
+    expect((list.items as Json[]).map((item) => item.id)).toContain(id)
+    expect(list.cursor).toEqual({})
+
+    const wait = await request(server, `/api/session/${id}/wait`, "POST")
+    expect(wait.status).toBe(204)
+    const compact = await request(server, `/api/session/${id}/compact`, "POST")
+    expect(compact.status).toBe(204)
+
+    const v2Models = (await (await request(server, "/api/model")).json()) as Json
+    expect((v2Models.models as Json[])[0]).toMatchObject({ id: "croak" })
+    const v2Provider = (await (await request(server, "/api/provider")).json()) as Json[]
+    expect(v2Provider[0]).toMatchObject({ id: "litellm-head", name: "croak-gate" })
+    expect(await (await request(server, "/api/provider/litellm-head")).json()).toMatchObject({ id: "litellm-head" })
+    expect((await request(server, "/api/provider/other")).status).toBe(404)
+  })
+
+  test("TUI 제어 경로는 연결된 TUI가 없으면 false 또는 204다", async () => {
+    const server = await serve()
+    const append = await request(server, "/tui/append-prompt", "POST", { text: "안녕" })
+    expect(append.status).toBe(200)
+    expect(await append.json()).toBe(false)
+    const toast = await request(server, "/tui/show-toast", "POST", { message: "hi" })
+    expect(await toast.json()).toBe(false)
+    const next = await request(server, "/tui/control/next")
+    expect(next.status).toBe(204)
+  })
+})

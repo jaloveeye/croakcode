@@ -1,8 +1,11 @@
+import { spawnSync } from "node:child_process"
 import { randomUUID, timingSafeEqual } from "node:crypto"
-import { resolve } from "node:path"
+import { readdirSync } from "node:fs"
+import { join, relative, resolve } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { listAgents, resolveAgent } from "./agents"
-import { authUrl, sessionFile } from "./auth"
+import { authUrl, clear as clearAuthSession, load as loadAuthSession, sessionFile } from "./auth"
+import { deniedPath, readFileBounded, SafeError, validateReadTarget } from "./fsafe"
 import { openGate, type Gate } from "./gate"
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, sniffImageMime, type ImageAttachment } from "./image"
 import { listModels } from "./models"
@@ -14,6 +17,7 @@ import {
   repoCacheDir,
   socketDir,
 } from "./paths"
+import { findFiles, grepFiles } from "./scan"
 import { loadSettings, saveSettings } from "./settings"
 import { discoverSkills } from "./skills"
 import {
@@ -316,18 +320,147 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   const lastErrors = new Map<string, string>()
   const approvals = new Map<
     string,
-    { id: string; sessionID: string; prompt: string; createdAt: number; resolve: (answer: string) => void }
+    {
+      id: string
+      sessionID: string
+      permission: string
+      prompt: string
+      createdAt: number
+      resolve: (answer: string) => void
+    }
   >()
+  const approvalPermission = (prompt: string): string => {
+    if (prompt.startsWith("shell 승인 필요")) return "shell"
+    if (prompt.startsWith("MCP 도구")) return "mcp"
+    const tool = /^도구 '([^']+)'/.exec(prompt)
+    if (tool) return tool[1] as string
+    return "unknown"
+  }
+
+  type EventClient = {
+    controller: ReadableStreamDefaultController<Uint8Array>
+    heartbeat: ReturnType<typeof setInterval>
+  }
+  const eventClients = new Set<EventClient>()
+  const encoder = new TextEncoder()
+  const encodeEvent = (type: string, properties: Record<string, unknown> = {}) =>
+    encoder.encode(
+      `event: message\ndata: ${JSON.stringify({ id: `evt_${randomUUID().replace(/-/g, "")}`, type, properties })}\n\n`,
+    )
+  const publish = (type: string, properties: Record<string, unknown> = {}) => {
+    if (eventClients.size === 0) return
+    const data = encodeEvent(type, properties)
+    for (const client of eventClients) {
+      try {
+        client.controller.enqueue(data)
+      } catch {
+        clearInterval(client.heartbeat)
+        eventClients.delete(client)
+      }
+    }
+  }
+  const publishSession = (id: string) => {
+    const info = historyInfo(id)
+    if (info) publish("session.updated", { info })
+  }
+
+  const approve = (requestID: string, answer: string) => {
+    const approval = approvals.get(requestID)
+    if (!approval) return false
+    approvals.delete(requestID)
+    approval.resolve(answer)
+    publish("permission.replied", {
+      sessionID: approval.sessionID,
+      requestID,
+      reply: answer === "y" ? "once" : "reject",
+    })
+    return true
+  }
 
   const settleApprovals = (sessionID: string, answer: string): number => {
     let settled = 0
     for (const [id, approval] of approvals) {
       if (approval.sessionID !== sessionID) continue
-      approvals.delete(id)
-      approval.resolve(answer)
+      approve(id, answer)
       settled += 1
     }
     return settled
+  }
+
+  const providerID = "litellm-head"
+  const authSession = () => {
+    try {
+      return loadAuthSession()
+    } catch {
+      return null
+    }
+  }
+  const providerModels = async (): Promise<Record<string, Record<string, unknown>>> => {
+    try {
+      const { models } = await listModels(gate ?? openGate())
+      return Object.fromEntries(
+        models.map((model) => [
+          model.id,
+          {
+            id: model.id,
+            name: model.display,
+            variants: Object.fromEntries(model.levels.map((level) => [level, { level }])),
+            limit: model.limits ?? {},
+            cost: model.cost ?? {},
+          },
+        ]),
+      )
+    } catch {
+      return {}
+    }
+  }
+  const providerList = async (): Promise<Record<string, unknown>> => {
+    const models = await providerModels()
+    const info = {
+      id: providerID,
+      name: "croak-gate",
+      source: "custom",
+      env: [],
+      options: { baseURL: authUrl() ?? "croak-gate" },
+      models,
+    }
+    return {
+      all: [info],
+      default: Object.keys(models).length > 0 ? { [providerID]: Object.keys(models)[0] } : {},
+      connected: authSession() ? [providerID] : [],
+    }
+  }
+
+  const safe = <T>(operation: () => T): T => {
+    try {
+      return operation()
+    } catch (error) {
+      if (error instanceof SafeError) throw new ServerError(400, error.code, error.message)
+      throw error
+    }
+  }
+
+  const fileNodes = (absolute: string): Array<Record<string, unknown>> => {
+    const nodes: Array<Record<string, unknown>> = []
+    let entries
+    try {
+      entries = readdirSync(absolute, { withFileTypes: true })
+    } catch {
+      throw new ServerError(400, "file_read_failed", "디렉터리를 읽을 수 없다")
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      if (deniedPath(entry.name)) continue
+      const path = relative(cwd, join(absolute, entry.name)).split("\\").join("/")
+      nodes.push({
+        name: entry.name,
+        path: path || entry.name,
+        absolute: join(absolute, entry.name),
+        type: entry.isDirectory() ? "directory" : "file",
+        ignored: false,
+      })
+    }
+    return nodes.sort((a, b) => String(a.name).localeCompare(String(b.name)))
   }
 
   const output = new Writable({
@@ -367,29 +500,53 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         agent,
         model,
         ask: async (prompt) => {
-          if (!prompt.startsWith("shell 승인 필요")) return ""
           return new Promise<string>((resolve) => {
             const requestID = `per_${randomUUID().replace(/-/g, "").slice(0, 16)}`
+            const permission = approvalPermission(prompt)
             approvals.set(requestID, {
               id: requestID,
               sessionID: id,
+              permission,
               prompt,
               createdAt: Date.now(),
               resolve,
             })
+            publish("permission.asked", {
+              id: requestID,
+              sessionID: id,
+              permission,
+              title: prompt,
+              createdAt: Date.now(),
+            })
           })
         },
-        onAppend: (message) => store.persist(message),
-        onReplace: (messages, reason) => store.replace(messages, reason),
-        onAgent: (name) => store.setAgent(name),
+        onAppend: (message) => {
+          store.persist(message)
+          publish("message.updated", { sessionID: id, info: message })
+        },
+        onReplace: (messages, reason) => {
+          store.replace(messages, reason)
+          publish("session.updated", { info: historyInfo(id) })
+        },
+        onAgent: (name) => {
+          store.setAgent(name)
+          publishSession(id)
+        },
       })
       aborters.set(id, () => session?.abort() ?? false)
       if (cancelRequested.delete(id)) session.abort()
       if (input.images.length > 0) session.attach(input.images)
       await session.handleLine(input.text)
       store.setStatus("idle")
+      publishSession(id)
     } catch (error) {
       store.setStatus("error")
+      publishSession(id)
+      publish("session.status", { sessionID: id, status: { type: "idle" } })
+      publish("session.error", {
+        sessionID: id,
+        error: error instanceof Error ? error.message : String(error),
+      })
       throw error
     } finally {
       aborters.delete(id)
@@ -408,6 +565,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   ): Promise<Array<Record<string, unknown>>> => {
     if (active.has(id)) throw new ServerError(409, "session_busy", "세션이 이미 실행 중이다")
     lastErrors.delete(id)
+    publish("session.status", { sessionID: id, status: { type: "busy" } })
     const promise = runPrompt(id, input, body)
     active.set(id, promise)
     void promise
@@ -466,9 +624,16 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               "/global/health",
               "/global/config",
               "/path",
+              "/event",
               "/agent",
               "/skill",
               "/models",
+              "/provider",
+              "/provider/auth",
+              "/file",
+              "/file/content",
+              "/find",
+              "/find/file",
               "/session",
               "/session/status",
               "/session/:id",
@@ -478,12 +643,66 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               "/session/:id/fork",
               "/permission",
               "/permission/:requestID/reply",
+              "/tui/append-prompt",
+              "/tui/submit-prompt",
+              "/tui/clear-prompt",
+              "/tui/execute-command",
+              "/tui/show-toast",
+              "/tui/control/next",
+              "/tui/control/response",
+              "/api/session",
+              "/api/session/:id/prompt",
+              "/api/session/:id/message",
+              "/api/model",
+              "/api/provider",
             ],
           })
         }
 
         if (path === "/global/health" && request.method === "GET") {
           return respond({ healthy: true, version: options.version, pid: process.pid })
+        }
+
+        if (path === "/event" && request.method === "GET") {
+          let client: EventClient | null = null
+          const cleanup = () => {
+            if (!client) return
+            clearInterval(client.heartbeat)
+            eventClients.delete(client)
+            client = null
+          }
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              client = {
+                controller,
+                heartbeat: setInterval(() => {
+                  try {
+                    controller.enqueue(encodeEvent("server.heartbeat"))
+                  } catch {
+                    cleanup()
+                  }
+                }, 10_000),
+              }
+              eventClients.add(client)
+              controller.enqueue(encodeEvent("server.connected"))
+              request.signal.addEventListener("abort", cleanup, { once: true })
+            },
+            cancel() {
+              cleanup()
+            },
+          })
+          return withCors(
+            new Response(stream, {
+              headers: {
+                "content-type": "text/event-stream; charset=utf-8",
+                "cache-control": "no-cache, no-transform",
+                connection: "keep-alive",
+                "x-accel-buffering": "no",
+              },
+            }),
+            origin,
+            cors,
+          )
         }
 
         if (path === "/global/config" && request.method === "GET") {
@@ -537,6 +756,217 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           }
         }
 
+        if (path === "/provider" && request.method === "GET") return respond(await providerList())
+
+        if (path === "/provider/auth" && request.method === "GET") {
+          return respond({ [providerID]: [{ type: "oauth", label: "croak-gate 로그인" }] })
+        }
+
+        const providerOAuth = /^\/provider\/([^/]+)\/oauth\/(authorize|callback)$/.exec(path)
+        if (providerOAuth && request.method === "POST") {
+          const id = decodePart(providerOAuth[1] as string)
+          if (id !== providerID && id !== "croak" && id !== "croak-gate") {
+            throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
+          }
+          if (providerOAuth[2] === "callback") {
+            throw new ServerError(
+              400,
+              "provider_auth_unsupported",
+              "OAuth 콜백은 서버 API가 아니라 `croakcode auth login`에서 처리한다",
+            )
+          }
+          const url = authUrl()
+          if (!url) throw new ServerError(400, "provider_auth_unavailable", "CROAK_AUTH_URL 이 설정되지 않았다")
+          return respond({ url, method: "auto", instructions: "croakcode auth login 으로 로그인한다" })
+        }
+
+        const providerAuth = /^\/auth\/([^/]+)$/.exec(path)
+        if (providerAuth) {
+          const id = decodePart(providerAuth[1] as string)
+          if (id !== providerID && id !== "croak" && id !== "croak-gate") {
+            throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
+          }
+          if (request.method === "PUT") {
+            throw new ServerError(
+              400,
+              "provider_auth_unsupported",
+              "croak-gate API 키는 서버 API로 저장하지 않는다. `croakcode auth login`을 써라",
+            )
+          }
+          if (request.method === "DELETE") {
+            clearAuthSession()
+            return respond(true)
+          }
+        }
+
+        if (path === "/file" && request.method === "GET") {
+          const raw = url.searchParams.get("path") ?? "."
+          const abs = safe(() => validateReadTarget(cwd, raw))
+          return respond(fileNodes(abs))
+        }
+
+        if (path === "/file/content" && request.method === "GET") {
+          const raw = url.searchParams.get("path")
+          if (!raw) throw new ServerError(400, "path_invalid", "path 파라미터가 필요하다")
+          const abs = safe(() => validateReadTarget(cwd, raw))
+          const content = safe(() => readFileBounded(abs))
+          return respond({ type: "text", content })
+        }
+
+        if (path === "/file/status" && request.method === "GET") {
+          const result = spawnSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" })
+          if (result.status !== 0) return respond([])
+          const files = String(result.stdout)
+            .split("\n")
+            .map((line) => line.trimEnd())
+            .filter(Boolean)
+            .map((line) => {
+              const code = line.slice(0, 2)
+              const file = line.slice(3).split(" -> ").at(-1) ?? line.slice(3)
+              return {
+                path: file,
+                added: 0,
+                removed: 0,
+                status: code.includes("?") ? "added" : code.includes("D") ? "deleted" : "modified",
+              }
+            })
+          return respond(files)
+        }
+
+        if (path === "/find" && request.method === "GET") {
+          const pattern = url.searchParams.get("pattern") ?? ""
+          const rawInclude = url.searchParams.get("include") ?? undefined
+          const include = rawInclude && !rawInclude.includes("/") ? `**/${rawInclude}` : rawInclude
+          const result = safe(() => grepFiles(cwd, pattern, include))
+          return respond(
+            result.hits.map((hit) => ({
+              path: hit.file,
+              lines: { text: hit.text },
+              line_number: hit.line,
+              absolute_offset: 0,
+              submatches: [{ match: { text: pattern }, start: 0, end: 0 }],
+            })),
+          )
+        }
+
+        if (path === "/find/file" && request.method === "GET") {
+          const query = (url.searchParams.get("query") ?? "").trim()
+          if (!query) throw new ServerError(400, "query_invalid", "query 파라미터가 필요하다")
+          const limit = parseLimit(url.searchParams.get("limit"), 50, MAX_LIST_LIMIT)
+          const pattern = /[*?]/.test(query) ? query : `**/*${query}*`
+          const result = safe(() => findFiles(cwd, pattern))
+          return respond(result.files.slice(0, limit))
+        }
+
+        if (path === "/find/symbol" && request.method === "GET") return respond([])
+
+        if (path === "/api/model" && request.method === "GET") {
+          try {
+            return respond(await listModels(gate ?? openGate()))
+          } catch (error) {
+            throw new ServerError(503, "models_unavailable", (error as Error).message)
+          }
+        }
+
+        if (path === "/api/provider" && request.method === "GET") {
+          const list = await providerList()
+          const all = list.all as Array<Record<string, unknown>>
+          return respond(
+            all.map((provider) => ({
+              id: provider.id,
+              name: provider.name,
+              enabled: authSession() ? { via: "account", service: "croak-gate" } : false,
+              env: provider.env,
+              endpoint: { type: "unknown" },
+              options: provider.options,
+            })),
+          )
+        }
+
+        const v2Provider = /^\/api\/provider\/([^/]+)$/.exec(path)
+        if (v2Provider && request.method === "GET") {
+          const id = decodePart(v2Provider[1] as string)
+          if (id !== providerID) throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
+          return respond({
+            id: providerID,
+            name: "croak-gate",
+            enabled: authSession() ? { via: "account", service: "croak-gate" } : false,
+            env: [],
+            endpoint: { type: "unknown" },
+            options: { baseURL: authUrl() ?? "croak-gate" },
+          })
+        }
+
+        if (path === "/api/session" && request.method === "GET") {
+          const limit = parseLimit(url.searchParams.get("limit"), 50, MAX_LIST_LIMIT)
+          const order = url.searchParams.get("order") === "asc" ? "asc" : "desc"
+          const search = (url.searchParams.get("search") ?? "").trim().toLowerCase()
+          const directory = url.searchParams.get("path") ?? ""
+          const items: Array<Record<string, unknown>> = []
+          for (const row of listHistory(MAX_LIST_LIMIT * 5)) {
+            if (directory && resolve(row.cwd) !== resolve(cwd, directory)) continue
+            if (search && !`${row.id} ${row.cwd}`.toLowerCase().includes(search)) continue
+            const info = exportHistoryV2(row.id)?.info
+            if (info) items.push(info)
+          }
+          if (order === "asc") items.reverse()
+          return respond({ items: items.slice(0, limit), cursor: {} })
+        }
+
+        const v2Session = /^\/api\/session\/([^/]+)\/(prompt|message|context|wait|compact)$/.exec(path)
+        if (v2Session) {
+          const id = decodePart(v2Session[1] as string)
+          const action = v2Session[2]
+          if (action === "message" || action === "context") {
+            if (request.method !== "GET") return fail(405, "method_not_allowed", "GET 만 허용된다")
+            const limit = parseLimit(url.searchParams.get("limit"), 50, MAX_LIST_LIMIT * 5)
+            const order = url.searchParams.get("order") === "asc" ? "asc" : "desc"
+            const messages = historyMessages(id)
+            const ordered = order === "asc" ? messages : [...messages].reverse()
+            const items = ordered.slice(0, limit)
+            return respond(action === "context" ? (order === "asc" ? items : items.reverse()) : { items, cursor: {} })
+          }
+          if (request.method !== "POST") return fail(405, "method_not_allowed", "POST 만 허용된다")
+          if (action === "wait") {
+            const running = active.get(id)
+            if (running) await running.catch(() => {})
+            return withCors(new Response(null, { status: 204 }), origin, cors)
+          }
+          if (action === "compact") return withCors(new Response(null, { status: 204 }), origin, cors)
+          const body = await readJson(request)
+          const prompt = body.prompt
+          let text = ""
+          if (typeof prompt === "string") text = prompt
+          else if (prompt && typeof prompt === "object" && !Array.isArray(prompt)) {
+            const record = prompt as Record<string, unknown>
+            if (typeof record.text === "string") text = record.text
+            else if (Array.isArray(record.parts)) {
+              text = record.parts
+                .map((part) =>
+                  part && typeof part === "object" && (part as Record<string, unknown>).type === "text"
+                    ? String((part as Record<string, unknown>).text ?? "")
+                    : "",
+                )
+                .filter(Boolean)
+                .join("\n")
+            }
+          }
+          if (!text.trim()) throw new ServerError(400, "prompt_invalid", "prompt 가 비어 있다")
+          if (Buffer.byteLength(text, "utf8") > MAX_PROMPT_BYTES) {
+            throw new ServerError(413, "prompt_too_large", "프롬프트가 너무 크다")
+          }
+          const created = await startRun(id, { text, images: [] }, body)
+          return respond(created.at(-1) ?? null)
+        }
+
+        const tuiAction = /^\/tui\/(append-prompt|submit-prompt|clear-prompt|execute-command|show-toast|publish|select-session|open-help|open-sessions|open-themes|open-models|control\/response)$/.exec(
+          path,
+        )
+        if (tuiAction && request.method === "POST") return respond(false)
+        if (path === "/tui/control/next" && request.method === "GET") {
+          return withCors(new Response(null, { status: 204 }), origin, cors)
+        }
+
         if (path === "/session" && request.method === "GET") {
           const limit = parseLimit(url.searchParams.get("limit"), 20, MAX_LIST_LIMIT)
           const search = (url.searchParams.get("search") ?? "").trim().toLowerCase()
@@ -565,7 +995,9 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           } finally {
             store.close()
           }
-          return respond(historyInfo(store.id), 201)
+          const info = historyInfo(store.id)
+          if (info) publish("session.updated", { info })
+          return respond(info, 201)
         }
 
         if (path === "/session/status" && request.method === "GET") {
@@ -588,7 +1020,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               .map((approval) => ({
                 id: approval.id,
                 sessionID: approval.sessionID,
-                permission: "shell",
+                permission: approval.permission,
                 title: approval.prompt,
                 createdAt: approval.createdAt,
               })),
@@ -621,8 +1053,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           } else {
             throw new ServerError(400, "invalid_permission_reply", "reply 문자열이나 approved 불리언이 필요하다")
           }
-          approvals.delete(requestID)
-          approval.resolve(answer)
+          approve(requestID, answer)
           return respond({ ok: true, requestID, sessionID: approval.sessionID })
         }
 
@@ -635,7 +1066,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               .map((approval) => ({
                 id: approval.id,
                 sessionID: approval.sessionID,
-                permission: "shell",
+                permission: approval.permission,
                 title: approval.prompt,
                 createdAt: approval.createdAt,
               })),
@@ -715,7 +1146,9 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           if (active.has(id)) throw new ServerError(409, "session_busy", "실행 중인 세션은 포크할 수 없다")
           try {
             const forked = forkHistory(id, cwd, undefined, at as number | undefined)
-            return respond(historyInfo(forked.id), 201)
+            const info = historyInfo(forked.id)
+            if (info) publish("session.updated", { info })
+            return respond(info, 201)
           } catch (error) {
             const message = (error as Error).message
             if (message === "history_not_found") {
@@ -735,6 +1168,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           const stop = aborters.get(id)
           if (stop) stop()
           else if (active.has(id)) cancelRequested.add(id)
+          publish("session.status", { sessionID: id, status: { type: "idle" } })
           return respond(true)
         }
 
@@ -744,6 +1178,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           if (request.method === "GET") return respond(historyInfo(id))
           if (request.method === "DELETE") {
             if (active.has(id)) throw new ServerError(409, "session_busy", "실행 중인 세션은 삭제할 수 없다")
+            publish("session.deleted", { sessionID: id })
             return respond(deleteHistory(id))
           }
         }

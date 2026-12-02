@@ -3,8 +3,9 @@ import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, relative } from "node:path"
 import INITIALIZE_TEMPLATE from "../upstream/packages/opencode/src/command/template/initialize.txt"
 import REVIEW_TEMPLATE from "../upstream/packages/opencode/src/command/template/review.txt"
+import { loadConfig, type ConfigCommand } from "./config"
 
-export type CommandSource = "builtin" | "global" | "project"
+export type CommandSource = "builtin" | "global" | "project" | "config"
 
 export type Command = {
   name: string
@@ -179,6 +180,21 @@ function walk(dir: string, source: CommandSource, out: Command[], depth = 0, bas
   }
 }
 
+function configCommand(name: string, spec: ConfigCommand): Command | null {
+  const template = spec.template.trim()
+  if (!template) return null
+  return {
+    name,
+    description: spec.description?.trim() ?? "",
+    template,
+    agent: spec.agent,
+    model: spec.model,
+    subtask: spec.subtask,
+    hints: commandHints(template),
+    source: "config",
+  }
+}
+
 /** 프로젝트·전역 설정에서 슬래시 명령을 찾는다. 나중에 찾은 명령이 같은 이름을 덮어쓴다. */
 export function discoverCommands(cwd: string): Command[] {
   const commands = new Map<string, Command>()
@@ -208,6 +224,14 @@ export function discoverCommands(cwd: string): Command[] {
     const found: Command[] = []
     walk(root.path, root.source, found)
     for (const command of found) commands.set(command.name, command)
+  }
+
+  // opencode.json `command` 항목이 파일 명령보다 우선한다. template 이 있는 항목만 인정한다.
+  const configured = loadConfig(cwd).commands ?? {}
+  for (const [name, spec] of Object.entries(configured)) {
+    if (!validName(name)) continue
+    const command = configCommand(name, spec)
+    if (command) commands.set(name, command)
   }
   return Array.from(commands.values()).sort((a, b) => a.name.localeCompare(b.name))
 }

@@ -4,6 +4,9 @@ import { dataDir } from "./paths"
 
 const MAX_CONFIG_BYTES = 512 * 1024
 
+export type PermissionAction = "allow" | "deny" | "ask"
+export type PermissionRule = PermissionAction | Record<string, PermissionAction>
+
 export type ConfigAgent = {
   description?: string
   mode?: string
@@ -11,6 +14,15 @@ export type ConfigAgent = {
   deny?: string[]
   ask?: string[]
   tools?: string[]
+}
+
+/** opencode.json `command` 항목. template 이 있는 항목만 명령으로 등록한다. */
+export type ConfigCommand = {
+  template: string
+  description?: string
+  agent?: string
+  model?: string
+  subtask?: boolean
 }
 
 export type CroakConfig = {
@@ -22,6 +34,10 @@ export type CroakConfig = {
   instructions?: string[]
   /** 설정 파일에서 정의한 에이전트. */
   agents?: Record<string, ConfigAgent>
+  /** 도구별 권한 규칙. opencode.json `permission` 과 같은 모양이다. */
+  permission?: Record<string, PermissionRule>
+  /** 설정 파일에서 정의한 슬래시 명령. */
+  commands?: Record<string, ConfigCommand>
   /** 공급자 설정(게이트 범위에서는 참고용). */
   provider?: Record<string, unknown>
 }
@@ -65,6 +81,54 @@ function configAgent(value: unknown): ConfigAgent | null {
   }
 }
 
+function action(value: unknown): PermissionAction | null {
+  return value === "allow" || value === "deny" || value === "ask" ? value : null
+}
+
+/** 문자열 축약(`"ask"`)과 패턴 객체(`{"git *": "allow"}`)를 모두 받는다. */
+function permissionRule(value: unknown): PermissionRule | null {
+  const single = action(value)
+  if (single) return single
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const rule: Record<string, PermissionAction> = {}
+  for (const [pattern, raw] of Object.entries(value as Record<string, unknown>)) {
+    const parsed = action(raw)
+    if (!parsed || !pattern.trim()) continue
+    rule[pattern] = parsed
+  }
+  return Object.keys(rule).length > 0 ? rule : null
+}
+
+function mergePermission(
+  base: Record<string, PermissionRule> | undefined,
+  raw: unknown,
+): Record<string, PermissionRule> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base
+  const next = { ...(base ?? {}) }
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key.trim()) continue
+    const parsed = permissionRule(value)
+    if (!parsed) continue
+    const previous = next[key]
+    if (typeof parsed === "object" && typeof previous === "object") next[key] = { ...previous, ...parsed }
+    else next[key] = parsed
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+function configCommand(value: unknown): ConfigCommand | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  if (typeof record.template !== "string" || !record.template.trim()) return null
+  return {
+    template: record.template,
+    description: typeof record.description === "string" ? record.description : undefined,
+    agent: typeof record.agent === "string" ? record.agent.trim() || undefined : undefined,
+    model: typeof record.model === "string" ? record.model.trim() || undefined : undefined,
+    subtask: typeof record.subtask === "boolean" ? record.subtask : undefined,
+  }
+}
+
 function merge(base: CroakConfig, file: string): CroakConfig {
   const raw = readObject(file)
   if (!raw) return base
@@ -83,6 +147,16 @@ function merge(base: CroakConfig, file: string): CroakConfig {
       if (!name.trim()) continue
       const parsed = configAgent(value)
       if (parsed) next.agents[name] = parsed
+    }
+  }
+  const permission = mergePermission(next.permission, raw.permission)
+  if (permission) next.permission = permission
+  if (raw.command && typeof raw.command === "object" && !Array.isArray(raw.command)) {
+    next.commands = { ...(next.commands ?? {}) }
+    for (const [name, value] of Object.entries(raw.command as Record<string, unknown>)) {
+      if (!name.trim()) continue
+      const parsed = configCommand(value)
+      if (parsed) next.commands[name] = parsed
     }
   }
   return next

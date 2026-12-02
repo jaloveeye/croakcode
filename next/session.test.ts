@@ -1651,6 +1651,84 @@ describe("shell approval", () => {
   })
 })
 
+describe("config permission", () => {
+  test("permission deny 는 승인을 묻지 않고 도구를 막는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: "deny" } }))
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("write", { filePath: "blocked.txt", content: "x" })
+        : textEvents("차단 완료"),
+    )
+    const session = await openWith("permission-deny", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("파일 써줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "설정 권한이 write 도구를 금지한다",
+    )
+    expect(existsSync(join(root, "blocked.txt"))).toBe(false)
+  })
+
+  test("permission ask 는 승인 후 도구를 실행한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "permission-read.txt"), "읽을 수 있다")
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("read", { filePath: "permission-read.txt" })
+        : textEvents("읽었다"),
+    )
+    const session = await openWith("permission-ask", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("파일 읽어줘")
+
+    expect(prompts.join("\n")).toContain("도구 'read' 실행을 승인할까?")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("읽을 수 있다")
+  })
+
+  test("permission allow 는 셸 허용목록 밖 명령도 승인 없이 실행한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { shell: { "bun *": "allow" } } }))
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('permission-allowed')"] })
+        : textEvents("실행 완료"),
+    )
+    const session = await openWith("permission-allow", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "n"
+      },
+    })
+
+    await session.handleLine("실행해줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("permission-allowed")
+  })
+})
+
 describe("plan", () => {
   test("planner 가 plan 도구로 승인받아 orchestrator 로 전환한다", async () => {
     const bodies: CapturedBody[] = []
