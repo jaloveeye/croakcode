@@ -29,6 +29,7 @@ import {
 import { isThinkingMode } from "./thinking"
 import { loadTodos } from "./todo"
 import { SessionError, startSession, type Session } from "./session"
+import { WEB_HTML } from "./web"
 
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_PROMPT_BYTES = 8 * 1024
@@ -44,6 +45,8 @@ export type ServeOptions = {
   gate?: Gate
   password?: string
   username?: string
+  /** true면 루트(/)에서 자체 포함형 웹 UI를 제공한다. */
+  web?: boolean
 }
 
 export type ServeHandle = {
@@ -361,6 +364,19 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         }
 
         if (path === "/" && request.method === "GET") {
+          if (options.web) {
+            return withCors(
+              new Response(WEB_HTML, {
+                headers: {
+                  "content-type": "text/html; charset=utf-8",
+                  "content-security-policy":
+                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+                },
+              }),
+              origin,
+              cors,
+            )
+          }
           return respond({
             name: "croakcode-next",
             version: options.version,

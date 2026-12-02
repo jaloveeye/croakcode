@@ -37,7 +37,7 @@ import { authUrl, caFile, load as loadAuthSession, sessionFile } from "./auth"
 import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, socketDir, tuiFile } from "./paths"
 import { loadSettings } from "./settings"
 import { discoverSkills } from "./skills"
-import { startServer } from "./server"
+import { startServer, type ServeHandle } from "./server"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -81,6 +81,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
   serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]
                             헤드리스 HTTP API 서버를 연다
                              CROAKCODE_SERVER_PASSWORD가 있으면 Basic 인증을 요구한다
+  web [--port <n>] [--hostname <주소>] [--cors <origin,...>] [--no-open]
+                            브라우저용 웹 UI와 API 서버를 연다
+                             --no-open 은 브라우저 자동 실행을 끈다
   debug paths|info|config|startup|skill
                             진단 정보(경로·환경·설정·시작 시간·스킬)를 출력한다
   debug agent <역할>        에이전트 정의를 JSON으로 출력한다
@@ -805,7 +808,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve debug completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve web debug completion send"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -1144,9 +1147,17 @@ function commandDebug(argv: string[]): void {
   }
 }
 
-async function commandServe(argv: string[]): Promise<void> {
+type ServerArgs = {
+  hostname: string
+  port: number
+  cors: string[]
+  noOpen: boolean
+}
+
+function parseServerArgs(argv: string[], allowNoOpen: boolean): ServerArgs {
   let hostname = "127.0.0.1"
   let port = 4096
+  let noOpen = false
   const cors: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string
@@ -1171,15 +1182,36 @@ async function commandServe(argv: string[]): Promise<void> {
       }
     } else if (arg === "--print-logs") {
       continue
+    } else if (allowNoOpen && arg === "--no-open") {
+      noOpen = true
     } else {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
     }
   }
-  if (!process.env.CROAKCODE_SERVER_PASSWORD && hostname !== "127.0.0.1" && hostname !== "localhost" && hostname !== "::1") {
+  return { hostname, port, cors, noOpen }
+}
+
+function warnUnsecured(hostname: string): void {
+  if (
+    !process.env.CROAKCODE_SERVER_PASSWORD &&
+    hostname !== "127.0.0.1" &&
+    hostname !== "localhost" &&
+    hostname !== "::1"
+  ) {
     process.stderr.write("croakcode-next: 경고: CROAKCODE_SERVER_PASSWORD 없이 외부 인터페이스에 바인딩한다\n")
   }
-  const handle = await startServer({ version: VERSION, hostname, port, cors })
-  process.stdout.write(`croakcode-next server listening on ${handle.url}\n`)
+}
+
+/** 브라우저 실행은 실패해도 서버를 계속 쓸 수 있으므로 조용히 무시한다. */
+function openBrowser(url: string): void {
+  try {
+    Bun.spawn(["xdg-open", url], { stdout: "ignore", stderr: "ignore" }).unref()
+  } catch {
+    // xdg-open이 없는 환경(서버, CI)에서는 URL만 출력한다.
+  }
+}
+
+async function waitForStop(handle: ServeHandle): Promise<void> {
   await new Promise<void>((resolvePromise) => {
     const stop = () => {
       process.off("SIGINT", stop)
@@ -1192,6 +1224,36 @@ async function commandServe(argv: string[]): Promise<void> {
     process.once("SIGINT", stop)
     process.once("SIGTERM", stop)
   })
+}
+
+async function runServer(args: ServerArgs, web: boolean): Promise<void> {
+  warnUnsecured(args.hostname)
+  const handle = await startServer({
+    version: VERSION,
+    hostname: args.hostname,
+    port: args.port,
+    cors: args.cors,
+    web,
+  })
+  if (web) {
+    const display =
+      handle.hostname === "0.0.0.0" || handle.hostname === "::"
+        ? `http://localhost:${handle.port}`
+        : handle.url
+    process.stdout.write(`croakcode-next web interface on ${display}\n`)
+    if (!args.noOpen) openBrowser(display)
+  } else {
+    process.stdout.write(`croakcode-next server listening on ${handle.url}\n`)
+  }
+  await waitForStop(handle)
+}
+
+async function commandServe(argv: string[]): Promise<void> {
+  await runServer(parseServerArgs(argv, false), false)
+}
+
+async function commandWeb(argv: string[]): Promise<void> {
+  await runServer(parseServerArgs(argv, true), true)
 }
 
 async function commandSend(): Promise<void> {
@@ -1271,6 +1333,8 @@ function main(argv: string[]): void | Promise<void> {
       return
     case "serve":
       return commandServe(rest)
+    case "web":
+      return commandWeb(rest)
     case "debug":
       commandDebug(rest)
       return

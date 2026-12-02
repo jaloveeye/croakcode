@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Gate } from "./gate"
@@ -301,6 +301,94 @@ describe("serve API", () => {
     expect(port).toBeGreaterThan(0)
     const health = await fetch(`http://127.0.0.1:${port}/global/health`)
     expect(health.status).toBe(200)
+    proc.kill("SIGTERM")
+    expect(await proc.exited).toBe(0)
+    reader.releaseLock()
+  })
+
+  test("web 모드 루트는 자체 포함 HTML과 CSP를 제공한다", async () => {
+    const server = await serve({ web: true, password: "s3cret" })
+    const page = await request(server, "/")
+    expect(page.status).toBe(200)
+    expect(page.headers.get("content-type")).toContain("text/html")
+    expect(page.headers.get("content-security-policy")).toContain("script-src 'self' 'unsafe-inline'")
+    const html = await page.text()
+    expect(html).toContain("<title>croakcode web</title>")
+    expect(html).toContain('id="composer"')
+    expect(html).toContain('id="sessions"')
+  })
+
+  test("일반 serve 루트는 기존 JSON 안내를 유지한다", async () => {
+    const server = await serve()
+    const response = await request(server, "/")
+    expect(response.headers.get("content-type")).toContain("application/json")
+    expect(await response.json()).toMatchObject({ name: "croakcode-next", version: "test" })
+  })
+
+  test("CLI web이 웹 UI를 열고 --no-open으로 브라우저 실행을 끈다", async () => {
+    const proc = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "cli.ts"), "web", "--port", "0", "--no-open"],
+      {
+        cwd: root,
+        env: Object.fromEntries(Object.entries(process.env)),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const reader = proc.stdout.getReader()
+    const decoder = new TextDecoder()
+    let line = ""
+    const deadline = Date.now() + 5_000
+    while (!line.includes("\n") && Date.now() < deadline) {
+      const chunk = await Promise.race([
+        reader.read(),
+        sleep(100).then(() => ({ done: false, value: undefined }) as const),
+      ])
+      if (chunk.value) line += decoder.decode(chunk.value, { stream: true })
+    }
+    expect(line).toContain("croakcode-next web interface on http://127.0.0.1:")
+    const port = Number(/:([0-9]+)/.exec(line)?.[1])
+    expect(port).toBeGreaterThan(0)
+    const page = await fetch(`http://127.0.0.1:${port}/`)
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain("<title>croakcode web</title>")
+    proc.kill("SIGTERM")
+    expect(await proc.exited).toBe(0)
+    reader.releaseLock()
+  })
+
+  test("CLI web이 기본값으로 xdg-open에 웹 URL을 넘긴다", async () => {
+    const bin = join(root, "bin")
+    const opened = join(root, "opened.txt")
+    mkdirSync(bin)
+    writeFileSync(join(bin, "xdg-open"), '#!/bin/sh\nprintf "%s" "$1" > "$OPENED"\n', { mode: 0o755 })
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, "cli.ts"), "web", "--port", "0"], {
+      cwd: root,
+      env: {
+        ...Object.fromEntries(Object.entries(process.env)),
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        OPENED: opened,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const reader = proc.stdout.getReader()
+    const decoder = new TextDecoder()
+    let line = ""
+    const deadline = Date.now() + 5_000
+    while (!line.includes("\n") && Date.now() < deadline) {
+      const chunk = await Promise.race([
+        reader.read(),
+        sleep(100).then(() => ({ done: false, value: undefined }) as const),
+      ])
+      if (chunk.value) line += decoder.decode(chunk.value, { stream: true })
+    }
+    expect(line).toContain("croakcode-next web interface on http://127.0.0.1:")
+    const port = Number(/:([0-9]+)/.exec(line)?.[1])
+    expect(port).toBeGreaterThan(0)
+    const openedDeadline = Date.now() + 3_000
+    while (!existsSync(opened) && Date.now() < openedDeadline) await sleep(50)
+    expect(readFileSync(opened, "utf8")).toBe(`http://127.0.0.1:${port}`)
     proc.kill("SIGTERM")
     expect(await proc.exited).toBe(0)
     reader.releaseLock()
