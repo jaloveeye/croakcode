@@ -82,7 +82,7 @@
 | `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
 | `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
-| `skill` | ✗ | △ 프로젝트·전역 `SKILL.md` 탐색·`/skills`·시스템 프롬프트 | △ |
+| `skill` | ✗ | ✅ 프로젝트·전역 `SKILL.md` 탐색·`/skills`·시스템 프롬프트·`/<스킬명>` 슬래시 명령 | ✅ |
 | `lsp` | ✗ | △ 확장자·설정 자동 감지, PATH 탐색, 프로젝트 루트 마커, permit, 정의/참조/hover/심볼/구현/호출 계층 | △ |
 | `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
 | `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
@@ -211,7 +211,8 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 `~/.claude/skills`, `~/.agents/skills`, `~/.config/croakcode/skills`, `CROAKCODE_SKILL_PATH`에서 `SKILL.md`를 찾는다.
 프런트매터의 `name`·`description`을 읽고(없으면 디렉터리 이름), 64KB·심볼릭 링크·NUL·잘못된 이름은 건너뛴다.
 세션 시작 시 사용 가능한 스킬을 시스템 프롬프트에 요약하고, `skill` 도구는 본문·기준 디렉터리·파일 목록(최대 10개)을
-돌려준다. `/skills [이름]`으로 사용자가 직접 확인할 수도 있다. 전역 탐색은 `CROAKCODE_DISABLE_GLOBAL_SKILLS=1`로 끈다.
+돌려준다. `/skills [이름]`으로 사용자가 직접 확인할 수 있고, 같은 이름의 명령이 없으면 `/<스킬명> [인자...]` 슬래시 명령으로
+등록되어 스킬 본문을 `$ARGUMENTS`/`$1` 확장 후 대화로 보낸다. 전역 탐색은 `CROAKCODE_DISABLE_GLOBAL_SKILLS=1`로 끈다.
 
 `repo_overview`는 `cwd` 안의 로컬 디렉터리만 요약한다. 생태계·의존성 파일·패키지 매니저·진입점·package.json
 스크립트와 깊이 1~6(기본 3)의 구조 트리를 최대 200줄까지 보여준다. 절대 경로·상위 경로·비밀 경로·심볼릭 링크
@@ -308,7 +309,7 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | `/init [지시]`, `/review [커밋\|브랜치\|PR]`, `.croakcode/command(s)/**/*.md`, `.opencode/command(s)/**/*.md`, `/commands` | △ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
 | 모델·추론 수준 선택 | `/model [별칭] [수준]`, `reasoning_effort` 전송, 상태줄 표시 | ✅ |
-| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /plugins /mcp [read\|prompt] /timeline /share /unshare /compact /undo /redo /help /quit` | ＋ 신규 |
+| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /plugins /mcp [read\|prompt] /timeline /share /unshare /compact /undo /redo /help /quit` + `/<스킬명>` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 내장 `init`/`review`는 upstream 템플릿을 쓰고, 사용자 명령은 프로젝트 `.croakcode`·`.opencode`와 전역
@@ -389,7 +390,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **537 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **539 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

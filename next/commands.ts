@@ -4,8 +4,9 @@ import { delimiter, isAbsolute, join, relative } from "node:path"
 import INITIALIZE_TEMPLATE from "../upstream/packages/opencode/src/command/template/initialize.txt"
 import REVIEW_TEMPLATE from "../upstream/packages/opencode/src/command/template/review.txt"
 import { loadConfig, type ConfigCommand } from "./config"
+import { discoverSkills } from "./skills"
 
-export type CommandSource = "builtin" | "global" | "project" | "config"
+export type CommandSource = "builtin" | "global" | "project" | "config" | "skill"
 
 export type Command = {
   name: string
@@ -232,6 +233,19 @@ export function discoverCommands(cwd: string): Command[] {
     if (!validName(name)) continue
     const command = configCommand(name, spec)
     if (command) commands.set(name, command)
+  }
+
+  // 스킬은 같은 이름의 명령이 없을 때만 슬래시 명령으로 등록한다(upstream Command 순서와 같다).
+  for (const skill of discoverSkills(cwd)) {
+    if (!validName(skill.name) || commands.has(skill.name)) continue
+    commands.set(skill.name, {
+      name: skill.name,
+      description: skill.description,
+      template: skill.content,
+      hints: commandHints(skill.content),
+      source: "skill",
+      location: skill.location,
+    })
   }
   return Array.from(commands.values()).sort((a, b) => a.name.localeCompare(b.name))
 }

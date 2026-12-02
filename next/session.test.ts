@@ -582,6 +582,20 @@ describe("slash command", () => {
     expect(out.join("")).toContain("(나) 인사했다")
   })
 
+  test("스킬 이름을 슬래시 명령으로 실행한다", async () => {
+    const file = join(root, ".croakcode", "skills", "checklist", "SKILL.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\nname: checklist\ndescription: 체크리스트\n---\nFollow $ARGUMENTS.\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("확인했다"))
+    const session = await openWith("slash-skill", [], { gate })
+
+    await session.handleLine("/checklist now")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.content).toBe("Follow now.")
+  })
+
   test("/commands 는 내장 명령과 사용자 명령을 보여준다", async () => {
     const file = join(root, ".croakcode", "command", "greet.md")
     mkdirSync(join(file, ".."), { recursive: true })

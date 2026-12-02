@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-02 |
 | 기준 커밋 | `0f5a8eb` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 537 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 539 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -84,7 +84,7 @@
 | `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성 | 부분~동등 | 세밀한 영속 승인 규칙/대화상자 없음 |
 | `task` | 영속·감사·백그라운드 위임 | 동기 위임 | 부분 | 장기 태스크·감사·취소 |
 | `todowrite` | todo 도구 | 세션별 JSON, `/todos` | 부분 | 영속·표시는 충분, 모델/서버 연동 차이 |
-| `skill` | 스킬 도구 + 슬래시 명령 | 스킬 도구 + `/skills` | 부분 | 스킬을 `/<스킬명>`으로 직접 실행하는 경로 없음 |
+| `skill` | 스킬 도구 + 슬래시 명령 | 스킬 도구 + `/skills` + `/<스킬명>` 실행 | 동등 | — |
 | `lsp` | 다중 서버 | 확장자·설정·루트 자동 감지, 세션 재사용 | 부분~동등 | 일부 서버/기능 차이 |
 | `webfetch` | 범용 | http(s), 5MiB, 사설망 차단 | 부분 | 인증서/프록시는 Bun 기본값 |
 | `websearch` | Exa/Parallel | Exa/Parallel MCP | 부분 | 제공자·옵션 차이 |
@@ -143,7 +143,7 @@
 | 사용자 `.md` 명령 | `.croakcode/command/**` | `.croakcode`·`.opencode` + 전역 + `opencode.json` `command` 설정(설정이 파일 명령보다 우선) | 부분~동등 | 설정 명령의 `agent`/`model`/`subtask` 실행 반영은 파일 명령과 동일 |
 | 명령 frontmatter | `agent/model/subtask` | 반영 | 부분~동등 | `model`/`agent`/`subtask` 동작 |
 | MCP 프롬프트 | `/<이름>` | `/<이름>` | 부분~동등 | 인자 매핑 정도 |
-| 스킬 명령 | 스킬을 명령으로 등록 | `/skills` 조회·`skill` 도구만 | 부분 | `/<스킬명>` 직접 실행 불가 |
+| 스킬 명령 | 스킬을 명령으로 등록 | `/skills` 조회·`skill` 도구·`/<스킬명>` 실행(같은 이름 명령 우선) | 동등 | — |
 | 인증 | `/login`, `/logout`, `/whoami` | 동일 | 동등 | gate 한정 |
 | 모델/에이전트 | `/model`, `/agents` | 동일 | 부분~동등 | 모델 변형·공급자 전환 없음 |
 | 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 | 부분 | 세션 항목의 깊이 차이 |
@@ -232,7 +232,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | 설정 + OAuth + 도구/리소스/프롬프트 | 부분~동등 | `mcp` CLI, 고급 기능 |
 | LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
 | 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 | 부분 | 훅 일부, `plugin` 설치 CLI 없음 |
-| 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` | 부분 | 명령 등록 없음 |
+| 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` + `/<스킬명>` | 동등 | — |
 | 사용자 명령 | config + `.md` | `.md` + `croakcode.json`/`opencode.json` `command` | 부분~동등 | config 명령은 파일 명령보다 우선 |
 | 커스텀 에이전트 | config/`.md` | `.croakcode`/`.opencode` `agent(s)/**/*.md` + `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
 | 통합 설정 | `opencode.json` | `croakcode.json`/`opencode.json`에서 model·default_agent·instructions·agent·provider·permission·command 병합 | 부분~동등 | `/auth` API로 자격 증명 저장, 모델 라우팅은 게이트 단일 공급자 |
@@ -247,7 +247,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별 | 부분~동등 | 프로젝트별 집계 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 537 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass | next 539 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -283,7 +283,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [ ] CLI: `mcp`, `plugin`, `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. 프로젝트별 집계는 남음
 - [ ] GitHub: App 토큰 교환·코멘트/PR 게시
-- [ ] 확장: 플러그인 훅 전체, 스킬의 슬래시 명령 등록, config 기반 명령
+- [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
+- [ ] 확장: 플러그인 훅 전체, config 기반 명령
 
 ### P2 — 정리/배포
 
@@ -304,6 +305,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-02 | skill | 스킬 슬래시 명령: `discoverCommands`가 `discoverSkills` 결과를 같은 이름 명령이 없을 때 `/<스킬명>` 명령으로 등록하고 `$ARGUMENTS`/`$1` 확장과 대화 실행 경로를 재사용(`next/commands.ts`, `next/session.ts`) | `bun run test:next` 539 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | editor | TUI `$EDITOR`: Ctrl+X로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 반영. 편집 중 화면·raw 입력을 해제하고 종료 후 복구(`next/tui.ts`, `next/tui-config.ts`) | `bun run test:next` 537 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | shell | TUI/REPL `!` 셸 모드: `!명령 [인자...]`을 따옴표·백슬래시 지원 argv 파서로 나눠 기존 셸 승인·permit 경로로 실행하고 모델 호출을 건너뛴다. 파이프·리다이렉션은 거부(`next/shell.ts`, `next/session.ts`) | `bun run test:next` 536 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | stats | `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 `model`/`usage`/`cost`를 저장하고 `stats`·`stats --json`이 합산. 서버 요청 직렬화에서 통계 메타데이터를 제외(`next/chat.ts`) | `bun run test:next` 533 pass / 0 fail, `bun run build:next` 통과 |

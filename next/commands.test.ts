@@ -10,6 +10,7 @@ const previous = {
   disable: process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS,
   config: process.env.CROAK_CONFIG_DIR,
   path: process.env.CROAKCODE_COMMAND_PATH,
+  skills: process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS,
 }
 
 function command(name: string, body: string, frontmatter = "") {
@@ -24,6 +25,7 @@ beforeEach(() => {
   config = mkdtempSync(join(tmpdir(), "croak-command-config-"))
   process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS = "1"
   process.env.CROAK_CONFIG_DIR = config
+  process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS = "1"
   delete process.env.CROAKCODE_COMMAND_PATH
 })
 
@@ -32,6 +34,7 @@ afterEach(() => {
     ["CROAKCODE_DISABLE_GLOBAL_COMMANDS", previous.disable],
     ["CROAK_CONFIG_DIR", previous.config],
     ["CROAKCODE_COMMAND_PATH", previous.path],
+    ["CROAKCODE_DISABLE_GLOBAL_SKILLS", previous.skills],
   ] as const) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -98,6 +101,22 @@ describe("commands", () => {
     expect(findCommand(root, "global")?.template).toBe("global body")
     expect(findCommand(root, "missing")).toBeUndefined()
     expect(findCommand(root, "../escape")).toBeUndefined()
+  })
+
+  test("스킬을 슬래시 명령으로 등록하되 같은 이름의 명령이 우선한다", () => {
+    const file = join(root, ".croakcode", "skills", "review-helper", "SKILL.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\nname: review-helper\ndescription: 리뷰 도우미\n---\nCheck $ARGUMENTS carefully.\n")
+    const skill = findCommand(root, "review-helper")!
+    expect(skill.source).toBe("skill")
+    expect(skill.description).toBe("리뷰 도우미")
+    expect(skill.template).toBe("Check $ARGUMENTS carefully.")
+    expect(skill.location).toBe(file)
+
+    command("review-helper", "command wins")
+    const override = findCommand(root, "review-helper")!
+    expect(override.source).toBe("project")
+    expect(override.template).toBe("command wins")
   })
 
   test("CROAKCODE_COMMAND_PATH 로 추가 디렉터리를 읽는다", () => {
