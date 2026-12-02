@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-02 |
-| 기준 커밋 | `fe58725` + 작업 트리(P0 일부) |
+| 기준 커밋 | `7bc4f1a` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 515 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 515 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -301,8 +301,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
 | 2026-12-02 | `fe58725` | 최초 작성: 실행 모델·도구·CLI·슬래시·세션·TUI·서버·인증·확장·배포 현황과 P0/P1/P2 로드맵 정리 | 문서 기록 기준 next 481 pass, 루트 179 pass, e2e TUI 통과(이 문서 작성 시 재실행하지 않음) |
-| 2026-12-02 | 작업 트리 | P0 착수: `shell` 임의 argv 일반화, 허용목록 밖 명령 TUI/REPL 승인(승인 전 permit 미생성), 무인자 TTY 기본 TUI 진입. 코드: `next/shell.ts`, `next/session.ts`, `next/cli.ts` | `bun run test:next` 501 pass / 0 fail, `bun run test:e2e-tui` 통과(무인자 기본 TUI 포함), `bun run build:next` 통과, `bun test next/shell.test.ts` 11 pass, 셸 승인 세션/TUI 테스트 4 pass, 무인자 비TTY CLI 테스트 1 pass |
-| 2026-12-02 | 작업 트리 | P0 연결: 서버 `/permission` 조회·응답과 ACP `session/request_permission`, `run` 세션 에이전트화(`--format json`·`--attach`·`--agent`·`--model`·`--yes`), `AGENTS.md`/`CLAUDE.md`·`instructions` 지시문, `.croakcode`/`.opencode`·설정 기반 커스텀 에이전트, `croakcode.json`/`opencode.json` 통합 설정 병합. 코드: `next/server.ts`, `next/acp.ts`, `next/cli.ts`, `next/session.ts`, `next/agents.ts`, `next/instructions.ts`, `next/config.ts` | `bun run test:next` 515 pass / 0 fail, `bun run test:e2e-tui` 통과, `bun run build:next` 통과, `bun test next/agents.test.ts next/config.test.ts next/instructions.test.ts` 12 pass |
+| 2026-12-02 | `7bc4f1a` | P0: `shell` 임의 argv 일반화와 TUI/REPL·서버 `/permission`·ACP `session/request_permission`·`run --yes` 승인(승인 전 permit 미생성), 무인자 TTY 기본 TUI 진입, `run` 세션 에이전트화(`--format json`·`--attach`·`--agent`·`--model`·`--yes`), `AGENTS.md`/`CLAUDE.md`·`instructions` 지시문, `.croakcode`/`.opencode`·설정 기반 커스텀 에이전트, `croakcode.json`/`opencode.json` 통합 설정 병합, 텍스트 XML 도구 호출 거부. 코드: `next/shell.ts`, `next/session.ts`, `next/cli.ts`, `next/server.ts`, `next/acp.ts`, `next/agents.ts`, `next/instructions.ts`, `next/config.ts`, `next/chat.ts` | `bun run test:next` 515 pass / 0 fail, `bun run test:e2e-tui` 전체 통과, `bun run build:next` 통과 |
 
 ## 17. 근거 지도
 
