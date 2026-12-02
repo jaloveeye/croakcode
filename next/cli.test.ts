@@ -784,6 +784,91 @@ describe("croakcode-next cli", () => {
     expect(result.stderr).toContain("login_failed")
   })
 
+  test("providers login/logout 은 플러그인 auth 훅의 OAuth·API 키를 저장하고 지운다", async () => {
+    const workspace = makeWorkspace()
+    const dir = join(workspace, ".croakcode", "plugins")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "auth.js"),
+      `
+      export const server = async () => ({
+        auth: {
+          provider: "mock-auth",
+          methods: [
+            {
+              type: "api",
+              label: "API 키",
+              async authorize() {
+                return { type: "success", key: "hook-key" }
+              },
+            },
+            {
+              type: "oauth",
+              label: "OAuth",
+              async authorize() {
+                return {
+                  url: "https://example.test/oauth",
+                  method: "code",
+                  instructions: "코드를 붙여 넣는다",
+                  async callback(code) {
+                    if (code !== "ok") return { type: "failed" }
+                    return { type: "success", refresh: "refresh", access: "access", expires: 123, accountId: "acct" }
+                  },
+                }
+              },
+            },
+          ],
+        },
+      })
+    `,
+    )
+    const env = { CROAKCODE_TRUST_PROJECT_PLUGINS: "1" }
+    const before = await runCli(workspace, ["providers", "list", "--format", "json"], { session: false, env })
+    expect(
+      (JSON.parse(before.stdout) as { providers: Array<{ id: string; type: string; loggedIn: boolean }> }).providers.find(
+        (item) => item.id === "mock-auth",
+      ),
+    ).toMatchObject({ type: "plugin", loggedIn: false })
+
+    const login = await runCli(
+      workspace,
+      ["providers", "login", "mock-auth", "--method", "1", "--code", "ok", "--no-browser", "--json"],
+      { session: false, env },
+    )
+    expect(login.code).toBe(0)
+    expect(login.stdout).toContain("로그인 주소: https://example.test/oauth")
+    const parsed = JSON.parse(login.stdout.slice(login.stdout.indexOf("{"))) as {
+      loggedIn: boolean
+      provider: string
+      type: string
+      account: string | null
+    }
+    expect(parsed).toEqual({ loggedIn: true, provider: "mock-auth", type: "oauth", account: "acct" })
+
+    const after = await runCli(workspace, ["providers", "list", "--format", "json"], { session: false, env })
+    expect(
+      (JSON.parse(after.stdout) as { providers: Array<{ id: string; loggedIn: boolean; account: string | null }> }).providers.find(
+        (item) => item.id === "mock-auth",
+      ),
+    ).toMatchObject({ loggedIn: true, account: "acct" })
+
+    const logout = await runCli(workspace, ["providers", "logout", "--provider", "mock-auth", "--json"], { session: false, env })
+    expect(logout.code).toBe(0)
+    expect(JSON.parse(logout.stdout)).toEqual({ loggedOut: true, provider: "mock-auth" })
+
+    const api = await runCli(
+      workspace,
+      ["providers", "login", "mock-auth", "--method", "0", "--key", "sk-cli", "--json"],
+      { session: false, env },
+    )
+    expect(api.code).toBe(0)
+    expect(JSON.parse(api.stdout)).toEqual({ loggedIn: true, provider: "mock-auth", type: "api" })
+
+    const unknown = await runCli(workspace, ["providers", "login", "missing"], { session: false, env })
+    expect(unknown.code).not.toBe(0)
+    expect(unknown.stderr).toContain("provider_not_found")
+  })
+
   test("pr 은 gh 로 체크아웃하고 포크 원격을 추적한다", async () => {
     const workspace = makeWorkspace()
     initGitRepo(workspace)

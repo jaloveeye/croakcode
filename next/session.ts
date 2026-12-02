@@ -19,6 +19,7 @@ import {
   mergeModelLists,
   estimateCost,
   modelsFromPluginConfig,
+  modelsFromProviderHook,
   normalizeLevel,
   normalizeModelId,
   type ModelCost,
@@ -87,6 +88,7 @@ import {
   runDispose,
   runEvent,
   runPermissionAsk,
+  runProviderModels,
   runShellEnv,
   runSessionCompacting,
   runToolAfter,
@@ -110,6 +112,7 @@ import {
 import { loadConfig } from "./config"
 import { instructionPrompt } from "./instructions"
 import { evaluatePermission, permissionRules } from "./permissions"
+import { providerAuthGet } from "./provider-auth"
 import type { Inbound } from "./paths"
 
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
@@ -786,26 +789,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return (await lineQueue.next()) ?? ""
   }
 
-  /** 활성 모델의 맥락 한도를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정은 쓴다. */
+  /** 활성 모델의 맥락 한도를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정·provider 훅은 쓴다. */
   const contextLimit = (id: string): number | null => {
     const known = knownModels?.find((model) => model.id === id)
     if (known?.limits) return known.limits.context
-    try {
-      return modelsFromPluginConfig(plugins.config).find((model) => model.id === id)?.limits?.context ?? null
-    } catch {
-      return null
-    }
+    return pluginModels.find((model) => model.id === id)?.limits?.context ?? null
   }
 
-  /** 활성 모델의 가격표를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정은 쓴다. */
+  /** 활성 모델의 가격표를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정·provider 훅은 쓴다. */
   const modelCost = (id: string): ModelCost | null => {
     const known = knownModels?.find((model) => model.id === id)
     if (known?.cost) return known.cost
-    try {
-      return modelsFromPluginConfig(plugins.config).find((model) => model.id === id)?.cost ?? null
-    } catch {
-      return null
-    }
+    return pluginModels.find((model) => model.id === id)?.cost ?? null
   }
 
   const syncStatus = (activity?: "idle" | "busy") => {
@@ -919,6 +914,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         "실행하려면 CROAKCODE_TRUST_PROJECT_PLUGINS=1 을 설정한다.",
     )
   }
+  // config 훅이 만든 모델에 provider 훅이 돌려준 모델을 더한다. 게이트 단일 공급자 범위다.
+  let pluginModels = modelsFromPluginConfig(plugins.config)
+  pluginModels = mergeModelLists(
+    pluginModels,
+    modelsFromProviderHook(
+      await runProviderModels(
+        plugins,
+        { id: "litellm-head", name: "croak-gate", source: "custom" },
+        providerAuthGet("litellm-head"),
+      ),
+    ),
+  )
 
   mcp = await connectMcp({
     cwd,
@@ -2307,7 +2314,6 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const loadKnownModels = async (): Promise<string | null> => {
     if (knownModels) return null
-    const pluginModels = modelsFromPluginConfig(plugins.config)
     try {
       const list = await listModels(getGate())
       knownModels = mergeModelLists(list.models, pluginModels)
@@ -2315,7 +2321,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       modelsFromPlugin = false
       return null
     } catch (error) {
-      // 게이트 목록을 못 받아도 플러그인 config 훅이 준 모델은 쓸 수 있다.
+      // 게이트 목록을 못 받아도 플러그인 config/provider 훅이 준 모델은 쓸 수 있다.
       if (pluginModels.length > 0) {
         knownModels = pluginModels
         modelsFromCache = false
@@ -2343,7 +2349,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`${mark} ${model.id} — ${model.display} (수준 ${levels}${fallback})`)
       }
       if (modelsFromCache) emit("(게이트에 닿지 않아 마지막 캐시를 썼다)")
-      if (modelsFromPlugin) emit("(게이트에 닿지 않아 플러그인 설정의 모델 목록을 썼다)")
+      if (modelsFromPlugin) emit("(게이트에 닿지 않아 플러그인 config/provider 모델 목록을 썼다)")
       emit("`/model <별칭> [수준]`으로 모델과 추론 수준을 바꾼다.")
       return
     }

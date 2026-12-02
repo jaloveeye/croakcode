@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-02 |
 | 기준 커밋 | `0f5a8eb` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 542 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 548 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -67,8 +67,8 @@
 | 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | 한 턴 동기 위임, 깊이 3, 최대 4 병렬 | 부분 | 장기 실행·감사·재개·취소·백그라운드 없음 |
 | `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현 | 부분 | 세부 정책·UI 차이 |
 | 프로젝트 지시문 | `AGENTS.md`, `CLAUDE.md`, `config.instructions` 로드 | cwd→루트 `AGENTS.md`/`CLAUDE.md` + 전역 + `instructions` 추가 파일을 시스템 프롬프트에 연결 | 부분~동등 | 조건부/중첩 규칙 우선순위 없음 |
-| 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 인증·다중 provider 설정은 아직 분리 |
-| 공급자/모델 | 다중 공급자 인증·모델·변형(variant) | **게이트 단일 공급자로 범위를 고정**하고, 모델은 게이트 목록·플러그인 config, 변형은 `/model <별칭> <수준>`과 `reasoning_effort`, `/provider`의 `variants`로 지원 | 의도적 | Anthropic/OpenAI 등 임의 공급자 인증 없음(정책상 gate 범위) |
+| 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 모델 라우팅·다중 provider 설정은 아직 분리 |
+| 공급자/모델 | 다중 공급자 인증·모델·변형(variant) | **게이트 단일 공급자로 범위를 고정**하고, 모델은 게이트 목록·플러그인 config/`provider` 훅, 변형은 `/model <별칭> <수준>`과 `reasoning_effort`, `/provider`의 `variants`로 지원. 플러그인 `auth` 훅은 CLI/서버 로그인과 `auth.loader` 옵션에 연결 | 의도적 | Anthropic/OpenAI 등 임의 공급자 모델 호출 없음(정책상 gate 범위) |
 
 ## 4. 도구(tool)
 
@@ -109,8 +109,8 @@
 | `run` | `run [--format text\|json] [--agent] [--model] [--attach] [--yes] <프롬프트>` + 기존 `run <file>` 호환 | 부분~동등 | 권한 규칙·MCP/플러그인 옵션 차이 |
 | `resume` | `resume` | 부분 | `--prompt`, `--model`, `--dangerously-skip-permissions` 등 없음 |
 | `session` | `session list/timeline/delete` | 부분~동등 | 세션 목록·삭제·타임라인은 있음 |
-| `models` | `models` | 부분 | gate 모델만 |
-| `providers` | `providers/auth list/login/logout` | 부분 | gate 단일 공급자 |
+| `models` | `models` | 부분~동등 | 게이트·플러그인 config/provider 모델, 공급자 라우팅은 gate 고정 |
+| `providers` | `providers/auth list/login/logout` | 부분~동등 | gate 단일 공급자, 플러그인 auth/provider 훅 로그인·목록 지원 |
 | `agent` | `agent list` (내장 + 프로젝트/전역 `.md` + 설정 정의) | 부분~동등 | `agent create` 없음 |
 | `mcp` | 없음(슬래시 `/mcp`만) | 없음 | `mcp add/list/auth/logout/debug` CLI 없음 |
 | `plugin` | 없음(로더만) | 없음 | `plugin <module>` 설치 CLI 없음 |
@@ -201,7 +201,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션·메시지·권한 조회/응답, health/config/path/agent/skill/models, SSE `/event`, `/file`·`/file/content`·`/file/status`, `/find`·`/find/file`·`/find/symbol`, `/provider`·`/provider/auth`·`/auth/:id` PUT/DELETE, `/tui/*`(인프로세스 제어 큐 + 이벤트 발행), v2 `/api/session`·`prompt`·`message`·`context`·`wait`·`compact`·`/api/model`·`/api/provider` | 부분~동등 | v2 세션/메시지/모델은 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션을 지원한다. `search` 대상 title은 저장 컬럼이 없어 첫 사용자 텍스트에서 파생한다. `/auth` 자격 증명은 `~/.config/croak/auth.json`에 저장되고 `/provider`의 `connected`/`enabled`에 반영되지만, 모델 호출 라우팅은 여전히 게이트 단일 공급자다. TUI 제어 큐·이벤트 발행은 서버에 구현됐으나 이를 소비하는 원격 TUI 클라이언트는 없다 |
+| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션·메시지·권한 조회/응답, health/config/path/agent/skill/models, SSE `/event`, `/file`·`/file/content`·`/file/status`, `/find`·`/find/file`·`/find/symbol`, `/provider`·`/provider/auth`·`/provider/:id/oauth/authorize·callback`·`/auth/:id` PUT/DELETE, `/tui/*`(인프로세스 제어 큐 + 이벤트 발행), v2 `/api/session`·`prompt`·`message`·`context`·`wait`·`compact`·`/api/model`·`/api/provider` | 부분~동등 | v2 세션/메시지/모델은 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션을 지원한다. `search` 대상 title은 저장 컬럼이 없어 첫 사용자 텍스트에서 파생한다. `/auth` 자격 증명은 `~/.config/croak/auth.json`에 저장되고 `/provider`의 `connected`/`enabled`에 반영되며, 플러그인 `auth` 훅 OAuth/API 키·`auth.loader` 공급자 옵션과 `provider` 훅 모델도 연결했다. 모델 호출 라우팅은 여전히 게이트 단일 공급자다. TUI 제어 큐·이벤트 발행은 서버에 구현됐으나 이를 소비하는 원격 TUI 클라이언트는 없다 |
 | `web` | 본격 웹 UI | 자체 포함 기본 UI | 부분 | 세션·메시지·이미지 전송 중심 |
 | `attach` | 원격 전체 TUI | TUI/REPL + 일부 명령 | 부분 | undo/redo/compact/이미지/승인 없음 |
 | `acp` | ACP 서버 | ACP 메서드 + `session/request_permission` 셸 승인 | 부분~동등 | 전용 승인 대화상자 없음 |
@@ -231,7 +231,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 |---|---|---|---|---|
 | MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | 설정 + OAuth + 도구/리소스/프롬프트 | 부분~동등 | `mcp` CLI, 고급 기능 |
 | LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
-| 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 | 부분~동등 | `auth`/`provider` 훅, `plugin` 설치 CLI 없음 |
+| 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 + `auth`/`provider` 훅 | 부분~동등 | `plugin` 설치 CLI, 공급자 모델 라우팅 없음 |
 | 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` + `/<스킬명>` | 동등 | — |
 | 사용자 명령 | config + `.md` | `.md` + `croakcode.json`/`opencode.json` `command` | 부분~동등 | config 명령은 파일 명령보다 우선 |
 | 커스텀 에이전트 | config/`.md` | `.croakcode`/`.opencode` `agent(s)/**/*.md` + `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
@@ -284,7 +284,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. 프로젝트별 집계는 남음
 - [ ] GitHub: App 토큰 교환·코멘트/PR 게시
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
-- [ ] 확장: 플러그인 `auth`/`provider` 훅
+- [x] 확장: 플러그인 `auth`/`provider` 훅(CLI/서버 로그인·공급자 목록·모델 병합). 공급자 모델 호출 라우팅과 `plugin` 설치 CLI는 남음
 
 ### P2 — 정리/배포
 
@@ -305,6 +305,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-02 | plugin-auth | 플러그인 `auth`/`provider` 훅 연결: `auth`의 OAuth/API 키 방법을 CLI `providers login/logout`과 서버 `/provider/auth`·`POST /provider/:id/oauth/authorize·callback`에 붙이고 자격 증명을 `auth.json`에 저장한다. `provider` 훅의 `ModelV2` 모델을 세션 `/model`·`models`·서버 `/provider`에 병합하고 저장된 인증을 `models()`에 넘긴다. `auth.loader`가 돌려준 옵션은 `/provider`에 반영한다(`next/plugins.ts`, `next/models.ts`, `next/cli.ts`, `next/session.ts`, `next/server.ts`) | `bun run test:next` 548 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | plugin | 플러그인 요청 변환 훅: `experimental.chat.system.transform`·`experimental.chat.messages.transform`(모델 요청 사본만 변환)·`tool.definition`(설명/파라미터, 원본 보존)·`experimental.text.complete`·`shell.env`(세션 셸 환경변수)·`dispose`(세션 종료) 연결(`next/plugins.ts`, `next/chat.ts`, `next/session.ts`, `next/shell.ts`) | `bun run test:next` 542 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | skill | 스킬 슬래시 명령: `discoverCommands`가 `discoverSkills` 결과를 같은 이름 명령이 없을 때 `/<스킬명>` 명령으로 등록하고 `$ARGUMENTS`/`$1` 확장과 대화 실행 경로를 재사용(`next/commands.ts`, `next/session.ts`) | `bun run test:next` 539 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | editor | TUI `$EDITOR`: Ctrl+X로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 반영. 편집 중 화면·raw 입력을 해제하고 종료 후 복구(`next/tui.ts`, `next/tui-config.ts`) | `bun run test:next` 537 pass / 0 fail, `bun run build:next` 통과 |

@@ -5,13 +5,40 @@ import { join, relative, resolve } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { listAgents, resolveAgent } from "./agents"
 import { authUrl, clear as clearAuthSession, load as loadAuthSession, sessionFile } from "./auth"
-import { hasProviderAuth, parseProviderAuth, providerAuthRemove, providerAuthSet } from "./provider-auth"
+import {
+  hasProviderAuth,
+  parseProviderAuth,
+  providerAuthGet,
+  providerAuthRemove,
+  providerAuthSet,
+  type ProviderAuth,
+} from "./provider-auth"
 import { nextTuiRequest, submitTuiResponse } from "./tui-control"
 import { decodeV2Cursor, encodeV2Cursor, messagesV2, paginateByCursor, sessionInfoV2 } from "./v2"
 import { deniedPath, readFileBounded, SafeError, validateReadTarget } from "./fsafe"
 import { openGate, type Gate } from "./gate"
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, sniffImageMime, type ImageAttachment } from "./image"
-import { listModels } from "./models"
+import {
+  listModels,
+  mergeModelLists,
+  modelsFromPluginConfig,
+  modelsFromProviderHook,
+  type ModelInfo,
+} from "./models"
+import {
+  loadPlugins,
+  pluginAuthHook,
+  pluginAuthProviders,
+  pluginProviderIDs,
+  runAuthLoader,
+  runProviderModels,
+  type LoadedPlugins,
+  type PluginAuthMethod,
+  type PluginAuthOAuthResult,
+  type PluginAuthPrompt,
+  type PluginAuthSuccess,
+  type PluginConfig,
+} from "./plugins"
 import {
   configFile,
   dataDir,
@@ -329,6 +356,130 @@ function sessionCwd(body: Record<string, unknown>, fallback: string): string {
   return fallback
 }
 
+function publicAuthPrompts(prompts: PluginAuthPrompt[] | undefined): Array<Record<string, unknown>> | undefined {
+  if (!prompts || prompts.length === 0) return undefined
+  return prompts.map((prompt) => {
+    if (prompt.type === "select") {
+      return {
+        type: "select",
+        key: prompt.key,
+        message: prompt.message,
+        options: prompt.options.map((option) => ({
+          label: option.label,
+          value: option.value,
+          ...(option.hint ? { hint: option.hint } : {}),
+        })),
+        ...(prompt.when ? { when: prompt.when } : {}),
+      }
+    }
+    return {
+      type: "text",
+      key: prompt.key,
+      message: prompt.message,
+      ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}),
+      ...(prompt.when ? { when: prompt.when } : {}),
+    }
+  })
+}
+
+function publicAuthMethods(method: PluginAuthMethod): Record<string, unknown> {
+  return {
+    type: method.type,
+    label: method.label,
+    ...(publicAuthPrompts(method.prompts) ? { prompts: publicAuthPrompts(method.prompts) } : {}),
+  }
+}
+
+function authMethodIndex(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function authInputs(value: unknown): Record<string, string> {
+  if (value === undefined) return {}
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ServerError(400, "provider_auth_invalid", "inputs는 문자열 객체여야 한다")
+  }
+  const out: Record<string, string> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item !== "string") {
+      throw new ServerError(400, "provider_auth_invalid", `inputs.${key} 는 문자열이어야 한다`)
+    }
+    out[key] = item
+  }
+  return out
+}
+
+function authPromptApplies(prompt: PluginAuthPrompt, inputs: Record<string, string>): boolean {
+  if (prompt.when) {
+    const equal = inputs[prompt.when.key] === prompt.when.value
+    if (prompt.when.op === "eq" ? !equal : equal) return false
+  }
+  if (prompt.condition && !prompt.condition(inputs)) return false
+  return true
+}
+
+function validateAuthInputs(method: PluginAuthMethod, inputs: Record<string, string>): void {
+  for (const prompt of method.prompts ?? []) {
+    if (prompt.type !== "text" || !prompt.validate) continue
+    if (!authPromptApplies(prompt, inputs)) continue
+    const value = inputs[prompt.key]
+    if (value === undefined) continue
+    const error = prompt.validate(value)
+    if (error) throw new ServerError(400, "provider_auth_invalid", error)
+  }
+}
+
+function authMethodsFor(plugins: Pick<LoadedPlugins, "hooks">): Record<string, Array<Record<string, unknown>>> {
+  const out: Record<string, Array<Record<string, unknown>>> = {}
+  for (const hooks of plugins.hooks) {
+    if (!hooks.auth) continue
+    out[hooks.auth.provider] = hooks.auth.methods.map(publicAuthMethods)
+  }
+  return out
+}
+
+function providerAuthFromHook(result: PluginAuthSuccess): ProviderAuth {
+  if ("key" in result) {
+    return {
+      type: "api",
+      key: result.key,
+      ...(result.metadata ? { metadata: result.metadata } : {}),
+    }
+  }
+  return {
+    type: "oauth",
+    refresh: result.refresh,
+    access: result.access,
+    expires: result.expires,
+    ...(result.accountId ? { accountId: result.accountId } : {}),
+    ...(result.enterpriseUrl ? { enterpriseUrl: result.enterpriseUrl } : {}),
+  }
+}
+
+function providerModelMap(list: ModelInfo[]): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(
+    list.map((model) => [
+      model.id,
+      {
+        id: model.id,
+        name: model.display,
+        variants: Object.fromEntries(model.levels.map((level) => [level, { level }])),
+        limit: model.limits ?? {},
+        cost: model.cost ?? {},
+      },
+    ]),
+  )
+}
+
+async function providerHookModels(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  id: string,
+  name = id,
+): Promise<ModelInfo[]> {
+  const raw = await runProviderModels(plugins, { id, name, source: "custom" }, providerAuthGet(id))
+  return modelsFromProviderHook(raw)
+}
+
 export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   const cwd = resolve(options.cwd ?? process.cwd())
   const hostname = options.hostname ?? "127.0.0.1"
@@ -337,6 +488,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   const password = options.password ?? process.env.CROAKCODE_SERVER_PASSWORD ?? ""
   const username = options.username ?? process.env.CROAKCODE_SERVER_USERNAME ?? "croakcode"
   const gate = options.gate
+  const providerID = "litellm-head"
+  // 공급자 auth/provider 훅과 config 훅을 서버 수명 동안 한 번 로드한다.
+  const pluginConfig: PluginConfig = { provider: { "litellm-head": { models: {} } } }
+  const plugins = await loadPlugins({ cwd, config: pluginConfig })
+  const pendingAuth = new Map<string, PluginAuthOAuthResult>()
   const active = new Map<string, Promise<Array<Record<string, unknown>>>>()
   const aborters = new Map<string, () => boolean>()
   const cancelRequested = new Set<string>()
@@ -410,7 +566,6 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
     return settled
   }
 
-  const providerID = "litellm-head"
   const authSession = () => {
     try {
       return loadAuthSession()
@@ -421,27 +576,19 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   // 모델 호출은 croak-gate 세션을 쓰지만, `/auth/:id`로 저장한 자격 증명도 enabled로 본다.
   const providerEnabled = () => Boolean(authSession()) || hasProviderAuth(providerID)
   const providerModels = async (): Promise<Record<string, Record<string, unknown>>> => {
+    let gateModels: ModelInfo[] = []
     try {
-      const { models } = await listModels(gate ?? openGate())
-      return Object.fromEntries(
-        models.map((model) => [
-          model.id,
-          {
-            id: model.id,
-            name: model.display,
-            variants: Object.fromEntries(model.levels.map((level) => [level, { level }])),
-            limit: model.limits ?? {},
-            cost: model.cost ?? {},
-          },
-        ]),
-      )
+      gateModels = (await listModels(gate ?? openGate())).models
     } catch {
-      return {}
+      // 게이트에 닿지 않아도 플러그인 config/provider 훅 모델은 보여준다.
     }
+    const configured = modelsFromPluginConfig(plugins.config)
+    const hooked = await providerHookModels(plugins, providerID, "croak-gate")
+    return providerModelMap(mergeModelLists(mergeModelLists(gateModels, configured), hooked))
   }
   const providerList = async (): Promise<Record<string, unknown>> => {
     const models = await providerModels()
-    const info = {
+    const gate: Record<string, unknown> = {
       id: providerID,
       name: "croak-gate",
       source: "custom",
@@ -449,12 +596,39 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       options: { baseURL: authUrl() ?? "croak-gate" },
       models,
     }
+    // auth 훅 loader가 있으면 저장된 자격 증명으로 공급자 옵션을 채운다.
+    const gateOptions = await runAuthLoader(plugins, { ...gate, id: providerID }, providerAuthGet(providerID))
+    if (Object.keys(gateOptions).length > 0) gate.options = gateOptions
+    const all: Array<Record<string, unknown>> = [gate]
+    const ids = [...pluginAuthProviders(plugins), ...pluginProviderIDs(plugins)]
+    for (const id of ids) {
+      if (id === providerID || all.some((item) => item.id === id)) continue
+      const hooked = await providerHookModels(plugins, id)
+      const item: Record<string, unknown> = {
+        id,
+        name: id,
+        source: "custom",
+        env: [],
+        options: {},
+        models: providerModelMap(hooked),
+      }
+      const options = await runAuthLoader(plugins, { ...item, id }, providerAuthGet(id))
+      if (Object.keys(options).length > 0) item.options = options
+      all.push(item)
+    }
+    const connected = [providerEnabled() ? providerID : null, ...ids.map((id) => (hasProviderAuth(id) ? id : null))]
+      .filter((id): id is string => id !== null)
+      .filter((id, index, list) => list.indexOf(id) === index)
     return {
-      all: [info],
+      all,
       default: Object.keys(models).length > 0 ? { [providerID]: Object.keys(models)[0] } : {},
-      connected: providerEnabled() ? [providerID] : [],
+      connected,
     }
   }
+  const isGateProvider = (id: string) => id === providerID || id === "croak" || id === "croak-gate"
+  const knownProvider = (id: string) =>
+    isGateProvider(id) || pluginAuthHook(plugins, id) !== null || pluginProviderIDs(plugins).includes(id)
+  const oauthHooks = authMethodsFor(plugins)
 
   const safe = <T>(operation: () => T): T => {
     try {
@@ -792,21 +966,75 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         if (path === "/provider" && request.method === "GET") return respond(await providerList())
 
         if (path === "/provider/auth" && request.method === "GET") {
-          return respond({ [providerID]: [{ type: "oauth", label: "croak-gate 로그인" }] })
+          const methods = { ...oauthHooks }
+          if (!methods[providerID]) methods[providerID] = [{ type: "oauth", label: "croak-gate 로그인" }]
+          return respond(methods)
         }
 
         const providerOAuth = /^\/provider\/([^/]+)\/oauth\/(authorize|callback)$/.exec(path)
         if (providerOAuth && request.method === "POST") {
           const id = decodePart(providerOAuth[1] as string)
-          if (id !== providerID && id !== "croak" && id !== "croak-gate") {
+          const hook = pluginAuthHook(plugins, id)
+          if (!hook && !isGateProvider(id)) {
             throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
           }
+          const body = await readJson(request)
           if (providerOAuth[2] === "callback") {
-            throw new ServerError(
-              400,
-              "provider_auth_unsupported",
-              "OAuth 콜백은 서버 API가 아니라 `croakcode auth login`에서 처리한다",
-            )
+            if (!hook) {
+              throw new ServerError(
+                400,
+                "provider_auth_unsupported",
+                "OAuth 콜백은 서버 API가 아니라 `croakcode auth login`에서 처리한다",
+              )
+            }
+            const pending = pendingAuth.get(id)
+            if (!pending) throw new ServerError(400, "provider_auth_missing", "진행 중인 OAuth 인증이 없다")
+            if (pending.method === "code" && (typeof body.code !== "string" || body.code.length === 0)) {
+              throw new ServerError(400, "provider_auth_code_missing", "OAuth 확인 코드가 필요하다")
+            }
+            let result: PluginAuthSuccess | { type: "failed" }
+            try {
+              result =
+                pending.method === "code"
+                  ? await pending.callback(body.code as string)
+                  : await pending.callback()
+            } catch (error) {
+              throw new ServerError(400, "provider_auth_failed", (error as Error).message)
+            }
+            if (!result || result.type !== "success") {
+              throw new ServerError(400, "provider_auth_failed", "OAuth 인증에 실패했다")
+            }
+            try {
+              providerAuthSet(id, providerAuthFromHook(result))
+            } catch (error) {
+              throw new ServerError(500, "provider_auth_write_failed", (error as Error).message)
+            }
+            pendingAuth.delete(id)
+            return respond(true)
+          }
+          if (hook) {
+            const index = authMethodIndex(body.method)
+            const method = index === null ? undefined : hook.methods[index]
+            if (!method) throw new ServerError(400, "provider_auth_invalid", "인증 방법을 찾을 수 없다")
+            const inputs = authInputs(body.inputs)
+            if (method.type !== "oauth") {
+              // 업스트림 서버는 API 키 저장을 `/auth/:id` PUT에 맡기고 authorize에서는 null만 돌려준다.
+              validateAuthInputs(method, inputs)
+              return respond(null)
+            }
+            validateAuthInputs(method, inputs)
+            let authorization: PluginAuthOAuthResult
+            try {
+              authorization = await method.authorize(inputs)
+            } catch (error) {
+              throw new ServerError(400, "provider_auth_failed", (error as Error).message)
+            }
+            pendingAuth.set(id, authorization)
+            return respond({
+              url: authorization.url,
+              method: authorization.method,
+              instructions: authorization.instructions,
+            })
           }
           const url = authUrl()
           if (!url) throw new ServerError(400, "provider_auth_unavailable", "CROAK_AUTH_URL 이 설정되지 않았다")
@@ -816,7 +1044,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         const providerAuth = /^\/auth\/([^/]+)$/.exec(path)
         if (providerAuth) {
           const id = decodePart(providerAuth[1] as string)
-          if (id !== providerID && id !== "croak" && id !== "croak-gate") {
+          if (!knownProvider(id)) {
             throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
           }
           if (request.method === "PUT") {
@@ -840,7 +1068,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             } catch (error) {
               throw new ServerError(500, "provider_auth_write_failed", (error as Error).message)
             }
-            clearAuthSession()
+            if (isGateProvider(id)) clearAuthSession()
             return respond(true)
           }
         }

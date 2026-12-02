@@ -192,6 +192,64 @@ export function modelsFromPluginConfig(config: unknown): ModelInfo[] {
   return models
 }
 
+function providerHookCost(raw: unknown): ModelCost | null {
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const cost = parseModelCost(item)
+      if (cost) return cost
+    }
+    return null
+  }
+  return parseModelCost(raw)
+}
+
+/**
+ * 플러그인 `provider` 훅이 돌려준 `ModelV2` 모양의 모델 맵을 읽는다.
+ * `variants`는 배열(`{id}` 또는 문자열)과 설정 파일처럼 객체 둘 다 받는다.
+ */
+export function modelsFromProviderHook(raw: unknown): ModelInfo[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return []
+  const models: ModelInfo[] = []
+  for (const [rawID, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue
+    const entry = value as Record<string, unknown>
+    if (entry.enabled === false) continue
+    const id = normalizeModelId(text(entry.id) ?? rawID)
+    if (!id) continue
+    const levels: string[] = []
+    const variants = entry.variants
+    if (Array.isArray(variants)) {
+      for (const variant of variants) {
+        const level = normalizeLevel(
+          typeof variant === "string"
+            ? variant
+            : variant && typeof variant === "object" && !Array.isArray(variant)
+              ? text((variant as Record<string, unknown>).id)
+              : null,
+        )
+        if (level && !levels.includes(level)) levels.push(level)
+      }
+    } else if (variants && typeof variants === "object") {
+      for (const level of Object.keys(variants)) {
+        const normalized = normalizeLevel(level)
+        if (normalized && !levels.includes(normalized)) levels.push(normalized)
+      }
+    }
+    const limit = entry.limit && typeof entry.limit === "object" ? (entry.limit as Record<string, unknown>) : null
+    const context = positiveInt(limit?.context)
+    const output = positiveInt(limit?.output)
+    models.push({
+      id,
+      display: text(entry.name) ?? id,
+      levels,
+      defaultLevel: null,
+      limits: context !== null && output !== null ? { context, output } : null,
+      cost: providerHookCost(entry.cost),
+    })
+  }
+  return models
+}
+
 /** 앞 목록을 우선하고 같은 id는 뒤 목록에서 버린다. */
 export function mergeModelLists(primary: ModelInfo[], secondary: ModelInfo[]): ModelInfo[] {
   const seen = new Set(primary.map((model) => model.id))

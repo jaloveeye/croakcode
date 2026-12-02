@@ -603,6 +603,127 @@ describe("serve API 동등 표면", () => {
     expect(missing.status).toBe(404)
   })
 
+  test("플러그인 auth·provider 훅을 공급자 목록과 OAuth 로그인에 쓴다", async () => {
+    const dir = join(root, ".croakcode", "plugins")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "provider.js"),
+      `
+      export const server = async () => ({
+        auth: {
+          provider: "mock-auth",
+          async loader(getAuth, provider) {
+            const auth = await getAuth()
+            return { baseURL: "https://" + provider.id + ".test", headers: { authorization: "Bearer " + auth.access } }
+          },
+          methods: [
+            {
+              type: "api",
+              label: "API 키",
+              prompts: [{ type: "text", key: "account", message: "계정", validate: (value) => value ? undefined : "필수" }],
+              async authorize(inputs) {
+                return { type: "success", key: "hook-key-" + inputs.account }
+              },
+            },
+            {
+              type: "oauth",
+              label: "OAuth",
+              async authorize() {
+                return {
+                  url: "https://example.test/oauth",
+                  method: "code",
+                  instructions: "코드를 붙여 넣는다",
+                  async callback(code) {
+                    if (code !== "ok") return { type: "failed" }
+                    return { type: "success", refresh: "refresh", access: "access", expires: 123, accountId: "acct" }
+                  },
+                }
+              },
+            },
+          ],
+        },
+        provider: {
+          id: "litellm-head",
+          async models() {
+            return { hook: { id: "hook", name: "훅 모델", variants: [{ id: "low" }], limit: { context: 1024, output: 128 } } }
+          },
+        },
+      })
+    `,
+    )
+    setEnv("CROAKCODE_TRUST_PROJECT_PLUGINS", "1")
+    const server = await serve({ gate: withModelList(textGate("응답"), []) })
+
+    const list = (await (await request(server, "/provider")).json()) as Json
+    const all = list.all as Json[]
+    expect(all.find((item) => item.id === "litellm-head")).toMatchObject({
+      models: { hook: { id: "hook", name: "훅 모델" } },
+    })
+    expect(all.find((item) => item.id === "mock-auth")).toMatchObject({ id: "mock-auth", options: {} })
+    expect(list.connected).not.toContain("mock-auth")
+
+    const auth = (await (await request(server, "/provider/auth")).json()) as Json
+    expect(auth["mock-auth"]).toEqual([
+      {
+        type: "api",
+        label: "API 키",
+        prompts: [{ type: "text", key: "account", message: "계정" }],
+      },
+      { type: "oauth", label: "OAuth" },
+    ])
+    expect(auth["litellm-head"]).toEqual([{ type: "oauth", label: "croak-gate 로그인" }])
+
+    const invalid = await request(server, "/provider/mock-auth/oauth/authorize", "POST", {
+      method: 0,
+      inputs: { account: "" },
+    })
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toMatchObject({ error: { code: "provider_auth_invalid" } })
+
+    const authorize = await request(server, "/provider/mock-auth/oauth/authorize", "POST", { method: 1 })
+    expect(authorize.status).toBe(200)
+    expect(await authorize.json()).toEqual({
+      url: "https://example.test/oauth",
+      method: "code",
+      instructions: "코드를 붙여 넣는다",
+    })
+
+    const emptyCode = await request(server, "/provider/mock-auth/oauth/callback", "POST", { code: "" })
+    expect(emptyCode.status).toBe(400)
+    expect(await emptyCode.json()).toMatchObject({ error: { code: "provider_auth_code_missing" } })
+    const badCallback = await request(server, "/provider/mock-auth/oauth/callback", "POST", { code: "bad" })
+    expect(badCallback.status).toBe(400)
+    const callback = await request(server, "/provider/mock-auth/oauth/callback", "POST", { code: "ok" })
+    expect(callback.status).toBe(200)
+    expect(await callback.json()).toBe(true)
+    const stored = JSON.parse(readFileSync(authStoreFile(), "utf8")) as Json
+    expect((stored["mock-auth"] as Json)).toMatchObject({ type: "oauth", access: "access", accountId: "acct" })
+
+    const connected = (await (await request(server, "/provider")).json()) as Json
+    expect(connected.connected).toContain("mock-auth")
+    expect((connected.all as Json[]).find((item) => item.id === "mock-auth")).toMatchObject({
+      options: { baseURL: "https://mock-auth.test", headers: { authorization: "Bearer access" } },
+    })
+
+    // API 방식 authorize는 업스트림처럼 null만 돌려주고 저장은 `/auth/:id` PUT이 맡는다.
+    const apiLogin = await request(server, "/provider/mock-auth/oauth/authorize", "POST", {
+      method: 0,
+      inputs: { account: "team" },
+    })
+    expect(apiLogin.status).toBe(200)
+    expect(await apiLogin.json()).toBeNull()
+    const storedApi = JSON.parse(readFileSync(authStoreFile(), "utf8")) as Json
+    expect((storedApi["mock-auth"] as Json)).toMatchObject({ type: "oauth", access: "access" })
+    const apiPut = await request(server, "/auth/mock-auth", "PUT", {
+      type: "api",
+      key: "hook-key-team",
+      metadata: { account: "team" },
+    })
+    expect(apiPut.status).toBe(200)
+    const saved = JSON.parse(readFileSync(authStoreFile(), "utf8")) as Json
+    expect((saved["mock-auth"] as Json)).toMatchObject({ type: "api", key: "hook-key-team", metadata: { account: "team" } })
+  })
+
   test("파일·검색 경로가 목록, 내용, grep, 파일명 검색을 돌려준다", async () => {
     mkdirSync(join(root, "src"))
     writeFileSync(join(root, "src", "server.ts"), "export const answer = 42\n")

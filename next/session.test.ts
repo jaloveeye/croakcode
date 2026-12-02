@@ -2382,7 +2382,7 @@ describe("plugins", () => {
     await session.handleLine("/model")
     let text = out.join("")
     expect(text).toContain("cfg — 설정 모델 (수준 low|high)")
-    expect(text).toContain("플러그인 설정의 모델 목록을 썼다")
+    expect(text).toContain("플러그인 config/provider 모델 목록을 썼다")
 
     out.length = 0
     await session.handleLine("/model cfg high")
@@ -2390,6 +2390,43 @@ describe("plugins", () => {
 
     await session.handleLine("안녕")
     expect(bodies[0]?.model).toBe("cfg")
+    expect(bodies[0]?.reasoning_effort).toBe("high")
+  })
+
+  test("provider 훅이 추가한 모델도 /model 목록과 다음 요청에 쓴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        provider: {
+          id: "litellm-head",
+          async models(_provider, context) {
+            return {
+              hook: {
+                id: "hook",
+                name: "훅 모델 " + (context.auth?.type ?? "익명"),
+                variants: [{ id: "low" }, { id: "high" }],
+                limit: { context: 4096, output: 512 },
+                cost: [{ input: 1, output: 2, cache: { read: 0, write: 0 } }],
+              },
+            }
+          },
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), [], true)
+    const session = await openWith("plugin-provider-models", out, { gate })
+
+    await session.handleLine("/model")
+    expect(out.join("")).toContain("hook — 훅 모델 익명 (수준 low|high)")
+
+    out.length = 0
+    await session.handleLine("/model hook high")
+    expect(out.join("")).toContain("모델: hook (high)")
+
+    await session.handleLine("안녕")
+    expect(bodies[0]?.model).toBe("hook")
     expect(bodies[0]?.reasoning_effort).toBe("high")
   })
 

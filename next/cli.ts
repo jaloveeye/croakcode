@@ -49,6 +49,25 @@ import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, soc
 import { loadSettings } from "./settings"
 import { discoverSkills } from "./skills"
 import { startServer, type ServeHandle } from "./server"
+import {
+  emptyPlugins,
+  loadPlugins,
+  pluginAuthHook,
+  pluginAuthProviders,
+  pluginProviderIDs,
+  type LoadedPlugins,
+  type PluginAuthMethod,
+  type PluginAuthOAuthResult,
+  type PluginAuthPrompt,
+  type PluginAuthSuccess,
+} from "./plugins"
+import {
+  hasProviderAuth,
+  providerAuthGet,
+  providerAuthRemove,
+  providerAuthSet,
+  type ProviderAuth,
+} from "./provider-auth"
 import { AttachError, createRemoteSession } from "./attach"
 import { AcpError, runAcp } from "./acp"
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, sniffImageMime, type ImageAttachment } from "./image"
@@ -103,11 +122,13 @@ const USAGE = `사용법: croakcode-next <command> [args]
         [--mentions <목록>] [--agent <역할>] [--model <별칭>] [--dry-run]
                              /croak·/oc·/opencode 코멘트 이벤트를 에이전트 프롬프트로 실행한다
   providers list|login|logout
-                            게이트 자격 증명을 조회·로그인·로그아웃한다 (별칭: auth)
+                            공급자 자격 증명을 조회·로그인·로그아웃한다 (별칭: auth)
     list [--format table|json]  자격 증명 파일·환경 변수·로그인 상태
-    login [--url <주소>] [--code <코드>] [--no-browser]
-                             PKCE 로그인 주소를 열고 확인 코드로 세션을 저장한다
-    logout [--json]          저장된 로그인 세션을 지운다
+    login [<provider>] [--provider <id>] [--method <번호>] [--key <키>]
+        [--url <주소>] [--code <코드>] [--no-browser] [--json]
+                             게이트는 PKCE로, 플러그인 auth 훅은 선언한 방법으로 로그인한다
+    logout [<provider>] [--provider <id>] [--json]
+                             게이트 세션 또는 플러그인 공급자 자격 증명을 지운다
   sessions                  실행 중인 세션 목록을 보여준다
   export [id] [--sanitize] [--format v1|v2]
                             세션을 JSON으로 내보낸다(기본: 최근, v2: upstream 호환)
@@ -1001,7 +1022,7 @@ async function commandModels(argv: string[]): Promise<void> {
 type ProviderRow = {
   id: string
   name: string
-  type: "gate"
+  type: "gate" | "plugin"
   baseURL: string | null
   loggedIn: boolean
   account: string | null
@@ -1018,10 +1039,31 @@ function providerAccount(user: Record<string, unknown> | undefined): string | nu
   return null
 }
 
-function providerRows(): ProviderRow[] {
+function pluginAccount(info: ProviderAuth | undefined): string | null {
+  if (!info) return null
+  if (info.type === "oauth") return info.accountId ?? null
+  if (info.type === "api") {
+    for (const key of ["account", "username", "login", "email"]) {
+      const value = info.metadata?.[key]
+      if (value) return value
+    }
+  }
+  return null
+}
+
+function pluginExpiry(info: ProviderAuth | undefined): string | null {
+  if (!info || info.type !== "oauth" || !Number.isFinite(info.expires)) return null
+  try {
+    return new Date(info.expires).toISOString()
+  } catch {
+    return null
+  }
+}
+
+function providerRows(plugins: Pick<LoadedPlugins, "hooks">): ProviderRow[] {
   const session = loadAuthSession()
   const base = authUrl() ?? session?.auth_url ?? null
-  return [
+  const rows: ProviderRow[] = [
     {
       id: "litellm-head",
       name: "Croak Gate",
@@ -1033,6 +1075,24 @@ function providerRows(): ProviderRow[] {
       sessionExpiresAt: session?.session_expires_at ?? null,
     },
   ]
+  const seen = new Set(rows.map((row) => row.id))
+  for (const id of [...pluginAuthProviders(plugins), ...pluginProviderIDs(plugins)]) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    const info = providerAuthGet(id)
+    const expires = pluginExpiry(info)
+    rows.push({
+      id,
+      name: id,
+      type: "plugin",
+      baseURL: null,
+      loggedIn: hasProviderAuth(id),
+      account: pluginAccount(info),
+      accessExpiresAt: expires,
+      sessionExpiresAt: expires,
+    })
+  }
+  return rows
 }
 
 function providerEnv(): Array<{ name: string; value: string | null }> {
@@ -1042,7 +1102,7 @@ function providerEnv(): Array<{ name: string; value: string | null }> {
   })
 }
 
-function commandProvidersList(argv: string[]): void {
+async function commandProvidersList(argv: string[]): Promise<void> {
   let format: "table" | "json" = "table"
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string
@@ -1059,7 +1119,13 @@ function commandProvidersList(argv: string[]): void {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
     }
   }
-  const rows = providerRows()
+  let plugins: LoadedPlugins = emptyPlugins()
+  try {
+    plugins = await loadPlugins({ cwd: process.cwd() })
+  } catch {
+    // 플러그인 로드 실패는 게이트 자격 증명 표시를 막지 않는다.
+  }
+  const rows = providerRows(plugins)
   const environment = providerEnv()
   if (format === "json") {
     process.stdout.write(
@@ -1115,9 +1181,197 @@ function normalizeAuthBase(raw: string): string {
   return url.toString().replace(/\/+$/, "")
 }
 
+/** 여러 프롬프트가 파이프 입력을 순서대로 읽도록 줄을 큐에 쌓는다. */
+function stdinLineQueue(): { next(): Promise<string | null>; close(): void } {
+  const lines: string[] = []
+  const waiters: Array<(line: string | null) => void> = []
+  let closed = false
+  const rl = createInterface({ input: process.stdin, terminal: false })
+  rl.on("line", (line) => {
+    const waiter = waiters.shift()
+    if (waiter) waiter(line)
+    else lines.push(line)
+  })
+  rl.on("close", () => {
+    closed = true
+    for (const waiter of waiters.splice(0)) waiter(null)
+  })
+  return {
+    next() {
+      const line = lines.shift()
+      if (line !== undefined) return Promise.resolve(line)
+      if (closed) return Promise.resolve(null)
+      return new Promise((resolve) => waiters.push(resolve))
+    },
+    close() {
+      rl.close()
+    },
+  }
+}
+
+function authPromptApplies(prompt: PluginAuthPrompt, inputs: Record<string, string>): boolean {
+  if (prompt.when) {
+    const equal = inputs[prompt.when.key] === prompt.when.value
+    if (prompt.when.op === "eq" ? !equal : equal) return false
+  }
+  if (prompt.condition && !prompt.condition(inputs)) return false
+  return true
+}
+
+async function collectPluginAuthInputs(
+  method: PluginAuthMethod,
+  reader: ReturnType<typeof stdinLineQueue>,
+): Promise<Record<string, string>> {
+  const inputs: Record<string, string> = {}
+  for (const prompt of method.prompts ?? []) {
+    if (!authPromptApplies(prompt, inputs)) continue
+    if (process.stdin.isTTY) {
+      process.stdout.write(`${prompt.message}${prompt.type === "text" && prompt.placeholder ? ` (${prompt.placeholder})` : ""}: `)
+    }
+    if (prompt.type === "select" && process.stdin.isTTY) {
+      for (const [index, option] of prompt.options.entries()) {
+        process.stdout.write(`${index + 1}) ${option.label}${option.hint ? ` — ${option.hint}` : ""}\n`)
+      }
+    }
+    const raw = (await reader.next())?.trim() ?? ""
+    if (!raw) fail("provider_auth_input", `인증 입력이 필요하다: ${prompt.message}`)
+    if (prompt.type === "text") {
+      if (prompt.validate) {
+        const error = prompt.validate(raw)
+        if (error) fail("provider_auth_input", error)
+      }
+      inputs[prompt.key] = raw
+      continue
+    }
+    const numbered = Number(raw)
+    const choice =
+      prompt.options.find((option) => option.value === raw) ??
+      prompt.options.find((option) => option.label.toLowerCase() === raw.toLowerCase()) ??
+      (Number.isInteger(numbered) && numbered > 0 ? prompt.options[numbered - 1] : undefined)
+    if (!choice) fail("provider_auth_input", `선택지가 올바르지 않다: ${raw}`)
+    inputs[prompt.key] = choice.value
+  }
+  return inputs
+}
+
+function providerAuthFromHook(result: PluginAuthSuccess): ProviderAuth {
+  if ("key" in result) {
+    return { type: "api", key: result.key, ...(result.metadata ? { metadata: result.metadata } : {}) }
+  }
+  return {
+    type: "oauth",
+    refresh: result.refresh,
+    access: result.access,
+    expires: result.expires,
+    ...(result.accountId ? { accountId: result.accountId } : {}),
+    ...(result.enterpriseUrl ? { enterpriseUrl: result.enterpriseUrl } : {}),
+  }
+}
+
+function savePluginAuthResult(provider: string, result: PluginAuthSuccess): string {
+  const target = result.provider ?? provider
+  providerAuthSet(target, providerAuthFromHook(result))
+  return target
+}
+
+async function commandPluginProviderLogin(
+  hook: NonNullable<ReturnType<typeof pluginAuthHook>>,
+  provider: string,
+  options: {
+    method: number | null
+    key: string | null
+    code: string | null
+    noBrowser: boolean
+    json: boolean
+  },
+): Promise<void> {
+  const index = options.method ?? 0
+  const method = hook.methods[index]
+  if (!method) fail("provider_auth_method", `인증 방법을 찾을 수 없다: ${index}`)
+  const reader = stdinLineQueue()
+  try {
+    const inputs = await collectPluginAuthInputs(method, reader)
+    if (method.type === "oauth") {
+      let authorization: PluginAuthOAuthResult
+      try {
+        authorization = await method.authorize(inputs)
+      } catch (error) {
+        fail("provider_auth_failed", (error as Error).message)
+      }
+      process.stdout.write(`로그인 주소: ${authorization.url}\n`)
+      if (authorization.instructions) process.stdout.write(`${authorization.instructions}\n`)
+      if (!options.noBrowser) openBrowser(authorization.url)
+      let code = options.code
+      if (authorization.method === "code" && !code) {
+        if (process.stdin.isTTY) process.stdout.write("확인 코드: ")
+        code = (await reader.next())?.trim() ?? ""
+        if (!code) fail("provider_auth_code", "OAuth 확인 코드가 필요하다")
+      }
+      let result: PluginAuthSuccess | { type: "failed" }
+      try {
+        result =
+          authorization.method === "code"
+            ? await authorization.callback(code as string)
+            : await authorization.callback()
+      } catch (error) {
+        fail("provider_auth_failed", (error as Error).message)
+      }
+      if (!result || result.type !== "success") fail("provider_auth_failed", "OAuth 인증에 실패했다")
+      const saved = savePluginAuthResult(provider, result)
+      if (options.json) {
+        const stored = providerAuthGet(saved)
+        const account = stored?.type === "oauth" ? stored.accountId ?? null : null
+        process.stdout.write(
+          JSON.stringify({ loggedIn: true, provider: saved, type: "oauth", account }, null, 2) + "\n",
+        )
+        return
+      }
+      process.stdout.write(`${saved} OAuth 로그인을 저장했다.\n`)
+      return
+    }
+
+    let apiKey = options.key
+    if (!apiKey) {
+      if (process.stdin.isTTY) process.stdout.write("API 키: ")
+      apiKey = (await reader.next())?.trim() ?? ""
+      if (!apiKey) fail("provider_auth_key", "API 키가 필요하다")
+    }
+    let result: { type: "success"; key: string; provider?: string; metadata?: Record<string, string> } | { type: "failed" } | undefined
+    if (method.authorize) {
+      try {
+        result = await method.authorize(inputs)
+      } catch (error) {
+        fail("provider_auth_failed", (error as Error).message)
+      }
+      if (result && result.type !== "success") fail("provider_auth_failed", "API 키 인증에 실패했다")
+    }
+    const metadata = {
+      ...(Object.keys(inputs).length > 0 ? inputs : {}),
+      ...(result && result.type === "success" ? result.metadata ?? {} : {}),
+    }
+    const success = result && result.type === "success" ? result : null
+    const saved = success?.provider ?? provider
+    providerAuthSet(saved, {
+      type: "api",
+      key: success?.key ?? apiKey,
+      ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    })
+    if (options.json) {
+      process.stdout.write(JSON.stringify({ loggedIn: true, provider: saved, type: "api" }, null, 2) + "\n")
+      return
+    }
+    process.stdout.write(`${saved} API 키를 저장했다.\n`)
+  } finally {
+    reader.close()
+  }
+}
+
 async function commandProvidersLogin(argv: string[]): Promise<void> {
   let base: string | null = null
   let code: string | null = null
+  let provider: string | null = null
+  let method: number | null = null
+  let key: string | null = null
   let noBrowser = false
   let json = false
   for (let i = 0; i < argv.length; i++) {
@@ -1134,12 +1388,52 @@ async function commandProvidersLogin(argv: string[]): Promise<void> {
     } else if (arg.startsWith("--code=")) {
       code = arg.slice("--code=".length).trim()
       if (!code) fail("usage", "--code 뒤에 확인 코드가 필요하다")
+    } else if (arg === "--provider") {
+      provider = (argv[i + 1] ?? "").trim()
+      if (!provider) fail("usage", "--provider 뒤에 공급자 id가 필요하다")
+      i++
+    } else if (arg.startsWith("--provider=")) {
+      provider = arg.slice("--provider=".length).trim()
+      if (!provider) fail("usage", "--provider 뒤에 공급자 id가 필요하다")
+    } else if (arg === "--method") {
+      const value = Number(argv[i + 1])
+      if (!Number.isSafeInteger(value) || value < 0) fail("usage", "--method 는 0 이상의 정수여야 한다")
+      method = value
+      i++
+    } else if (arg.startsWith("--method=")) {
+      const value = Number(arg.slice("--method=".length))
+      if (!Number.isSafeInteger(value) || value < 0) fail("usage", "--method 는 0 이상의 정수여야 한다")
+      method = value
+    } else if (arg === "--key") {
+      key = argv[i + 1] ?? ""
+      if (!key) fail("usage", "--key 뒤에 API 키가 필요하다")
+      i++
+    } else if (arg.startsWith("--key=")) {
+      key = arg.slice("--key=".length)
+      if (!key) fail("usage", "--key 뒤에 API 키가 필요하다")
     } else if (arg === "--no-browser") {
       noBrowser = true
     } else if (arg === "--json") {
       json = true
+    } else if (!arg.startsWith("-") && provider === null) {
+      provider = arg.trim()
     } else {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  if (provider) {
+    let plugins: LoadedPlugins = emptyPlugins()
+    try {
+      plugins = await loadPlugins({ cwd: process.cwd() })
+    } catch {
+      // 플러그인 로드 실패는 게이트 로그인 경로를 막지 않는다.
+    }
+    const hook = pluginAuthHook(plugins, provider)
+    if (hook) {
+      return commandPluginProviderLogin(hook, provider, { method, key, code, noBrowser, json })
+    }
+    if (provider !== "litellm-head" && provider !== "croak" && provider !== "croak-gate") {
+      fail("provider_not_found", `공급자를 찾을 수 없다: ${provider}`)
     }
   }
   if (base) process.env.CROAK_AUTH_URL = base
@@ -1188,9 +1482,48 @@ async function commandProvidersLogin(argv: string[]): Promise<void> {
 
 async function commandProvidersLogout(argv: string[]): Promise<void> {
   let json = false
-  for (const arg of argv) {
+  let provider: string | null = null
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
     if (arg === "--json") json = true
-    else fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    else if (arg === "--provider") {
+      provider = (argv[i + 1] ?? "").trim()
+      if (!provider) fail("usage", "--provider 뒤에 공급자 id가 필요하다")
+      i++
+    } else if (arg.startsWith("--provider=")) {
+      provider = arg.slice("--provider=".length).trim()
+      if (!provider) fail("usage", "--provider 뒤에 공급자 id가 필요하다")
+    } else if (!arg.startsWith("-") && provider === null) {
+      provider = arg.trim()
+    } else fail("usage", "알 수 없는 인자다. --help를 참고하라")
+  }
+  if (provider && provider !== "litellm-head" && provider !== "croak" && provider !== "croak-gate") {
+    let plugins: LoadedPlugins = emptyPlugins()
+    try {
+      plugins = await loadPlugins({ cwd: process.cwd() })
+    } catch {
+      // 플러그인 로드 실패는 자격 증명 삭제를 막지 않는다.
+    }
+    const known =
+      pluginAuthHook(plugins, provider) !== null ||
+      pluginProviderIDs(plugins).includes(provider) ||
+      hasProviderAuth(provider)
+    if (!known) fail("provider_not_found", `공급자를 찾을 수 없다: ${provider}`)
+    if (!hasProviderAuth(provider)) {
+      if (json) {
+        process.stdout.write(JSON.stringify({ loggedOut: false, provider }, null, 2) + "\n")
+        return
+      }
+      process.stdout.write(`${provider} 로그인 상태가 아니다.\n`)
+      return
+    }
+    providerAuthRemove(provider)
+    if (json) {
+      process.stdout.write(JSON.stringify({ loggedOut: true, provider }, null, 2) + "\n")
+      return
+    }
+    process.stdout.write(`${provider} 자격 증명을 지웠다.\n`)
+    return
   }
   const had = await logoutAuthSession()
   if (json) {

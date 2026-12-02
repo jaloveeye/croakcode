@@ -51,10 +51,75 @@ export type PluginTool = {
   execute(args: Record<string, unknown>, context: PluginToolContext): unknown | Promise<unknown>
 }
 
+export type PluginAuthPrompt =
+  | {
+      type: "text"
+      key: string
+      message: string
+      placeholder?: string
+      validate?: (value: string) => string | undefined
+      /** @deprecated `when`을 쓴다. */
+      condition?: (inputs: Record<string, string>) => boolean
+      when?: { key: string; op: "eq" | "neq"; value: string }
+    }
+  | {
+      type: "select"
+      key: string
+      message: string
+      options: Array<{ label: string; value: string; hint?: string }>
+      /** @deprecated `when`을 쓴다. */
+      condition?: (inputs: Record<string, string>) => boolean
+      when?: { key: string; op: "eq" | "neq"; value: string }
+    }
+
+export type PluginAuthSuccess = { type: "success"; provider?: string } & (
+  | { refresh: string; access: string; expires: number; accountId?: string; enterpriseUrl?: string }
+  | { key: string; metadata?: Record<string, string> }
+)
+
+export type PluginAuthOAuthResult = { url: string; instructions: string } & (
+  | { method: "auto"; callback(): Promise<PluginAuthSuccess | { type: "failed" }> }
+  | { method: "code"; callback(code: string): Promise<PluginAuthSuccess | { type: "failed" }> }
+)
+
+export type PluginAuthMethod =
+  | {
+      type: "oauth"
+      label: string
+      prompts?: PluginAuthPrompt[]
+      authorize(inputs?: Record<string, string>): Promise<PluginAuthOAuthResult>
+    }
+  | {
+      type: "api"
+      label: string
+      prompts?: PluginAuthPrompt[]
+      authorize?(inputs?: Record<string, string>): Promise<
+        { type: "success"; key: string; provider?: string; metadata?: Record<string, string> } | { type: "failed" }
+      >
+    }
+
+export type PluginAuthHook = {
+  provider: string
+  loader?: (auth: () => Promise<unknown>, provider: Record<string, unknown>) => Promise<Record<string, unknown>>
+  methods: PluginAuthMethod[]
+}
+
+export type PluginProviderHook = {
+  id: string
+  models?: (
+    provider: Record<string, unknown>,
+    context: { auth?: unknown },
+  ) => Promise<Record<string, unknown>>
+}
+
 export type PluginHooks = {
   dispose?: () => void | Promise<void>
   event?: (input: { event: PluginEvent }) => void | Promise<void>
   config?: (config: PluginConfig) => void | Promise<void>
+  /** 공급자 인증 방법. 서버 `/provider/auth`와 CLI `providers login`이 쓴다. */
+  auth?: PluginAuthHook
+  /** 공급자 모델 목록을 플러그인이 덧붙이거나 바꾼다. 게이트 단일 공급자 범위에서만 쓴다. */
+  provider?: PluginProviderHook
   tool?: Record<string, PluginTool>
   "chat.message"?: (
     input: Record<string, unknown>,
@@ -450,6 +515,86 @@ export async function runDispose(plugins: LoadedPlugins): Promise<void> {
       // 정리 실패는 세션 종료를 막지 않는다.
     }
   }
+}
+
+/** 같은 공급자에 auth 훅이 여러 개면 업스트림처럼 마지막 플러그인이 이긴다. */
+export function pluginAuthHook(plugins: Pick<LoadedPlugins, "hooks">, provider: string): PluginAuthHook | null {
+  let found: PluginAuthHook | null = null
+  for (const hooks of plugins.hooks) {
+    if (hooks.auth?.provider === provider) found = hooks.auth
+  }
+  return found
+}
+
+/**
+ * auth 훅의 loader로 공급자 옵션을 만든다. loader는 저장된 자격 증명이 있을 때만
+ * 호출하고, 실패하거나 객체가 아닌 값을 돌려주면 옵션 없음으로 본다.
+ */
+export async function runAuthLoader(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  provider: Record<string, unknown> & { id: string },
+  auth?: unknown,
+): Promise<Record<string, unknown>> {
+  if (!auth) return {}
+  const hook = pluginAuthHook(plugins, provider.id)
+  if (!hook?.loader) return {}
+  try {
+    const options = await hook.loader(async () => auth, provider)
+    if (!options || typeof options !== "object" || Array.isArray(options)) return {}
+    return options
+  } catch {
+    return {}
+  }
+}
+
+/** auth 훅이 선언한 공급자 id를 처음 나온 순서대로 돌려준다. */
+export function pluginAuthProviders(plugins: Pick<LoadedPlugins, "hooks">): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const hooks of plugins.hooks) {
+    const id = hooks.auth?.provider
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+/** provider 훅이 선언한 공급자 id를 처음 나온 순서대로 돌려준다. */
+export function pluginProviderIDs(plugins: Pick<LoadedPlugins, "hooks">): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const hooks of plugins.hooks) {
+    const id = hooks.provider?.id
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+/**
+ * provider 훅이 돌려준 모델을 합친다. 훅이 실패하면 그 플러그인만 건너뛰고
+ * 나머지 모델 목록은 유지한다. 반환값은 `modelsFromProviderHook`이 검증한다.
+ */
+export async function runProviderModels(
+  plugins: Pick<LoadedPlugins, "hooks">,
+  provider: Record<string, unknown> & { id: string },
+  auth?: unknown,
+): Promise<Record<string, unknown>> {
+  const models: Record<string, unknown> = {}
+  for (const hooks of plugins.hooks) {
+    const hook = hooks.provider
+    if (!hook || hook.id !== provider.id || !hook.models) continue
+    try {
+      const next = await hook.models(provider, { auth })
+      if (!next || typeof next !== "object" || Array.isArray(next)) continue
+      Object.assign(models, next)
+    } catch {
+      // 모델 목록을 못 만든 플러그인은 건너뛴다.
+    }
+  }
+  return models
 }
 
 /** 셸 환경 훅이 추가한 변수만 검증해 돌려준다. */

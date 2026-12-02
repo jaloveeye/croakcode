@@ -6,8 +6,12 @@ import {
   discoverPlugins,
   emptyPlugins,
   loadPlugins,
+  pluginAuthHook,
+  pluginAuthProviders,
+  pluginProviderIDs,
   pluginResult,
   pluginToolSchema,
+  runAuthLoader,
   runAutocontinue,
   runChatHeaders,
   runChatMessage,
@@ -17,6 +21,7 @@ import {
   runEvent,
   runMessagesTransform,
   runPermissionAsk,
+  runProviderModels,
   runSessionCompacting,
   runShellEnv,
   runSystemTransform,
@@ -443,5 +448,111 @@ describe("event and experimental hooks", () => {
     const loaded = await loadPlugins({ cwd: root, config })
     expect(loaded.config).toBe(config)
     expect((config.provider["litellm-head"].models as Record<string, unknown>).extra).toBeDefined()
+  })
+})
+
+describe("auth and provider hooks", () => {
+  test("auth 훅의 공급자·방법과 provider 훅의 모델을 읽고 인증 정보를 넘긴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(
+      `
+      export const server = async () => ({
+        auth: {
+          provider: "mock-auth",
+          async loader(getAuth, provider) {
+            const auth = await getAuth()
+            return { baseURL: "https://" + provider.id + ".test", headers: { authorization: auth.key } }
+          },
+          methods: [{ type: "api", label: "API 키" }],
+        },
+        provider: {
+          id: "litellm-head",
+          async models(provider, context) {
+            return {
+              "hook-model": {
+                id: "hook-model",
+                name: "훅 모델 " + (context.auth?.key ?? "없음"),
+                variants: [{ id: "low" }, { id: "high" }],
+                limit: { context: 4096, output: 512 },
+                cost: [{ input: 1, output: 2, cache: { read: 0, write: 0 } }],
+              },
+            }
+          },
+        },
+      })
+    `,
+      "auth.js",
+    )
+    const loaded = await loadPlugins({ cwd: root })
+    expect(pluginAuthProviders(loaded)).toEqual(["mock-auth"])
+    expect(pluginProviderIDs(loaded)).toEqual(["litellm-head"])
+    expect(pluginAuthHook(loaded, "mock-auth")?.methods[0]).toMatchObject({ type: "api", label: "API 키" })
+    expect(pluginAuthHook(loaded, "missing")).toBeNull()
+
+    const models = await runProviderModels(loaded, { id: "litellm-head" }, { type: "api", key: "secret" })
+    expect(models["hook-model"]).toMatchObject({
+      name: "훅 모델 secret",
+      limit: { context: 4096, output: 512 },
+    })
+
+    expect(await runAuthLoader(loaded, { id: "mock-auth" })).toEqual({})
+    expect(await runAuthLoader(loaded, { id: "mock-auth" }, { type: "api", key: "secret" })).toEqual({
+      baseURL: "https://mock-auth.test",
+      headers: { authorization: "secret" },
+    })
+  })
+
+  test("auth loader가 실패하면 옵션 없음으로 본다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(
+      `
+      export const server = async () => ({
+        auth: {
+          provider: "mock-auth",
+          async loader() {
+            throw new Error("로더 실패")
+          },
+          methods: [{ type: "api", label: "API 키" }],
+        },
+      })
+    `,
+      "loader.js",
+    )
+    const loaded = await loadPlugins({ cwd: root })
+    expect(await runAuthLoader(loaded, { id: "mock-auth" }, { type: "api", key: "secret" })).toEqual({})
+  })
+
+  test("provider 훅이 실패하면 그 플러그인만 건너뛰고 다른 모델은 남긴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(
+      `
+      export const server = async () => ({
+        provider: {
+          id: "litellm-head",
+          async models() {
+            throw new Error("모델 목록 실패")
+          },
+        },
+      })
+    `,
+      "broken.js",
+    )
+    plugin(
+      `
+      export const server = async () => ({
+        provider: {
+          id: "litellm-head",
+          async models() {
+            return { ok: { name: "성공" } }
+          },
+        },
+      })
+    `,
+      "ok.js",
+    )
+    const loaded = await loadPlugins({ cwd: root })
+    expect(await runProviderModels(loaded, { id: "litellm-head" })).toEqual({
+      ok: { name: "성공" },
+    })
   })
 })

@@ -6,6 +6,7 @@ import {
   estimateCost,
   fetchModelList,
   listModels,
+  modelsFromProviderHook,
   normalizeLevel,
   normalizeModelId,
   parseModelCost,
@@ -123,5 +124,43 @@ describe("model list", () => {
   test("캐시도 없이 게이트가 실패하면 오류를 돌려준다", async () => {
     const down = gateWith(async () => new Response("down", { status: 503 }))
     await expect(listModels(down)).rejects.toThrow("HTTP 503")
+  })
+
+  test("provider 훅의 ModelV2 모양을 모델 정보로 읽는다", () => {
+    const models = modelsFromProviderHook({
+      "hook-model": {
+        id: "hook-model",
+        name: "훅 모델",
+        variants: [{ id: "low" }, { id: "high" }],
+        limit: { context: 4096, output: 512 },
+        cost: [{ input: 1.5, output: 2, cache: { read: 0.1, write: 0.2 } }],
+      },
+      disabled: { id: "disabled", enabled: false },
+      "bad id": { name: "무시" },
+      objectVariants: {
+        name: "객체 변형",
+        variants: { none: {}, medium: {} },
+        cost: { input: 1, output: 2 },
+      },
+    })
+    expect(models).toEqual([
+      {
+        id: "hook-model",
+        display: "훅 모델",
+        levels: ["low", "high"],
+        defaultLevel: null,
+        limits: { context: 4096, output: 512 },
+        cost: { input: 1.5, output: 2, cache: { read: 0.1, write: 0.2 } },
+      },
+      {
+        id: "objectVariants",
+        display: "객체 변형",
+        levels: ["none", "medium"],
+        defaultLevel: null,
+        limits: null,
+        cost: { input: 1, output: 2, cache: { read: 0, write: 0 } },
+      },
+    ])
+    expect(modelsFromProviderHook(null)).toEqual([])
   })
 })
