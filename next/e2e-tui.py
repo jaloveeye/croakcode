@@ -8,15 +8,18 @@ Linux 전용(pty). 외부 의존성 없음. 실패 시 0 이 아닌 코드로 �
     python3 next/e2e-tui.py --bin PATH  # 이미 빌드된 바이너리 사용
 """
 import base64
+import json
 import os
 import pty
 import re
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -36,14 +39,15 @@ def strip(data: str) -> str:
 
 
 class Session:
-    def __init__(self, bin_path, env, name, cwd=None):
+    def __init__(self, bin_path, env, name, cwd=None, args=None):
         self.name = name
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             if cwd:
                 os.chdir(cwd)
+            command = [bin_path] + (args or ["session", "--name", name, "--tui"])
             try:
-                os.execvpe(bin_path, [bin_path, "session", "--name", name, "--tui"], env)
+                os.execvpe(bin_path, command, env)
             except Exception:
                 os._exit(3)
         self.buf = ""
@@ -152,7 +156,8 @@ def main():
     env["PATH"] = bin_dir + ":" + env["PATH"]
     env["CROAK_E2E_PNG"] = clip_png
 
-    alpha = beta = None
+    alpha = beta = attach = None
+    server = None
     try:
         print("[1] 두 TUI 세션 시작")
         alpha = Session(bin_path, env, "alpha", work)
@@ -289,10 +294,66 @@ def main():
         code_b = beta.wait_exit()
         check("alpha exit 0", code_a == 0, f"code={code_a}")
         check("beta exit 0", code_b == 0, f"code={code_b}")
+
+        print("[6] attach 원격 TUI")
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        server = subprocess.Popen(
+            [bin_path, "serve", "--port", str(port)],
+            cwd=work,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.8)
+        if server.poll() is not None:
+            out = server.stdout.read() if server.stdout else ""
+            err = server.stderr.read() if server.stderr else ""
+            check("serve 시작", False, (out + err)[-300:])
+        else:
+            url = f"http://127.0.0.1:{port}"
+            request = urllib.request.Request(
+                url + "/session",
+                data=json.dumps({"cwd": work}).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                method="POST",
+            )
+            session_id = json.load(urllib.request.urlopen(request, timeout=3))["id"]
+            attach = Session(
+                bin_path,
+                env,
+                "attach",
+                work,
+                args=["attach", url, "--session", session_id, "--tui"],
+            )
+            time.sleep(1.0)
+            attach.read(0.4)
+            attach_screen = attach.screen()
+            check("attach 세션 헤더", f"세션에 연결됨: " in attach_screen and session_id in attach_screen, attach_screen[-300:])
+            attach.send("/todos\r")
+            time.sleep(0.4)
+            attach.read(0.4)
+            check("attach /todos", "할 일이 없다." in attach.screen(), attach.screen()[-300:])
+            attach.send("/help\r")
+            time.sleep(0.4)
+            attach.read(0.4)
+            check("attach /help", "원격 세션 명령:" in attach.screen(), attach.screen()[-300:])
+            attach.send("/quit\r")
+            code_attach = attach.wait_exit()
+            check("attach exit 0", code_attach == 0, f"code={code_attach}")
     finally:
-        for s in (alpha, beta):
+        for s in (alpha, beta, attach):
             if s:
                 s.kill()
+        if server:
+            server.terminate()
+            try:
+                server.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                server.kill()
         shutil.rmtree(base, ignore_errors=True)
 
     print()

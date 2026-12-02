@@ -1,0 +1,522 @@
+import type { ImageAttachment } from "./image"
+import type { Session } from "./session"
+import type { Status } from "./tui"
+
+export class AttachError extends Error {
+  code: string
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+export type RemoteInfo = {
+  id: string
+  title?: string
+  slug?: string
+  directory?: string
+  agent?: string
+  modelID?: string
+  time?: { created?: number; updated?: number }
+}
+
+type RemoteMessage = {
+  info?: { id?: string; role?: string; agent?: string }
+  parts?: Array<Record<string, unknown>>
+}
+
+type RemoteStatus = Record<string, { type?: string; error?: string }>
+
+export type AttachOptions = {
+  /** `http://localhost:4096` 같은 서버 주소. */
+  url: string
+  session?: string
+  continue?: boolean
+  fork?: boolean
+  directory?: string
+  password?: string
+  username?: string
+  /** TUI 또는 REPL로 한 줄씩 출력한다. */
+  output?: (line: string) => void
+  /** TUI 상태줄 갱신. */
+  onStatus?: (patch: Partial<Status>) => void
+}
+
+export type RemoteSession = Session & {
+  readonly closed: boolean
+  loadHistory(): Promise<void>
+  status(): Partial<Status>
+  info(): RemoteInfo | null
+}
+
+function normalizeBase(raw: string): string {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new AttachError("invalid_url", `서버 URL이 올바르지 않다: ${raw}`)
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new AttachError("invalid_url", "서버 URL은 http 또는 https여야 한다")
+  }
+  if (url.username || url.password) {
+    throw new AttachError("invalid_url", "URL에 자격 증명을 넣지 말고 --username/--password를 써라")
+  }
+  if (url.search || url.hash) {
+    throw new AttachError("invalid_url", "서버 URL에는 쿼리나 프래그먼트를 넣을 수 없다")
+  }
+  url.pathname = url.pathname.replace(/\/+$/, "")
+  return url.toString().replace(/\/$/, "")
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function indent(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => `  ${line}`)
+}
+
+export async function createRemoteSession(options: AttachOptions): Promise<RemoteSession> {
+  const base = normalizeBase(options.url)
+  const password = options.password ?? process.env.CROAKCODE_SERVER_PASSWORD
+  const username = options.username ?? process.env.CROAKCODE_SERVER_USERNAME ?? "croakcode"
+  const auth =
+    password === undefined || password === ""
+      ? {}
+      : { authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` }
+  const output = options.output ?? ((line: string) => process.stdout.write(`${line}\n`))
+  const lines: string[] = []
+  const emit = (line: string) => {
+    lines.push(line)
+    output(line)
+  }
+
+  let info: RemoteInfo | null = null
+  let activeAgent: string | undefined
+  let activeModel: string | undefined
+  let currentStatus: RemoteStatus = {}
+  let busy = false
+  let closed = false
+  let announced = false
+  let seen = new Set<string>()
+  let lastList: RemoteInfo[] = []
+  let resolveStop!: () => void
+  const stopped = new Promise<void>((resolve) => {
+    resolveStop = resolve
+  })
+
+  async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+    let response: Response
+    try {
+      response = await fetch(`${base}${path}`, {
+        ...init,
+        headers: {
+          ...auth,
+          ...((init.headers as Record<string, string> | undefined) ?? {}),
+        },
+      })
+    } catch (error) {
+      throw new AttachError("server_unreachable", `서버에 연결할 수 없다: ${errorMessage(error)}`)
+    }
+    const text = await response.text()
+    if (!response.ok) {
+      let message = text || `HTTP ${response.status}`
+      try {
+        const parsed = JSON.parse(text) as { error?: { message?: string } }
+        if (parsed.error?.message) message = parsed.error.message
+      } catch {
+        // JSON이 아니면 원문을 쓴다.
+      }
+      throw new AttachError(`http_${response.status}`, message)
+    }
+    if (response.status === 204 || !text) return undefined as T
+    try {
+      return JSON.parse(text) as T
+    } catch {
+      throw new AttachError("invalid_response", "서버 응답이 JSON이 아니다")
+    }
+  }
+
+  async function listSessions(limit = 100): Promise<RemoteInfo[]> {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (options.directory) params.set("directory", options.directory)
+    return call<RemoteInfo[]>(`/session?${params.toString()}`)
+  }
+
+  async function getSession(id: string): Promise<RemoteInfo> {
+    return call<RemoteInfo>(`/session/${encodeURIComponent(id)}`)
+  }
+
+  async function createSession(title?: string): Promise<RemoteInfo> {
+    return call<RemoteInfo>("/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...(title ? { title } : {}),
+        ...(options.directory ? { cwd: options.directory } : {}),
+      }),
+    })
+  }
+
+  async function forkSession(id: string, at?: number): Promise<RemoteInfo> {
+    return call<RemoteInfo>(`/session/${encodeURIComponent(id)}/fork`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(at === undefined ? {} : { at }),
+    })
+  }
+
+  async function fetchMessages(id: string): Promise<RemoteMessage[]> {
+    return call<RemoteMessage[]>(`/session/${encodeURIComponent(id)}/message`)
+  }
+
+  function statusPatch(): Partial<Status> {
+    const id = info?.id
+    const remote = id ? currentStatus[id] : undefined
+    const title = info?.title?.trim() || info?.slug || info?.id || "attach"
+    return {
+      name: title,
+      inbound: "remote",
+      activity: busy || remote?.type === "busy" ? "busy" : "idle",
+      peers: 0,
+      sessionId: info?.id,
+      cwd: info?.directory,
+      agent: activeAgent,
+      model: activeModel,
+    }
+  }
+
+  function notifyStatus(): void {
+    options.onStatus?.(statusPatch())
+  }
+
+  function finish(): void {
+    if (closed) return
+    closed = true
+    if (poll) clearInterval(poll)
+    resolveStop()
+  }
+
+  function writeBlock(role: string, text: string): void {
+    const parts = text.split(/\r?\n/)
+    emit(`[${role}] ${parts[0] ?? ""}`)
+    for (const line of parts.slice(1)) emit(`  ${line}`)
+  }
+
+  function renderMessage(message: RemoteMessage): void {
+    const meta = message.info ?? {}
+    if (meta.id && seen.has(meta.id)) return
+    if (meta.id) seen.add(meta.id)
+    const role = meta.role ?? "message"
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    for (const raw of parts) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue
+      const part = raw as Record<string, unknown>
+      if (part.type === "text" && typeof part.text === "string") {
+        writeBlock(role, part.text)
+      } else if (part.type === "file") {
+        const name = typeof part.filename === "string" ? part.filename : "첨부"
+        const mime = typeof part.mime === "string" ? ` (${part.mime})` : ""
+        emit(`[${role}] [file] ${name}${mime}`)
+      } else if (part.type === "tool") {
+        const tool = typeof part.tool === "string" ? part.tool : "tool"
+        const state = part.state && typeof part.state === "object" ? (part.state as Record<string, unknown>) : {}
+        const status = typeof state.status === "string" ? ` ${state.status}` : ""
+        emit(`[tool] ${tool}${status}`)
+        const result = state.output ?? state.raw
+        if (typeof result === "string" && result.trim()) {
+          emit(`[tool] ${tool} 결과`)
+          for (const line of indent(result).slice(0, 80)) emit(line)
+        } else if (result !== undefined) {
+          for (const line of indent(JSON.stringify(result, null, 2)).slice(0, 80)) emit(line)
+        }
+      }
+    }
+  }
+
+  async function loadHistory(): Promise<void> {
+    if (!info) return
+    const all = await fetchMessages(info.id)
+    const title = info.title?.trim() || info.slug || info.id
+    if (!announced) {
+      emit(`세션에 연결됨: ${title} (${info.id})`)
+      announced = true
+    }
+    for (const message of all) renderMessage(message)
+    notifyStatus()
+  }
+
+  async function switchTo(next: RemoteInfo): Promise<void> {
+    info = next
+    activeAgent = next.agent
+    activeModel = next.modelID
+    currentStatus = {}
+    announced = false
+    seen = new Set<string>()
+    remote.id = next.id
+    remote.name = next.title?.trim() || next.slug || next.id
+    notifyStatus()
+    await loadHistory()
+  }
+
+  async function showStatus(): Promise<void> {
+    if (!info) return
+    const status = await call<RemoteStatus>("/session/status")
+    currentStatus = status
+    const current = status[info.id]
+    emit(`세션: ${info.title ?? info.id}`)
+    emit(`id: ${info.id}`)
+    if (info.directory) emit(`cwd: ${info.directory}`)
+    if (activeAgent) emit(`agent: ${activeAgent}`)
+    if (activeModel) emit(`model: ${activeModel}`)
+    emit(`상태: ${busy ? "busy" : (current?.type ?? "unknown")}${current?.error ? ` (${current.error})` : ""}`)
+    notifyStatus()
+  }
+
+  async function showTodos(): Promise<void> {
+    if (!info) return
+    const todos = await call<Array<{ status?: string; content?: string }>>(
+      `/session/${encodeURIComponent(info.id)}/todo`,
+    )
+    if (!Array.isArray(todos) || todos.length === 0) {
+      emit("할 일이 없다.")
+      return
+    }
+    for (const todo of todos) emit(`[${todo.status ?? "?"}] ${todo.content ?? ""}`)
+  }
+
+  async function showModels(): Promise<void> {
+    const data = await call<{ models?: Array<{ id?: string; display?: string }> }>("/models")
+    const models = Array.isArray(data.models) ? data.models : []
+    for (const model of models) emit(`${model.id ?? "?"}${model.display ? `  ${model.display}` : ""}`)
+    if (models.length === 0) emit("사용 가능한 모델이 없다.")
+  }
+
+  async function showAgents(): Promise<void> {
+    const agents = await call<Array<{ name?: string; description?: string }>>("/agent")
+    if (!Array.isArray(agents) || agents.length === 0) {
+      emit("사용 가능한 에이전트가 없다.")
+      return
+    }
+    for (const agent of agents) emit(`${agent.name ?? "?"}${agent.description ? `  ${agent.description}` : ""}`)
+  }
+
+  function help(): void {
+    for (const line of [
+      "원격 세션 명령:",
+      "  /sessions              세션 목록(최근 100개)",
+      "  /session [id|번호]     세션 전환(인자 없으면 현재 세션)",
+      "  /new [제목]            새 세션을 만들고 전환",
+      "  /fork [at]             현재 세션을 포크하고 전환",
+      "  /refresh               원격 이력을 다시 읽는다",
+      "  /todos                 할 일 목록",
+      "  /models                모델 목록",
+      "  /agents                에이전트 목록",
+      "  /model [별칭]          모델 조회·변경",
+      "  /agent [역할]          에이전트 조회·변경",
+      "  /status                세션 상태",
+      "  /dir                   서버 작업 디렉터리",
+      "  /help                  이 도움말",
+      "  /quit                  연결 종료",
+      "그 밖의 입력은 프롬프트로 보낸다. 이미지·undo/redo/compact/abort는 원격에서 지원하지 않는다.",
+    ]) {
+      emit(line)
+    }
+  }
+
+  async function runCommand(line: string): Promise<void> {
+    const body = line.slice(1)
+    const [name = ""] = body.split(/\s+/)
+    const argument = body.slice(name.length).trim()
+    switch (name) {
+      case "quit":
+      case "exit":
+        emit("(연결 종료)")
+        finish()
+        return
+      case "help":
+        help()
+        return
+      case "sessions":
+        lastList = await listSessions()
+        if (lastList.length === 0) emit("세션이 없다.")
+        lastList.forEach((item, index) => {
+          emit(`[${index + 1}] ${item.id}  ${item.title ?? item.slug ?? ""}`)
+        })
+        return
+      case "session": {
+        if (!argument) {
+          if (info) emit(`${info.id}  ${info.title ?? ""}`)
+          return
+        }
+        let next: RemoteInfo | undefined
+        if (/^[0-9]+$/.test(argument)) {
+          if (lastList.length === 0) lastList = await listSessions()
+          next = lastList[Number(argument) - 1]
+          if (!next) throw new AttachError("session_not_found", `목록 번호가 올바르지 않다: ${argument}`)
+        } else {
+          next = await getSession(argument)
+        }
+        await switchTo(next)
+        return
+      }
+      case "new": {
+        const created = await createSession(argument || undefined)
+        await switchTo(created)
+        emit(`새 세션: ${created.title ?? created.id}`)
+        return
+      }
+      case "fork": {
+        if (!info) throw new AttachError("session_missing", "포크할 세션이 없다")
+        const at = argument ? Number(argument) : undefined
+        if (at !== undefined && (!Number.isSafeInteger(at) || at < 1)) {
+          throw new AttachError("invalid_fork_point", "포크 지점은 1 이상의 정수여야 한다")
+        }
+        const forked = await forkSession(info.id, at)
+        await switchTo(forked)
+        emit(`포크됨: ${forked.id}`)
+        return
+      }
+      case "refresh":
+        await loadHistory()
+        return
+      case "todos":
+        await showTodos()
+        return
+      case "models":
+        await showModels()
+        return
+      case "agents":
+        await showAgents()
+        return
+      case "model":
+        if (argument) {
+          activeModel = argument
+          emit(`model: ${activeModel}`)
+          notifyStatus()
+        } else emit(`model: ${activeModel ?? "(세션 기본값)"}`)
+        return
+      case "agent":
+        if (argument) {
+          activeAgent = argument
+          emit(`agent: ${activeAgent}`)
+          notifyStatus()
+        } else emit(`agent: ${activeAgent ?? "(세션 기본값)"}`)
+        return
+      case "status":
+        await showStatus()
+        return
+      case "dir":
+        if (info?.directory) emit(info.directory)
+        else emit("(서버가 작업 디렉터리를 보고하지 않았다)")
+        return
+      default:
+        throw new AttachError("unsupported_command", `원격 세션에서 지원하지 않는 명령이다: /${name}`)
+    }
+  }
+
+  async function sendPrompt(text: string): Promise<void> {
+    if (!info) throw new AttachError("session_missing", "세션이 선택되지 않았다")
+    if (busy) {
+      emit("(이미 응답을 기다리는 중이다)")
+      return
+    }
+    busy = true
+    notifyStatus()
+    try {
+      const body: Record<string, unknown> = { parts: [{ type: "text", text }] }
+      if (activeAgent) body.agent = activeAgent
+      if (activeModel) body.model = activeModel
+      await call(`/session/${encodeURIComponent(info.id)}/message`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      await loadHistory()
+    } finally {
+      busy = false
+      notifyStatus()
+    }
+  }
+
+  async function handleLine(line: string): Promise<void> {
+    if (closed) return
+    const text = line.trim()
+    if (!text) return
+    try {
+      if (text.startsWith("/")) await runCommand(text)
+      else await sendPrompt(text)
+    } catch (error) {
+      emit(`(오류) ${errorMessage(error)}`)
+    }
+  }
+
+  async function refreshStatus(): Promise<void> {
+    if (closed || !info) return
+    try {
+      currentStatus = await call<RemoteStatus>("/session/status")
+      notifyStatus()
+    } catch {
+      // 상태 조회 실패는 대화를 막지 않는다.
+    }
+  }
+
+  const poll = setInterval(() => {
+    void refreshStatus()
+  }, 2000)
+  if (poll.unref) poll.unref()
+
+  const remote: RemoteSession = {
+    id: "",
+    name: "attach",
+    stop: () => stopped,
+    interrupt: async () => {
+      finish()
+    },
+    handleLine,
+    attach(images: ImageAttachment[]) {
+      if (images.length > 0) emit("(원격 세션은 이미지 첨부를 지원하지 않는다)")
+    },
+    attachments: () => [],
+    transcript: () => [...lines],
+    get closed() {
+      return closed
+    },
+    loadHistory,
+    status: statusPatch,
+    info: () => info,
+  }
+
+  try {
+    if (options.fork && !options.session && !options.continue) {
+      throw new AttachError("usage", "--fork는 --session 또는 --continue와 함께 써야 한다")
+    }
+    let next: RemoteInfo
+    if (options.session) {
+      next = await getSession(options.session)
+      if (options.fork) next = await forkSession(next.id)
+    } else if (options.continue) {
+      const list = await listSessions()
+      if (list.length === 0) throw new AttachError("session_not_found", "이어갈 세션이 서버에 없다")
+      const target = list[0] as RemoteInfo
+      next = options.fork ? await forkSession(target.id) : target
+    } else {
+      next = await createSession()
+    }
+    info = next
+    activeAgent = next.agent
+    activeModel = next.modelID
+    remote.id = next.id
+    remote.name = next.title?.trim() || next.slug || next.id
+    notifyStatus()
+  } catch (error) {
+    finish()
+    throw error
+  }
+
+  void refreshStatus()
+  return remote
+}

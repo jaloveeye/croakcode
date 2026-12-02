@@ -2,7 +2,8 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { arch, homedir, release, type as osType } from "node:os"
-import { join } from "node:path"
+import { createInterface } from "node:readline"
+import { join, resolve } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
 import { completion, type Call, type Message } from "./chat"
 import { readFileBounded, SafeError, validateFilename } from "./fsafe"
@@ -28,7 +29,7 @@ import {
 import { startSession, SessionError } from "./session"
 import { listAgents, resolveAgent } from "./agents"
 import { DEFAULT_MODEL, listModels } from "./models"
-import { createTui } from "./tui"
+import { createTui, type Status } from "./tui"
 import { loadTuiConfig } from "./tui-config"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
@@ -38,6 +39,7 @@ import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, soc
 import { loadSettings } from "./settings"
 import { discoverSkills } from "./skills"
 import { startServer, type ServeHandle } from "./server"
+import { AttachError, createRemoteSession } from "./attach"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -84,6 +86,15 @@ const USAGE = `사용법: croakcode-next <command> [args]
   web [--port <n>] [--hostname <주소>] [--cors <origin,...>] [--no-open]
                             브라우저용 웹 UI와 API 서버를 연다
                              --no-open 은 브라우저 자동 실행을 끈다
+  attach <url> [--session <id>|--continue] [--fork]
+                            실행 중인 서버의 세션에 붙는다
+    --dir, -d <경로>         서버 작업 디렉터리
+    --session, -s <id>       붙을 세션 id
+    --continue, -c           가장 최근 세션을 이어간다
+    --fork                   대상 세션을 복제해 붙는다
+    --password, -p <암호>    Basic 인증 암호
+    --username, -u <이름>    Basic 인증 사용자 (기본: croakcode)
+    --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
   debug paths|info|config|startup|skill
                             진단 정보(경로·환경·설정·시작 시간·스킬)를 출력한다
   debug agent <역할>        에이전트 정의를 JSON으로 출력한다
@@ -218,7 +229,9 @@ function firstUserMessage(filename: string, prompt: string): string {
 
 function safeErrorReason(error: unknown): string {
   if (error instanceof CliError) return `${error.code}: ${error.message}`
-  if (error instanceof SessionError || error instanceof PeerError) return `${error.code}: ${error.message}`
+  if (error instanceof SessionError || error instanceof PeerError || error instanceof AttachError) {
+    return `${error.code}: ${error.message}`
+  }
   const code = (error as { code?: unknown } | null)?.code
   if (typeof code === "string") {
     if (code === "gate_unavailable" || code === "gate_denied" || code === "login_required") {
@@ -808,7 +821,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve web debug completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve web attach debug completion send"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -1256,6 +1269,177 @@ async function commandWeb(argv: string[]): Promise<void> {
   await runServer(parseServerArgs(argv, true), true)
 }
 
+type AttachArgs = {
+  url: string
+  session?: string
+  directory?: string
+  password?: string
+  username?: string
+  shouldContinue: boolean
+  fork: boolean
+  forceTui: boolean
+  forceNoTui: boolean
+}
+
+function parseAttachArgs(argv: string[]): AttachArgs {
+  let url: string | undefined
+  let session: string | undefined
+  let directory: string | undefined
+  let password: string | undefined
+  let username: string | undefined
+  let shouldContinue = false
+  let fork = false
+  let forceTui = false
+  let forceNoTui = false
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] as string
+    const takeValue = (name: string): string => {
+      const value = argv[++index]
+      if (value === undefined || value === "") fail("usage", `${name} 뒤에 값이 필요하다`)
+      return value
+    }
+    if (arg === "--session" || arg === "-s") {
+      session = takeValue(arg)
+    } else if (arg.startsWith("--session=")) {
+      session = arg.slice("--session=".length)
+      if (!session) fail("usage", "--session 뒤에 값이 필요하다")
+    } else if (arg === "--dir" || arg === "-d") {
+      directory = takeValue(arg)
+    } else if (arg.startsWith("--dir=")) {
+      directory = arg.slice("--dir=".length)
+      if (!directory) fail("usage", "--dir 뒤에 값이 필요하다")
+    } else if (arg === "--password" || arg === "-p") {
+      password = takeValue(arg)
+    } else if (arg.startsWith("--password=")) {
+      password = arg.slice("--password=".length)
+    } else if (arg === "--username" || arg === "-u") {
+      username = takeValue(arg)
+    } else if (arg.startsWith("--username=")) {
+      username = arg.slice("--username=".length)
+      if (!username) fail("usage", "--username 뒤에 값이 필요하다")
+    } else if (arg === "--continue" || arg === "-c") {
+      shouldContinue = true
+    } else if (arg === "--fork") {
+      fork = true
+    } else if (arg === "--tui") {
+      forceTui = true
+    } else if (arg === "--no-tui") {
+      forceNoTui = true
+    } else if (arg === "--dangerously-skip-permissions" || arg === "--print-logs") {
+      // 원격 서버 정책을 따르므로 클라이언트에서는 받기만 한다.
+    } else if (arg.startsWith("-")) {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    } else if (url === undefined) {
+      url = arg
+    } else {
+      fail("usage", "서버 URL은 하나만 지정할 수 있다")
+    }
+  }
+  if (!url || !url.trim()) fail("usage", "attach 에는 서버 URL이 필요하다")
+  if (session !== undefined && shouldContinue) fail("usage", "--session 과 --continue 는 함께 쓸 수 없다")
+  if (fork && !session && !shouldContinue) fail("usage", "--fork 는 --session 또는 --continue 와 함께 써야 한다")
+  return {
+    url,
+    session,
+    directory,
+    password,
+    username,
+    shouldContinue,
+    fork,
+    forceTui,
+    forceNoTui,
+  }
+}
+
+async function commandAttach(argv: string[]): Promise<void> {
+  const args = parseAttachArgs(argv)
+  if (args.directory) {
+    try {
+      if (statSync(args.directory).isDirectory()) args.directory = resolve(args.directory)
+    } catch {
+      // 원격 경로일 수 있으므로 존재하지 않으면 그대로 서버에 넘긴다.
+    }
+  }
+  const useTui = args.forceTui || (!args.forceNoTui && Boolean(process.stdin.isTTY && process.stdout.isTTY))
+  if (!useTui) {
+    const remote = await createRemoteSession({
+      url: args.url,
+      session: args.session,
+      continue: args.shouldContinue,
+      fork: args.fork,
+      directory: args.directory,
+      password: args.password,
+      username: args.username,
+      output: (line) => process.stdout.write(`${line}\n`),
+    })
+    await remote.loadHistory().catch((error: unknown) => {
+      process.stderr.write(`croakcode-next: ${safeErrorReason(error)}\n`)
+    })
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: false })
+    const shutdown = () => {
+      void remote.interrupt().finally(() => {
+        rl.close()
+        process.exit(0)
+      })
+    }
+    process.once("SIGINT", shutdown)
+    process.once("SIGTERM", shutdown)
+    try {
+      for await (const line of rl) {
+        await remote.handleLine(line)
+        if (remote.closed) break
+      }
+    } finally {
+      process.off("SIGINT", shutdown)
+      process.off("SIGTERM", shutdown)
+      rl.close()
+      await remote.interrupt()
+    }
+    return
+  }
+
+  const tui = createTui(process.stdin, process.stdout, {
+    name: "attach",
+    inbound: "remote",
+    activity: "idle",
+    peers: 0,
+  })
+  let started = false
+  let pendingStatus: Partial<Status> | null = null
+  const remote = await createRemoteSession({
+    url: args.url,
+    session: args.session,
+    continue: args.shouldContinue,
+    fork: args.fork,
+    directory: args.directory,
+    password: args.password,
+    username: args.username,
+    output: (line) => tui.writeLine(line),
+    onStatus: (patch) => {
+      if (started) tui.setStatus(patch)
+      else pendingStatus = { ...(pendingStatus ?? {}), ...patch }
+    },
+  })
+  tui.start(remote)
+  started = true
+  if (pendingStatus) tui.setStatus(pendingStatus)
+  void remote.loadHistory().catch((error: unknown) => {
+    tui.writeLine(`(오류) ${safeErrorReason(error)}`)
+  })
+  const shutdown = () => {
+    void remote.interrupt().finally(() => {
+      tui.close()
+      process.exit(0)
+    })
+  }
+  process.once("SIGINT", shutdown)
+  process.once("SIGTERM", shutdown)
+  await remote.stop()
+  process.off("SIGINT", shutdown)
+  process.off("SIGTERM", shutdown)
+  tui.close()
+}
+
 async function commandSend(): Promise<void> {
   fail("usage", "메시지 보내기는 세션 안에서 /send 로 수행한다. 세션을 열려면 session 명령을 사용하라")
 }
@@ -1335,6 +1519,8 @@ function main(argv: string[]): void | Promise<void> {
       return commandServe(rest)
     case "web":
       return commandWeb(rest)
+    case "attach":
+      return commandAttach(rest)
     case "debug":
       commandDebug(rest)
       return
