@@ -1,0 +1,327 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { Gate } from "./gate"
+import { startServer, type ServeHandle, type ServeOptions } from "./server"
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function sse(events: unknown[]): Response {
+  const body = events.map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`).join("") + "data: [DONE]\r\n\r\n"
+  return new Response(body, { headers: { "content-type": "text/event-stream" } })
+}
+
+function textEvents(reply: string): unknown[] {
+  return [
+    { choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+  ]
+}
+
+function textGate(reply: string, delayMs = 0): Gate {
+  return {
+    publicKey: null as unknown as Gate["publicKey"],
+    async post(route) {
+      if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+      if (delayMs > 0) await sleep(delayMs)
+      return sse(textEvents(reply))
+    },
+  }
+}
+
+function withModelList(gate: Gate, models: unknown[]): Gate {
+  return {
+    ...gate,
+    async get(route) {
+      if (route !== "/v1/croak/models") throw new Error(`unexpected route: ${route}`)
+      return Response.json({ models })
+    },
+  }
+}
+
+type Json = Record<string, unknown>
+
+let root = ""
+let saved: Record<string, string | undefined> = {}
+let servers: ServeHandle[] = []
+
+function setEnv(key: string, value: string | undefined): void {
+  if (!(key in saved)) saved[key] = process.env[key]
+  if (value === undefined) delete process.env[key]
+  else process.env[key] = value
+}
+
+async function serve(options: Partial<ServeOptions> = {}): Promise<ServeHandle> {
+  const handle = await startServer({
+    version: "test",
+    port: 0,
+    cwd: root,
+    gate: textGate("응답"),
+    password: "",
+    ...options,
+  })
+  servers.push(handle)
+  return handle
+}
+
+async function request(
+  server: ServeHandle,
+  path: string,
+  method = "GET",
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  return fetch(server.url + path, {
+    method,
+    headers: body === undefined ? headers : { "content-type": "application/json", ...headers },
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+  })
+}
+
+async function createSession(server: ServeHandle, body: Json = {}): Promise<Json> {
+  const response = await request(server, "/session", "POST", body)
+  expect(response.status).toBe(201)
+  return (await response.json()) as Json
+}
+
+async function messages(server: ServeHandle, id: string): Promise<Json[]> {
+  const response = await request(server, `/session/${id}/message`)
+  expect(response.status).toBe(200)
+  return (await response.json()) as Json[]
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "croak-server-"))
+  saved = {}
+  servers = []
+  setEnv("XDG_DATA_HOME", join(root, "data"))
+  setEnv("XDG_RUNTIME_DIR", join(root, "run"))
+  setEnv("CROAK_CONFIG_DIR", join(root, "config"))
+  setEnv("CROAKCODE_DISABLE_GLOBAL_SKILLS", "1")
+  setEnv("CROAKCODE_DISABLE_GLOBAL_COMMANDS", "1")
+  setEnv("CROAKCODE_DISABLE_GLOBAL_PLUGINS", "1")
+  setEnv("CROAKCODE_TRUST_PROJECT_PLUGINS", undefined)
+  setEnv("CROAKCODE_DISABLE_GLOBAL_MCP", "1")
+  setEnv("CROAKCODE_TRUST_PROJECT_MCP", undefined)
+})
+
+afterEach(async () => {
+  for (const server of servers.reverse()) {
+    try {
+      await server.stop()
+    } catch {
+      // 정리 실패는 무시한다
+    }
+  }
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  rmSync(root, { recursive: true, force: true })
+})
+
+describe("serve API", () => {
+  test("health와 path는 인증 없이 열려 있고 세션을 만들고 조회한다", async () => {
+    const server = await serve()
+    const health = await request(server, "/global/health")
+    expect(health.status).toBe(200)
+    expect(await health.json()).toMatchObject({ healthy: true, version: "test" })
+
+    const paths = (await (await request(server, "/path")).json()) as Json
+    expect(paths.cwd).toBe(root)
+    expect(paths.database).toContain(join("data", "croakcode-next", "sessions.db"))
+
+    const created = await createSession(server, { title: "테스트 세션" })
+    expect(created.id).toStartWith("ses_")
+    expect(created.directory).toBe(root)
+
+    const list = (await (await request(server, "/session")).json()) as Json[]
+    expect(list.map((item) => item.id)).toContain(created.id)
+
+    const one = await request(server, `/session/${created.id}`)
+    expect(one.status).toBe(200)
+    expect(((await one.json()) as Json).id).toBe(created.id)
+
+    const todo = await request(server, `/session/${created.id}/todo`)
+    expect(todo.status).toBe(200)
+    expect(await todo.json()).toEqual([])
+  })
+
+  test("메시지를 보내면 이력에 사용자/도우미 메시지가 저장되고 idle이 된다", async () => {
+    const server = await serve({ gate: textGate("서버 응답") })
+    const created = await createSession(server)
+    const id = created.id as string
+
+    const response = await request(server, `/session/${id}/message`, "POST", {
+      parts: [{ type: "text", text: "안녕" }],
+    })
+    expect(response.status).toBe(200)
+    const reply = (await response.json()) as Json
+    expect((reply.info as Json).role).toBe("assistant")
+    expect(JSON.stringify(reply.parts)).toContain("서버 응답")
+
+    const history = await messages(server, id)
+    expect(history).toHaveLength(2)
+    expect((history[0]?.info as Json).role).toBe("user")
+    expect((history[1]?.info as Json).role).toBe("assistant")
+
+    const status = (await (await request(server, "/session/status")).json()) as Json
+    expect(status[id]).toMatchObject({ type: "idle" })
+
+    const single = await request(server, `/session/${id}/message/${(reply.info as Json).id as string}`)
+    expect(single.status).toBe(200)
+  })
+
+  test("prompt_async는 즉시 204를 돌려주고 실행 중에는 409를 반환한다", async () => {
+    const server = await serve({ gate: textGate("느린 응답", 200) })
+    const created = await createSession(server)
+    const id = created.id as string
+
+    const first = await request(server, `/session/${id}/prompt_async`, "POST", {
+      parts: [{ type: "text", text: "비동기" }],
+    })
+    expect(first.status).toBe(204)
+
+    const busy = await request(server, `/session/${id}/message`, "POST", {
+      parts: [{ type: "text", text: "중복" }],
+    })
+    expect(busy.status).toBe(409)
+    expect(((await busy.json()) as Json).error).toMatchObject({ code: "session_busy" })
+
+    let history: Json[] = []
+    for (let i = 0; i < 100; i++) {
+      history = await messages(server, id)
+      if (history.length >= 2) break
+      await sleep(25)
+    }
+    expect(history).toHaveLength(2)
+    const status = (await (await request(server, "/session/status")).json()) as Json
+    expect(status[id]).toMatchObject({ type: "idle" })
+  })
+
+  test("fork는 지정한 지점까지만 복제한다", async () => {
+    const server = await serve()
+    const created = await createSession(server)
+    const id = created.id as string
+    await request(server, `/session/${id}/message`, "POST", { parts: [{ type: "text", text: "포크 원본" }] })
+
+    const fork = await request(server, `/session/${id}/fork`, "POST", { at: 1 })
+    expect(fork.status).toBe(201)
+    const forked = (await fork.json()) as Json
+    expect(forked.id).not.toBe(id)
+    expect(forked.parentID).toBe(id)
+
+    const copied = await messages(server, forked.id as string)
+    expect(copied).toHaveLength(1)
+    expect((copied[0]?.info as Json).role).toBe("user")
+  })
+
+  test("입력 오류는 400, 없는 경로와 세션은 404로 응답한다", async () => {
+    const server = await serve()
+
+    const outside = await request(server, "/session", "POST", { cwd: join(root, "..") })
+    expect(outside.status).toBe(400)
+    expect(((await outside.json()) as Json).error).toMatchObject({ code: "cwd_unsupported" })
+
+    const badAgent = await request(server, "/session", "POST", { agent: "없는역할" })
+    expect(badAgent.status).toBe(400)
+    expect(((await badAgent.json()) as Json).error).toMatchObject({ code: "agent_unknown" })
+
+    const badJson = await request(server, "/session", "POST", "{")
+    expect(badJson.status).toBe(400)
+    expect(((await badJson.json()) as Json).error).toMatchObject({ code: "invalid_json" })
+
+    const created = await createSession(server)
+    const badPart = await request(server, `/session/${created.id as string}/message`, "POST", {
+      parts: [{ type: "file", path: "README.md" }],
+    })
+    expect(badPart.status).toBe(400)
+    expect(((await badPart.json()) as Json).error).toMatchObject({ code: "unsupported_part" })
+
+    expect((await request(server, "/session/missing")).status).toBe(404)
+    expect((await request(server, "/nope")).status).toBe(404)
+  })
+
+  test("CROAKCODE_SERVER_PASSWORD가 있으면 Basic 인증을 요구한다", async () => {
+    const server = await serve({ password: "s3cret", username: "croak" })
+    expect((await request(server, "/global/health")).status).toBe(200)
+    expect((await request(server, "/session")).status).toBe(401)
+
+    const wrong = await request(server, "/session", "GET", undefined, {
+      authorization: `Basic ${Buffer.from("croak:nope").toString("base64")}`,
+    })
+    expect(wrong.status).toBe(401)
+
+    const ok = await request(server, "/session", "GET", undefined, {
+      authorization: `Basic ${Buffer.from("croak:s3cret").toString("base64")}`,
+    })
+    expect(ok.status).toBe(200)
+
+    const token = Buffer.from("croak:s3cret").toString("base64")
+    expect((await request(server, `/session?auth_token=${encodeURIComponent(token)}`)).status).toBe(200)
+  })
+
+  test("--cors 허용 origin에만 헤더를 붙인다", async () => {
+    const server = await serve({ cors: ["https://app.example"] })
+    const allowed = await request(server, "/global/health", "GET", undefined, { origin: "https://app.example" })
+    expect(allowed.headers.get("access-control-allow-origin")).toBe("https://app.example")
+
+    const denied = await request(server, "/global/health", "GET", undefined, { origin: "https://other.example" })
+    expect(denied.headers.get("access-control-allow-origin")).toBeNull()
+
+    const preflight = await fetch(server.url + "/session", {
+      method: "OPTIONS",
+      headers: { origin: "https://app.example", "access-control-request-method": "POST" },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("https://app.example")
+  })
+
+  test("CLI serve가 실제 포트를 출력하고 SIGTERM으로 정상 종료한다", async () => {
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, "cli.ts"), "serve", "--port", "0"], {
+      cwd: root,
+      env: Object.fromEntries(Object.entries(process.env)),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const reader = proc.stdout.getReader()
+    const decoder = new TextDecoder()
+    let line = ""
+    const deadline = Date.now() + 5_000
+    while (!line.includes("\n") && Date.now() < deadline) {
+      const chunk = await Promise.race([
+        reader.read(),
+        sleep(100).then(() => ({ done: false, value: undefined }) as const),
+      ])
+      if (chunk.value) line += decoder.decode(chunk.value, { stream: true })
+    }
+    expect(line).toContain("croakcode-next server listening on http://127.0.0.1:")
+    const port = Number(/:(\d+)/.exec(line)?.[1])
+    expect(port).toBeGreaterThan(0)
+    const health = await fetch(`http://127.0.0.1:${port}/global/health`)
+    expect(health.status).toBe(200)
+    proc.kill("SIGTERM")
+    expect(await proc.exited).toBe(0)
+    reader.releaseLock()
+  })
+
+  test("모델 목록과 설정을 조회·변경한다", async () => {
+    const models = [{ id: "croak", display: "Croak", levels: ["low"], default: "low" }]
+    const server = await serve({ gate: withModelList(textGate("응답"), models) })
+
+    const list = await request(server, "/models")
+    expect(list.status).toBe(200)
+    expect(await list.json()).toMatchObject({ models: [{ id: "croak", display: "Croak" }] })
+
+    const config = (await (await request(server, "/global/config")).json()) as Json
+    expect(config).toMatchObject({ inbound: "hold", thinking: "hide" })
+
+    const patched = await request(server, "/global/config", "PATCH", { inbound: "accept", thinking: "show" })
+    expect(patched.status).toBe(200)
+    expect(await patched.json()).toEqual({ inbound: "accept", thinking: "show" })
+
+    const invalid = await request(server, "/global/config", "PATCH", { inbound: "nope" })
+    expect(invalid.status).toBe(400)
+  })
+})

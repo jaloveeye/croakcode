@@ -37,6 +37,7 @@ import { authUrl, caFile, load as loadAuthSession, sessionFile } from "./auth"
 import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, socketDir, tuiFile } from "./paths"
 import { loadSettings } from "./settings"
 import { discoverSkills } from "./skills"
+import { startServer } from "./server"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -77,6 +78,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
   db migrate                스키마를 만들거나 보강한다
   db <query> [--format json|tsv]
                             읽기 전용 SQL을 실행한다
+  serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]
+                            헤드리스 HTTP API 서버를 연다
+                             CROAKCODE_SERVER_PASSWORD가 있으면 Basic 인증을 요구한다
   debug paths|info|config|startup|skill
                             진단 정보(경로·환경·설정·시작 시간·스킬)를 출력한다
   debug agent <역할>        에이전트 정의를 JSON으로 출력한다
@@ -801,7 +805,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db debug completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve debug completion send"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -1140,6 +1144,56 @@ function commandDebug(argv: string[]): void {
   }
 }
 
+async function commandServe(argv: string[]): Promise<void> {
+  let hostname = "127.0.0.1"
+  let port = 4096
+  const cors: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--port" || arg.startsWith("--port=")) {
+      const raw = arg === "--port" ? argv[++i] : arg.slice("--port=".length)
+      if (raw === undefined) fail("usage", "--port 뒤에 숫자가 필요하다")
+      const value = Number(raw)
+      if (!Number.isSafeInteger(value) || value < 0 || value > 65535) {
+        fail("usage", "--port 는 0 이상 65535 이하의 정수여야 한다")
+      }
+      port = value
+    } else if (arg === "--hostname" || arg.startsWith("--hostname=")) {
+      const value = arg === "--hostname" ? argv[++i] : arg.slice("--hostname=".length)
+      if (!value) fail("usage", "--hostname 뒤에 주소가 필요하다")
+      hostname = value
+    } else if (arg === "--cors" || arg.startsWith("--cors=")) {
+      const value = arg === "--cors" ? argv[++i] : arg.slice("--cors=".length)
+      if (!value) fail("usage", "--cors 뒤에 origin이 필요하다")
+      for (const origin of value.split(",")) {
+        const trimmed = origin.trim()
+        if (trimmed) cors.push(trimmed)
+      }
+    } else if (arg === "--print-logs") {
+      continue
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  if (!process.env.CROAKCODE_SERVER_PASSWORD && hostname !== "127.0.0.1" && hostname !== "localhost" && hostname !== "::1") {
+    process.stderr.write("croakcode-next: 경고: CROAKCODE_SERVER_PASSWORD 없이 외부 인터페이스에 바인딩한다\n")
+  }
+  const handle = await startServer({ version: VERSION, hostname, port, cors })
+  process.stdout.write(`croakcode-next server listening on ${handle.url}\n`)
+  await new Promise<void>((resolvePromise) => {
+    const stop = () => {
+      process.off("SIGINT", stop)
+      process.off("SIGTERM", stop)
+      void handle.stop().then(
+        () => resolvePromise(),
+        () => resolvePromise(),
+      )
+    }
+    process.once("SIGINT", stop)
+    process.once("SIGTERM", stop)
+  })
+}
+
 async function commandSend(): Promise<void> {
   fail("usage", "메시지 보내기는 세션 안에서 /send 로 수행한다. 세션을 열려면 session 명령을 사용하라")
 }
@@ -1215,6 +1269,8 @@ function main(argv: string[]): void | Promise<void> {
     case "db":
       commandDb(rest)
       return
+    case "serve":
+      return commandServe(rest)
     case "debug":
       commandDebug(rest)
       return
