@@ -173,6 +173,27 @@ describe("serve API", () => {
     expect(single.status).toBe(200)
   })
 
+  test("file 파트의 data URL 이미지를 첨부로 저장한다", async () => {
+    const server = await serve({ gate: textGate("이미지 확인") })
+    const created = await createSession(server)
+    const id = created.id as string
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+
+    const response = await request(server, `/session/${id}/message`, "POST", {
+      parts: [
+        { type: "text", text: "이미지를 봐라" },
+        { type: "file", mime: "image/png", filename: "dot.png", url: `data:image/png;base64,${png}` },
+      ],
+    })
+    expect(response.status).toBe(200)
+
+    const history = await messages(server, id)
+    const user = history.find((item) => (item.info as Json).role === "user")
+    const parts = user?.parts as Json[]
+    expect(parts.some((part) => part.type === "file" && part.url === `data:image/png;base64,${png}`)).toBe(true)
+    expect((history.at(-1)?.info as Json).role).toBe("assistant")
+  })
+
   test("prompt_async는 즉시 204를 돌려주고 실행 중에는 409를 반환한다", async () => {
     const server = await serve({ gate: textGate("느린 응답", 200) })
     const created = await createSession(server)
@@ -352,6 +373,8 @@ describe("serve API", () => {
     expect(html).toContain("<title>croakcode web</title>")
     expect(html).toContain('id="composer"')
     expect(html).toContain('id="sessions"')
+    expect(html).toContain('id="files"')
+    expect(html).toContain("image/png,image/jpeg,image/gif,image/webp")
   })
 
   test("일반 serve 루트는 기존 JSON 안내를 유지한다", async () => {

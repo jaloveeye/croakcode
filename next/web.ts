@@ -97,8 +97,14 @@ export const WEB_HTML = `<!doctype html>
   .msg img { max-width: 100%; max-height: 320px; border-radius: 6px; margin-top: 8px; }
   .msg details { margin-top: 8px; color: var(--muted); }
   .msg pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #0d0f11; padding: 8px; border-radius: 6px; }
-  #composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+  #composer { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
   #prompt { flex: 1; min-height: 64px; max-height: 220px; resize: vertical; }
+  #attachments { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+  #attachments .chip { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  #attachments img { width: 42px; height: 42px; object-fit: cover; border-radius: 4px; }
+  #attachments button { padding: 0 5px; background: transparent; }
+  .attach { cursor: pointer; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; background: #20252a; }
+  .attach input { display: none; }
   #empty { color: var(--muted); text-align: center; margin-top: 18vh; }
   @media (max-width: 720px) {
     main { grid-template-columns: 1fr; height: auto; }
@@ -131,7 +137,9 @@ export const WEB_HTML = `<!doctype html>
     <div id="session-title">세션을 선택하세요</div>
     <div id="messages"><div id="empty">왼쪽에서 세션을 고르거나 새 세션을 만드세요.</div></div>
     <form id="composer">
-      <textarea id="prompt" placeholder="메시지를 입력하세요 (Ctrl+Enter로 전송)"></textarea>
+      <div id="attachments"></div>
+      <textarea id="prompt" placeholder="메시지를 입력하세요 (Ctrl+Enter로 전송, 이미지는 붙여넣기 가능)"></textarea>
+      <label class="attach">이미지<input id="files" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple></label>
       <button type="submit" id="send">보내기</button>
     </form>
   </section>
@@ -144,7 +152,8 @@ export const WEB_HTML = `<!doctype html>
     sessions: [],
     status: {},
     current: null,
-    busy: false
+    busy: false,
+    attachments: []
   };
   function $(id) { return document.getElementById(id); }
   function setStatus(text, bad) {
@@ -337,13 +346,95 @@ export const WEB_HTML = `<!doctype html>
     $("session-title").textContent = "세션을 선택하세요";
     setStatus("연결 해제됨");
   });
+  function renderAttachments() {
+    var root = $("attachments");
+    root.textContent = "";
+    state.attachments.forEach(function (item, index) {
+      var chip = document.createElement("span");
+      chip.className = "chip";
+      var image = document.createElement("img");
+      image.src = item.url;
+      image.alt = item.name;
+      var name = document.createElement("span");
+      name.textContent = item.name;
+      var remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.title = "첨부 제거";
+      remove.addEventListener("click", function () {
+        state.attachments.splice(index, 1);
+        renderAttachments();
+      });
+      chip.appendChild(image);
+      chip.appendChild(name);
+      chip.appendChild(remove);
+      root.appendChild(chip);
+    });
+  }
+  function readAttachment(file) {
+    return new Promise(function (resolve, reject) {
+      if (!/^image\/(png|jpe?g|gif|webp)$/i.test(file.type)) {
+        reject(new Error("png, jpeg, gif, webp 이미지만 붙일 수 있습니다"));
+        return;
+      }
+      if (file.size === 0 || file.size > 5 * 1024 * 1024) {
+        reject(new Error("이미지는 5MiB 이하여야 합니다"));
+        return;
+      }
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error("이미지를 읽지 못했습니다")); };
+      reader.onload = function () {
+        resolve({ name: file.name || "clipboard", mime: file.type, url: String(reader.result) });
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  async function addFiles(files) {
+    var list = Array.prototype.slice.call(files || []);
+    for (var i = 0; i < list.length; i++) {
+      if (state.attachments.length >= 4) {
+        setStatus("이미지는 메시지당 4개까지 붙일 수 있습니다", true);
+        break;
+      }
+      try {
+        state.attachments.push(await readAttachment(list[i]));
+      } catch (error) {
+        setStatus(error.message, true);
+      }
+    }
+    renderAttachments();
+  }
+  $("files").addEventListener("change", function (event) {
+    addFiles(event.target.files);
+    event.target.value = "";
+  });
+  $("prompt").addEventListener("paste", function (event) {
+    var items = event.clipboardData && event.clipboardData.items;
+    if (!items) return;
+    var files = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === "file") {
+        var file = items[i].getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      addFiles(files);
+    }
+  });
   $("new-session").addEventListener("click", createSession);
   $("filter").addEventListener("input", renderSessions);
   $("composer").addEventListener("submit", async function (event) {
     event.preventDefault();
     if (!state.current || state.busy) return;
     var text = $("prompt").value.trim();
-    if (!text) return;
+    if (!text && state.attachments.length === 0) return;
+    var parts = [];
+    if (text) parts.push({ type: "text", text: text });
+    state.attachments.forEach(function (item) {
+      parts.push({ type: "file", mime: item.mime, filename: item.name, url: item.url });
+    });
     state.busy = true;
     $("send").disabled = true;
     setStatus("모델 응답 대기 중...");
@@ -351,9 +442,11 @@ export const WEB_HTML = `<!doctype html>
       await api("/session/" + encodeURIComponent(state.current) + "/message", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ parts: [{ type: "text", text: text }] })
+        body: JSON.stringify({ parts: parts })
       });
       $("prompt").value = "";
+      state.attachments = [];
+      renderAttachments();
       await openSession(state.current);
     } catch (error) {
       setStatus(error.message, true);

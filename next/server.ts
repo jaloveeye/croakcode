@@ -4,6 +4,7 @@ import { PassThrough, Writable } from "node:stream"
 import { listAgents, resolveAgent } from "./agents"
 import { authUrl, sessionFile } from "./auth"
 import { openGate, type Gate } from "./gate"
+import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, sniffImageMime, type ImageAttachment } from "./image"
 import { listModels } from "./models"
 import {
   configFile,
@@ -31,7 +32,7 @@ import { loadTodos } from "./todo"
 import { SessionError, startSession, type Session } from "./session"
 import { WEB_HTML } from "./web"
 
-const MAX_BODY_BYTES = 1024 * 1024
+const MAX_BODY_BYTES = 32 * 1024 * 1024
 const MAX_PROMPT_BYTES = 8 * 1024
 const MAX_LIST_LIMIT = 200
 
@@ -164,32 +165,77 @@ function decodePart(raw: string): string {
   }
 }
 
-function promptText(body: Record<string, unknown>): string {
+function cleanFilename(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined
+  return value.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, 120)
+}
+
+/** upstream file part 의 data URL 이미지를 첨부로 바꾼다. 파일 경로·비이미지는 거부한다. */
+function promptImage(part: Record<string, unknown>): ImageAttachment {
+  const url = typeof part.url === "string" ? part.url : ""
+  const declared = typeof part.mime === "string" ? part.mime.toLowerCase() : ""
+  if (!url.startsWith("data:") || !/^image\/(png|jpe?g|gif|webp)$/.test(declared)) {
+    throw new ServerError(400, "unsupported_part", "file 파트는 png/jpeg/gif/webp data URL 이미지만 지원한다")
+  }
+  const match = /^data:[^,]*;base64,(.*)$/is.exec(url)
+  if (!match) throw new ServerError(400, "invalid_part", "file 파트의 data URL이 올바르지 않다")
+  const encoded = (match[1] as string).replace(/\s+/g, "")
+  if (!encoded || encoded.length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 4) {
+    throw new ServerError(413, "image_too_large", "이미지가 너무 크다")
+  }
+  let bytes: Buffer
+  try {
+    bytes = Buffer.from(encoded, "base64")
+  } catch {
+    throw new ServerError(400, "invalid_part", "이미지 base64가 올바르지 않다")
+  }
+  if (bytes.length === 0) throw new ServerError(400, "invalid_part", "이미지가 비어 있다")
+  if (bytes.length > MAX_IMAGE_BYTES) throw new ServerError(413, "image_too_large", "이미지가 너무 크다")
+  const mime = sniffImageMime(bytes)
+  if (!mime) throw new ServerError(400, "unsupported_image", "지원하지 않는 이미지 형식이다")
+  return {
+    mime,
+    data: bytes.toString("base64"),
+    size: bytes.length,
+    ...(cleanFilename(part.filename) ? { filename: cleanFilename(part.filename) } : {}),
+  }
+}
+
+function promptInput(body: Record<string, unknown>): { text: string; images: ImageAttachment[] } {
   const parts = body.parts
   if (Array.isArray(parts)) {
     const texts: string[] = []
+    const images: ImageAttachment[] = []
     for (const part of parts) {
       if (!part || typeof part !== "object" || Array.isArray(part)) {
         throw new ServerError(400, "invalid_part", "parts 항목이 올바르지 않다")
       }
       const record = part as Record<string, unknown>
-      if (record.type !== "text") {
-        throw new ServerError(400, "unsupported_part", "이 서버는 text 파트만 지원한다")
+      if (record.type === "text") {
+        if (typeof record.text !== "string") {
+          throw new ServerError(400, "invalid_part", "text 파트에 text 문자열이 필요하다")
+        }
+        const text = record.text.trim()
+        if (text) texts.push(text)
+        continue
       }
-      if (typeof record.text !== "string") {
-        throw new ServerError(400, "invalid_part", "text 파트에 text 문자열이 필요하다")
+      if (record.type === "file") {
+        images.push(promptImage(record))
+        continue
       }
-      const text = record.text.trim()
-      if (text) texts.push(text)
+      throw new ServerError(400, "unsupported_part", "text 또는 file 파트만 지원한다")
+    }
+    if (images.length > MAX_ATTACHMENTS) {
+      throw new ServerError(400, "too_many_attachments", `이미지는 메시지당 ${MAX_ATTACHMENTS}개까지 붙일 수 있다`)
     }
     const text = texts.join("\n\n").trim()
-    if (!text) throw new ServerError(400, "empty_prompt", "빈 프롬프트는 보낼 수 없다")
-    return text
+    if (!text && images.length === 0) throw new ServerError(400, "empty_prompt", "빈 프롬프트는 보낼 수 없다")
+    return { text: text || "첨부한 이미지를 확인해 줘.", images }
   }
   if (typeof body.text === "string") {
     const text = body.text.trim()
     if (!text) throw new ServerError(400, "empty_prompt", "빈 프롬프트는 보낼 수 없다")
-    return text
+    return { text, images: [] }
   }
   throw new ServerError(400, "missing_prompt", "parts 또는 text가 필요하다")
 }
@@ -277,7 +323,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
 
   const runPrompt = async (
     id: string,
-    text: string,
+    input: { text: string; images: ImageAttachment[] },
     body: Record<string, unknown>,
   ): Promise<Array<Record<string, unknown>>> => {
     let loaded = loadHistory(id)
@@ -311,7 +357,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       })
       aborters.set(id, () => session?.abort() ?? false)
       if (cancelRequested.delete(id)) session.abort()
-      await session.handleLine(text)
+      if (input.images.length > 0) session.attach(input.images)
+      await session.handleLine(input.text)
       store.setStatus("idle")
     } catch (error) {
       store.setStatus("error")
@@ -327,12 +374,12 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
 
   const startRun = (
     id: string,
-    text: string,
+    input: { text: string; images: ImageAttachment[] },
     body: Record<string, unknown>,
   ): Promise<Array<Record<string, unknown>>> => {
     if (active.has(id)) throw new ServerError(409, "session_busy", "세션이 이미 실행 중이다")
     lastErrors.delete(id)
-    const promise = runPrompt(id, text, body)
+    const promise = runPrompt(id, input, body)
     active.set(id, promise)
     void promise
       .catch((error: unknown) => {
@@ -531,11 +578,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           }
           if (request.method === "POST") {
             const body = await readJson(request)
-            const text = promptText(body)
-            if (Buffer.byteLength(text, "utf8") > MAX_PROMPT_BYTES) {
+            const input = promptInput(body)
+            if (Buffer.byteLength(input.text, "utf8") > MAX_PROMPT_BYTES) {
               throw new ServerError(413, "prompt_too_large", "프롬프트가 너무 크다")
             }
-            const created = await startRun(id, text, body)
+            const created = await startRun(id, input, body)
             return respond(created.at(-1) ?? null)
           }
         }
@@ -556,11 +603,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         if (promptAsync && request.method === "POST") {
           const id = decodePart(promptAsync[1] as string)
           const body = await readJson(request)
-          const text = promptText(body)
-          if (Buffer.byteLength(text, "utf8") > MAX_PROMPT_BYTES) {
+          const input = promptInput(body)
+          if (Buffer.byteLength(input.text, "utf8") > MAX_PROMPT_BYTES) {
             throw new ServerError(413, "prompt_too_large", "프롬프트가 너무 크다")
           }
-          startRun(id, text, body).catch(() => {})
+          startRun(id, input, body).catch(() => {})
           return withCors(new Response(null, { status: 204 }), origin, cors)
         }
 

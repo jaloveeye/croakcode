@@ -40,7 +40,7 @@
 | `run` | `run <filename> [prompt]` | △ read 전용 |
 | `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--max-count <n>] [--fork [--at <n>]] [--agent <역할>] [--model <별칭>]` (run·기존 croakcode DB 이력 포함) | △ |
 | `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB가 있으면 새 세션·메시지를 자동 mirror, `CROAKCODE_LEGACY_WRITE=0`이면 끔) | ✅ |
-| `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async·abort·todo·fork, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
+| `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async(텍스트·이미지 file 파트)·abort·todo·fork, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
 | `web` | `web [--port <n>] [--hostname <주소>] [--cors <origin,...>] [--no-open]` — 세션 목록·메시지 조회·프롬프트 전송을 제공하는 자체 포함 웹 UI와 API 서버, 브라우저 자동 실행 | △ |
 | `acp` | `acp [--cwd <경로>]` — stdio ndjson JSON-RPC ACP 서버. `initialize`·`session/new/load/resume/list/prompt/cancel/close/fork/set_model`, 이력 재생·이미지/embedded resource 프롬프트 | △ |
 | `attach` | `attach <url> [--session <id>\|--continue] [--fork] [--dir <경로>] [--password <암호>] [--username <이름>] [--tui\|--no-tui]` — 실행 중인 서버 세션에 TUI/REPL로 붙고, 이력·프롬프트·세션 전환·목록·포크·todo·상태를 원격 API로 다룬다 | △ |
@@ -311,12 +311,14 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 `serve`는 세션 DB를 그대로 읽고 쓰는 헤드리스 서버다. 기본 바인딩은 `127.0.0.1:4096`이고,
 `--port 0`으로 임시 포트를 받을 수 있다. `CROAKCODE_SERVER_PASSWORD`(사용자 이름은
 `CROAKCODE_SERVER_USERNAME`, 기본 `croakcode`)가 있으면 `Authorization: Basic` 또는 `?auth_token=`을
-요구하며 `/global/health`와 루트(`/`) UI만 인증 없이 연다. `POST /session/:id/message`와 `/prompt_async`는 text 파트만
-받고, 프롬프트는 CLI와 같은 8 KiB로 제한한다. `POST /session/:id/abort`는 실행 중인 모델 요청을 즉시 취소하고
+요구하며 `/global/health`와 루트(`/`) UI만 인증 없이 연다. `POST /session/:id/message`와 `/prompt_async`는
+`text`와 이미지 `file` 파트(data URL, png/jpeg/gif/webp)를 받고, 프롬프트는 CLI와 같은 8 KiB, 이미지는
+메시지당 4개·개당 5 MiB로 제한한다. `POST /session/:id/abort`는 실행 중인 모델 요청을 즉시 취소하고
 `true`를 돌려준다. 서버가 시작된 cwd 밖 세션 생성은 거부한다.
 
 `web`은 같은 서버에 자체 포함 웹 UI를 붙인다. 루트(`/`)에서 세션 목록·검색·생성, 메시지/도구 결과 조회,
-프롬프트 전송을 제공하고, 브라우저에는 Basic 인증 정보를 `sessionStorage`로만 보관한다. UI 자산은 외부
+프롬프트·이미지 파일 전송(선택 버튼·클립보드 붙여넣기, 미리보기·제거)을 제공하고, 브라우저에는 Basic 인증
+정보를 `sessionStorage`로만 보관한다. UI 자산은 외부
 빌드나 CDN 없이 `next/web.ts`에 포함되며, 기본 브라우저를 `xdg-open`으로 연다(`--no-open` 또는 헤드리스
 환경에서는 URL만 출력). 실행 중단은 `POST /session/:id/abort`로 지원하며, 공유 업로드는 아직 지원하지 않는다.
 
