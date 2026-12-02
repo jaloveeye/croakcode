@@ -7,6 +7,11 @@
  * 사용자 정책(`next/policy.ts`)의 교집합으로 결정된다.
  */
 
+import { readFileSync, readdirSync, statSync } from "node:fs"
+import { basename, extname, join, resolve } from "node:path"
+import { loadConfig } from "./config"
+import { dataDir } from "./paths"
+
 export type AgentMode = "primary" | "all" | "subagent"
 
 export type AgentDefinition = {
@@ -200,16 +205,154 @@ export class AgentError extends Error {
   }
 }
 
-export function listAgents(): readonly AgentDefinition[] {
-  return AGENTS
+const CUSTOM_AGENT_DIRS = ["agent", "agents"]
+const MAX_AGENT_FILE_BYTES = 256 * 1024
+const MAX_CUSTOM_AGENTS = 100
+
+const KNOWN_AGENT_TOOLS = [
+  "read",
+  "write",
+  "edit",
+  "glob",
+  "grep",
+  "shell",
+  "apply_patch",
+  "task",
+  "todowrite",
+  "webfetch",
+  "websearch",
+  "lsp",
+  "repo_clone",
+  "skill",
+  "question",
+  "plan",
+  "mcp",
+  ...SESSION_ONLY_TOOLS,
+]
+
+function listValue(value: string | undefined): string[] | null {
+  if (value === undefined) return null
+  const trimmed = value.trim()
+  if (!trimmed) return []
+  const inside = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed
+  return inside
+    .split(/[,\s]+/)
+    .map((item) => item.replace(/^['"]|['"]$/g, "").trim())
+    .filter(Boolean)
+}
+
+function frontmatter(text: string): { meta: Record<string, string>; body: string } {
+  const normalized = text.replace(/\r\n/g, "\n")
+  if (!normalized.startsWith("---\n")) return { meta: {}, body: normalized }
+  const end = normalized.indexOf("\n---", 4)
+  if (end < 0) return { meta: {}, body: normalized }
+  const header = normalized.slice(4, end)
+  const body = normalized.slice(end + 4).replace(/^\n+/, "")
+  const meta: Record<string, string> = {}
+  for (const line of header.split("\n")) {
+    if (!line.trim() || line.trimStart().startsWith("#")) continue
+    const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line)
+    if (!match) continue
+    const value = (match[2] as string).trim()
+    meta[match[1] as string] = value.replace(/^['"]|['"]$/g, "")
+  }
+  return { meta, body }
+}
+
+function parseAgentFile(path: string): AgentDefinition | null {
+  try {
+    const stat = statSync(path)
+    if (!stat.isFile() || stat.size > MAX_AGENT_FILE_BYTES) return null
+    const text = readFileSync(path, "utf8")
+    const { meta, body } = frontmatter(text)
+    const filename = basename(path, extname(path))
+    const name = (meta.name ?? filename).trim()
+    if (!name || !/^[A-Za-z0-9_.-]+$/.test(name)) return null
+    const tools = listValue(meta.tools)
+    const prompt = body.trim()
+    const description = (meta.description ?? prompt.split("\n")[0] ?? "").trim() || `${name} 에이전트`
+    const modeValue = (meta.mode ?? "all").trim()
+    const mode: AgentMode =
+      modeValue === "primary" || modeValue === "subagent" || modeValue === "all" ? modeValue : "all"
+    const deny = tools
+      ? KNOWN_AGENT_TOOLS.filter((tool) => !tools.includes(tool))
+      : (listValue(meta.deny) ?? [])
+    return {
+      name,
+      description,
+      mode,
+      deny,
+      ask: listValue(meta.ask) ?? [],
+      prompt: prompt || description,
+    }
+  } catch {
+    return null
+  }
+}
+
+function markdownFiles(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+      .filter((name) => name.endsWith(".md") && !name.startsWith("."))
+      .sort()
+      .map((name) => join(dir, name))
+  } catch {
+    return []
+  }
+}
+
+/** 프로젝트와 전역 디렉터리의 `agent/*.md` 정의를 읽는다. 같은 이름이면 프로젝트가 우선한다. */
+export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefinition[] {
+  const found = new Map<string, AgentDefinition>()
+  const roots = [
+    resolve(cwd, ".croakcode"),
+    resolve(cwd, ".opencode"),
+    resolve(dataDir()),
+  ]
+  for (const root of roots) {
+    for (const dir of CUSTOM_AGENT_DIRS) {
+      for (const file of markdownFiles(join(root, dir))) {
+        if (found.size >= MAX_CUSTOM_AGENTS) return [...found.values()]
+        const agent = parseAgentFile(file)
+        if (agent) found.set(agent.name, agent)
+      }
+    }
+  }
+  for (const [name, spec] of Object.entries(loadConfig(cwd).agents ?? {})) {
+    if (found.size >= MAX_CUSTOM_AGENTS) break
+    if (!name.trim() || !/^[A-Za-z0-9_.-]+$/.test(name)) continue
+    const tools = spec.tools
+    const modeValue = (spec.mode ?? "all").trim()
+    const mode: AgentMode =
+      modeValue === "primary" || modeValue === "subagent" || modeValue === "all" ? modeValue : "all"
+    const description = (spec.description ?? "").trim() || `${name} 에이전트`
+    found.set(name, {
+      name,
+      description,
+      mode,
+      deny: tools ? KNOWN_AGENT_TOOLS.filter((tool) => !tools.includes(tool)) : (spec.deny ?? []),
+      ask: spec.ask ?? [],
+      prompt: (spec.prompt ?? "").trim() || description,
+    })
+  }
+  return [...found.values()]
+}
+
+/** 내장 역할 뒤에 사용자 정의 역할을 붙인 목록. 같은 이름이면 사용자 정의가 이긴다. */
+export function listAgents(cwd: string = process.cwd()): readonly AgentDefinition[] {
+  const custom = discoverCustomAgents(cwd)
+  const byName = new Map(AGENTS.map((agent) => [agent.name, agent]))
+  for (const agent of custom) byName.set(agent.name, agent)
+  return [...byName.values()]
 }
 
 /** 이름이 없으면 기본 역할을 돌려준다. 모르는 이름은 fail-closed로 거부한다. */
-export function resolveAgent(name?: string | null): AgentDefinition {
+export function resolveAgent(name?: string | null, cwd: string = process.cwd()): AgentDefinition {
+  const agents = listAgents(cwd)
   const wanted = (name ?? "").trim() || DEFAULT_AGENT
-  const found = AGENTS.find((agent) => agent.name === wanted)
+  const found = agents.find((agent) => agent.name === wanted)
   if (!found) {
-    const names = AGENTS.map((agent) => agent.name).join(", ")
+    const names = agents.map((agent) => agent.name).join(", ")
     throw new AgentError("agent_unknown", `알 수 없는 에이전트 역할이다: ${wanted} (사용 가능: ${names})`)
   }
   return found

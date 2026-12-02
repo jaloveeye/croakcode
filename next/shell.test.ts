@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SafeError } from "./fsafe"
-import { runShell, SHELL_MAX_OUTPUT_BYTES, validateShell } from "./shell"
+import { runShell, runShellArgv, SHELL_MAX_OUTPUT_BYTES, validateShell, validateShellRequest } from "./shell"
 
 const root = mkdtempSync(join(tmpdir(), "croak-shell-"))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -31,6 +31,25 @@ describe("shell 허용목록", () => {
       expect(error).toBeInstanceOf(SafeError)
       expect((error as SafeError).code).toBe("shell_denied")
     }
+  })
+})
+
+describe("shell 일반화", () => {
+  test("허용목록 밖 argv는 승인 대상으로 분류한다", () => {
+    expect(validateShellRequest("git", ["status"])).toEqual({ argv: ["git", "status"], allowlisted: false })
+    expect(validateShellRequest("bun", ["--version"])).toEqual({ argv: ["bun", "--version"], allowlisted: true })
+  })
+
+  test("형태가 잘못된 argv는 승인 전에도 거부한다", () => {
+    expect(() => validateShellRequest("/bin/sh", ["-c", "id"])).toThrow(SafeError)
+    expect(() => validateShellRequest("sh", ["-c", "id\0"])).toThrow(SafeError)
+    expect(() => validateShellRequest("sh", "nope")).toThrow(SafeError)
+  })
+
+  test("승인된 argv를 셸 없이 실행한다", async () => {
+    const result = await runShellArgv(root, ["bun", "-e", "console.log('approved')"])
+    expect(result.code).toBe(0)
+    expect(result.output.trim()).toBe("approved")
   })
 })
 

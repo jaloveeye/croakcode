@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { arch, homedir, release, type as osType } from "node:os"
 import { createInterface } from "node:readline"
-import { PassThrough } from "node:stream"
+import { PassThrough, Writable } from "node:stream"
 import { dirname, join, resolve } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
 import { completion, type Call, type Message } from "./chat"
@@ -29,6 +29,7 @@ import {
 } from "./store"
 import { startSession, SessionError } from "./session"
 import { listAgents, resolveAgent } from "./agents"
+import { loadConfig } from "./config"
 import { DEFAULT_MODEL, listModels } from "./models"
 import { createTui, type Status } from "./tui"
 import { loadTuiConfig } from "./tui-config"
@@ -50,6 +51,7 @@ import { discoverSkills } from "./skills"
 import { startServer, type ServeHandle } from "./server"
 import { AttachError, createRemoteSession } from "./attach"
 import { AcpError, runAcp } from "./acp"
+import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, sniffImageMime, type ImageAttachment } from "./image"
 import {
   GITHUB_WORKFLOW_FILE,
   GithubError,
@@ -59,7 +61,13 @@ import {
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
-  run <filename> [prompt]   파일을 읽어 요약한다 (경로 구분자 불가)
+  run [--format text|json] [--agent <역할>] [--model <별칭>]
+      [--attach <이미지>] [--yes] <프롬프트...>
+                            비대화형 에이전트를 한 번 실행한다
+    <filename> [prompt]      파일이 실제로 있으면 기존 단일 파일 요약 모드
+    --format text|json       출력 형식 (기본: text)
+    --attach <이미지>        이미지 첨부(여러 번 사용 가능)
+    --yes                    허용목록 밖 shell 명령을 비대화형으로 승인
   session [--name <이름>] [--agent <역할>] [--model <별칭>]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
     --model <별칭>           게이트 모델 별칭 선택 (기본: croak, 세션 안 /model)
@@ -350,6 +358,170 @@ async function run(filename: string, prompt: string): Promise<void> {
   }
 }
 
+async function commandRun(argv: string[]): Promise<void> {
+  if (argv[0] === "--help" || argv[0] === "-h") {
+    process.stdout.write(
+      [
+        "사용법: croakcode-next run [옵션] <프롬프트...>",
+        "",
+        "  <filename> [prompt]        기존 단일 파일 요약 모드(파일이 실제로 있을 때)",
+        "  --format text|json        출력 형식 (기본: text)",
+        "  --agent <역할>             에이전트 역할",
+        "  --model <별칭>             게이트 모델 별칭",
+        "  --attach <이미지>          이미지 첨부(여러 번 사용 가능)",
+        "  --yes, --allow-shell      허용목록 밖 shell 명령을 비대화형으로 승인",
+      ].join("\n") + "\n",
+    )
+    return
+  }
+
+  let format: "text" | "json" = "text"
+  let agent: string | undefined
+  let model: string | undefined
+  let approveShell = false
+  const attachments: string[] = []
+  const promptParts: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--format") {
+      const value = argv[++i]
+      if (value !== "text" && value !== "json") fail("usage", "--format 은 text 또는 json 이어야 한다")
+      format = value
+    } else if (arg === "--agent") {
+      agent = argv[++i] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
+    } else if (arg === "--model") {
+      model = argv[++i] ?? ""
+      if (!model) fail("usage", "--model 뒤에 별칭이 필요하다")
+    } else if (arg === "--attach" || arg === "-a") {
+      const value = argv[++i] ?? ""
+      if (!value) fail("usage", "--attach 뒤에 이미지 경로가 필요하다")
+      attachments.push(value)
+    } else if (arg === "--yes" || arg === "--allow-shell") {
+      approveShell = true
+    } else if (arg.startsWith("-")) {
+      fail("usage", `알 수 없는 run 옵션이다: ${arg}`)
+    } else {
+      promptParts.push(arg)
+    }
+  }
+
+  // 기존 `run <file> [prompt]` 호출은 파일 요약 모드로 유지한다.
+  if (
+    attachments.length === 0 &&
+    !approveShell &&
+    !agent &&
+    !model &&
+    format === "text" &&
+    promptParts.length >= 1 &&
+    promptParts.length <= 2 &&
+    existsSync(promptParts[0] as string) &&
+    statSync(promptParts[0] as string).isFile()
+  ) {
+    const filename = validateFilename(promptParts[0] as string)
+    return run(filename, validatePrompt(promptParts[1]))
+  }
+
+  const prompt = promptParts.join(" ").trim()
+  if (!prompt) fail("usage", "run 에 프롬프트가 필요하다")
+  if (attachments.length > MAX_ATTACHMENTS) fail("attachment_too_many", `첨부는 최대 ${MAX_ATTACHMENTS}개다`)
+  const images = attachments.map(readRunAttachment)
+  await runAgent(prompt, { format, agent, model, approveShell, images })
+}
+
+function readRunAttachment(filename: string): ImageAttachment {
+  let bytes: Buffer
+  try {
+    bytes = readFileSync(resolve(filename))
+  } catch {
+    fail("attachment_unreadable", `첨부 파일을 읽을 수 없다: ${filename}`)
+  }
+  if (bytes.length === 0) fail("attachment_empty", `첨부 파일이 비어 있다: ${filename}`)
+  if (bytes.length > MAX_IMAGE_BYTES) fail("attachment_too_large", `첨부 이미지가 너무 크다: ${filename}`)
+  const mime = sniffImageMime(bytes)
+  if (!mime) fail("attachment_unsupported", `지원하지 않는 이미지 형식이다: ${filename}`)
+  return { mime, data: bytes.toString("base64"), size: bytes.length, filename }
+}
+
+async function runAgent(
+  prompt: string,
+  options: {
+    format: "text" | "json"
+    agent?: string
+    model?: string
+    approveShell: boolean
+    images: ImageAttachment[]
+  },
+): Promise<void> {
+  if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
+  const captured: string[] = []
+  const output = new Writable({
+    write(chunk, _encoding, callback) {
+      captured.push(chunk.toString())
+      callback()
+    },
+  })
+  const appended: Message[] = []
+  const cwd = process.cwd()
+  const config = loadConfig(cwd)
+  const agent = resolveAgent(options.agent ?? config.agent, cwd).name
+  const model = options.model ?? config.model
+  const store = createHistoryStore(cwd, undefined, agent)
+  let session: Awaited<ReturnType<typeof startSession>>
+  try {
+    session = await startSession({
+      name: store.id,
+      cwd,
+      agent,
+      model,
+      input: new PassThrough(),
+      output,
+      ask: async (question) => (options.approveShell && question.startsWith("shell 승인 필요") ? "y" : ""),
+      onAppend: (message) => {
+        appended.push(message)
+        store.persist(message)
+      },
+      onReplace: (messages, reason) => store.replace(messages, reason),
+      onAgent: (name) => store.setAgent(name),
+    })
+  } catch (error) {
+    store.setStatus("error", (error as Error).message)
+    store.close()
+    throw error
+  }
+  try {
+    if (options.images.length > 0) session.attach(options.images)
+    await session.handleLine(prompt)
+  } finally {
+    await session.interrupt()
+  }
+
+  const final =
+    [...appended]
+      .reverse()
+      .find((message) => message.role === "assistant" && typeof message.content === "string" && message.content.trim())
+      ?.content ?? ""
+  const failure = !final && captured.join("").includes("오류:") ? captured.join("").trim() : !final ? "run_failed" : ""
+  store.setStatus(failure ? "error" : "completed", failure || null)
+  const result = loadHistory(store.id)
+  const messages = result?.messages ?? appended
+  store.close()
+  if (failure) fail("run_failed", failure)
+
+  if (options.format === "json") {
+    process.stdout.write(
+      JSON.stringify({
+        sessionID: store.id,
+        status: result?.status ?? "completed",
+        text: final,
+        messages,
+      }) + "\n",
+    )
+    return
+  }
+  process.stdout.write(final.endsWith("\n") ? final : final + "\n")
+}
+
 async function commandSession(argv: string[]): Promise<void> {
   if (argv[0] === "list") return commandSessionList(argv.slice(1))
   if (argv[0] === "timeline") return commandSessionTimeline(argv.slice(1))
@@ -385,7 +557,7 @@ async function commandSession(argv: string[]): Promise<void> {
 
   let chosenAgent: string
   try {
-    chosenAgent = resolveAgent(agent).name
+    chosenAgent = resolveAgent(agent, process.cwd()).name
   } catch (error) {
     fail("agent_unknown", (error as Error).message)
   }
@@ -728,7 +900,7 @@ async function commandImport(argv: string[]): Promise<void> {
 
 function commandAgent(argv: string[]): void {
   if (argv.length !== 1 || argv[0] !== "list") fail("usage", "agent list 만 지원한다")
-  for (const agent of listAgents()) {
+  for (const agent of listAgents(process.cwd())) {
     process.stdout.write(`${agent.name}\t${agent.mode}\t${agent.description}\n`)
   }
 }
@@ -1566,7 +1738,7 @@ async function commandResume(argv: string[]): Promise<void> {
   const cwd = loaded.cwd && existsSync(loaded.cwd) ? loaded.cwd : process.cwd()
   let chosenAgent: string
   try {
-    chosenAgent = resolveAgent(agent ?? loaded.agent ?? undefined).name
+    chosenAgent = resolveAgent(agent ?? loaded.agent ?? undefined, cwd).name
   } catch (error) {
     fail("agent_unknown", (error as Error).message)
   }
@@ -1679,11 +1851,11 @@ function commandDebugSkill(): void {
 function commandDebugAgent(argv: string[]): void {
   if (argv.length !== 1) fail("usage", "debug agent <역할> 형식이 필요하다")
   const name = argv[0]!
-  const agent = listAgents().find((item) => item.name === name)
+  const agent = listAgents(process.cwd()).find((item) => item.name === name)
   if (!agent) {
     fail(
       "agent_not_found",
-      `에이전트를 찾을 수 없다: ${name} (사용 가능: ${listAgents().map((item) => item.name).join(", ")})`,
+      `에이전트를 찾을 수 없다: ${name} (사용 가능: ${listAgents(process.cwd()).map((item) => item.name).join(", ")})`,
     )
   }
   process.stdout.write(JSON.stringify(agent, null, 2) + "\n")
@@ -2080,18 +2252,21 @@ function main(argv: string[]): void | Promise<void> {
     }
     break
   }
-  if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
+  if (args.length === 0) {
+    // 기존 croakcode처럼 인자 없이 실행하면 TUI를 연다. 파이프/비TTY에서는 사용법을 보여 준다.
+    if (process.stdin.isTTY && process.stdout.isTTY) return commandSession([])
+    process.stdout.write(USAGE + "\n")
+    return
+  }
+  if (args[0] === "--help" || args[0] === "-h") {
     process.stdout.write(USAGE + "\n")
     return
   }
   const [command, ...rest] = args
   switch (command) {
     case "run": {
-      if (rest.length === 0) fail("usage", "파일 이름이 필요하다")
-      if (rest.length > 2) fail("usage", "인자가 너무 많다")
-      const filename = validateFilename(rest[0] as string)
-      const prompt = validatePrompt(rest[1])
-      return run(filename, prompt)
+      if (rest.length === 0) fail("usage", "프롬프트나 파일 이름이 필요하다")
+      return commandRun(rest)
     }
     case "session":
       return commandSession(rest)

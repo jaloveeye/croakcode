@@ -119,6 +119,7 @@ type Mode =
   | "grep"
   | "shell"
   | "shellDenied"
+  | "shellApprove"
   | "applyPatch"
   | "applyPatchEscape"
   | "modelAlt"
@@ -188,6 +189,8 @@ function startServer(mode: Mode): void {
                       ? "shell"
                       : mode === "shellDenied"
                         ? "shellDenied"
+                        : mode === "shellApprove"
+                          ? "shellApprove"
                         : mode === "applyPatch"
                           ? "applyPatch"
                           : mode === "applyPatchEscape"
@@ -210,6 +213,9 @@ function startServer(mode: Mode): void {
           }
           if (scenario === "shellDenied") {
             return sse(toolCallEvents(id, "shell", { command: "rm", args: ["-rf", "/"] }))
+          }
+          if (scenario === "shellApprove") {
+            return sse(toolCallEvents(id, "shell", { command: "printf", args: ["approved"] }))
           }
           if (scenario === "applyPatch") {
             return sse(toolCallEvents(id, "apply_patch", { patchText: PATCH_TEXT }))
@@ -235,7 +241,9 @@ function startServer(mode: Mode): void {
         } else if (scenario === "shell") {
           ok = content.startsWith("exit=0") && /\d+\.\d+\.\d+/.test(content)
         } else if (scenario === "shellDenied") {
-          ok = content.includes("허용되지 않은 명령")
+          ok = content.includes("shell 실행이 승인되지 않았다")
+        } else if (scenario === "shellApprove") {
+          ok = content.startsWith("exit=0") && content.includes("approved")
         } else if (scenario === "applyPatch") {
           ok =
             content.includes("패치를 적용했다") &&
@@ -486,6 +494,13 @@ describe("croakcode-next cli", () => {
   test("help works without login", async () => {
     const workspace = makeWorkspace()
     const result = await runCli(workspace, ["--help"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("사용법")
+  })
+
+  test("인자 없이 비TTY에서 실행하면 사용법을 보여 준다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, [])
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("사용법")
   })
@@ -1133,6 +1148,113 @@ exit 1
     }
   })
 
+  test("run 프롬프트는 비대화형 에이전트로 도구를 실행하고 완료 상태를 남긴다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "파일을", "요약해줘"])
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain(KOREAN_REPLY)
+
+      const db = openSessions(workspace)
+      try {
+        const session = db.query("SELECT id, status, error FROM sessions").get() as {
+          id: string
+          status: string
+          error: string | null
+        }
+        expect(session.status).toBe("completed")
+        expect(session.error).toBeNull()
+        const rows = db.query("SELECT body FROM messages WHERE session_id = ? ORDER BY seq").all(session.id) as Array<{
+          body: string
+        }>
+        const messages = rows.map((row) => JSON.parse(row.body) as Record<string, unknown>)
+        expect(messages.some((message) => message.role === "tool" && String(message.content).includes(README_MARKER))).toBe(
+          true,
+        )
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run --format json 은 세션과 메시지를 함께 출력한다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "--format", "json", "파일을", "요약해줘"])
+      expect(result.code).toBe(0)
+      const data = JSON.parse(result.stdout) as {
+        sessionID: string
+        status: string
+        text: string
+        messages: Array<{ role: string }>
+      }
+      expect(data.sessionID).toStartWith("ses_")
+      expect(data.status).toBe("completed")
+      expect(data.text).toContain(KOREAN_REPLY)
+      expect(data.messages.some((message) => message.role === "tool")).toBe(true)
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run 은 설정의 기본 모델과 에이전트를 사용한다", async () => {
+    startServer("modelAlt")
+    try {
+      const workspace = makeWorkspace()
+      writeFileSync(join(workspace, "croakcode.json"), JSON.stringify({ model: "croak-small", default_agent: "planner" }))
+      const result = await runCli(workspace, ["run", "파일을", "요약해줘"])
+      expect(result.code).toBe(0)
+      const db = openSessions(workspace)
+      try {
+        const session = db.query("SELECT agent FROM sessions").get() as { agent: string }
+        expect(session.agent).toBe("planner")
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run 은 기본적으로 허용목록 밖 셸 명령을 실행하지 않는다", async () => {
+    startServer("shellApprove")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "승인 없이 실행해봐"])
+      expect(result.code).toBe(0)
+      expect(lastPermit.calls).toBe(0)
+      const db = openSessions(workspace)
+      try {
+        const rows = db.query("SELECT body FROM messages ORDER BY seq").all() as Array<{ body: string }>
+        const messages = rows.map((row) => JSON.parse(row.body) as Record<string, unknown>)
+        const tool = messages.find((message) => message.role === "tool")
+        expect(String(tool?.content)).toContain("shell 실행이 승인되지 않았다")
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run --yes 는 허용목록 밖 셸 명령을 승인하고 실행한다", async () => {
+    startServer("shellApprove")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "--yes", "승인하고 실행해봐"])
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain(KOREAN_REPLY)
+      expect(lastPermit.tool).toBe("shell")
+      expect(lastPermit.argsHash).toBe(sha256Hex(JSON.stringify({ command: "printf", args: ["approved"] })))
+    } finally {
+      stopServer()
+    }
+  })
+
   test("permit 503 fails without executing read", async () => {
     startServer("permit503")
     try {
@@ -1224,7 +1346,7 @@ exit 1
     }
   })
 
-  test("shell 도구는 허용목록 밖 명령을 permit 없이 거부한다", async () => {
+  test("shell 도구는 승인 없는 허용목록 밖 명령을 permit 없이 거부한다", async () => {
     startServer("shellDenied")
     try {
       const workspace = makeWorkspace()

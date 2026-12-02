@@ -65,6 +65,40 @@ function streamError(reason: string): Error {
   return new Error(`chat stream invalid: ${reason}`)
 }
 
+/**
+ * 일부 모델/프록시가 native tool_calls 대신 본문 맨 앞에 레거시 XML 도구 호출을
+ * 흉내 내는 경우가 있다. 그런 텍스트는 절대 실행하지 않고 명확히 거부한다.
+ * 코드블록이나 설명 중간의 XML 은 건드리지 않도록 "맨 앞"만 본다.
+ */
+const TEXT_TOOL_CALL_PATTERNS: Array<{ marker: string; pattern: RegExp }> = [
+  { marker: "function_calls", pattern: /^<function_calls(?:\s|>)/i },
+  { marker: "invoke", pattern: /^<invoke(?:\s|>)/i },
+  { marker: "antml:invoke", pattern: /^<antml:invoke(?:\s|>)/i },
+  { marker: "tool_call", pattern: /^<tool_call(?:\s|>)/i },
+  { marker: "function", pattern: /^<function(?:\s|=|>)/i },
+]
+
+export function textToolCallMarker(text: string): string | null {
+  const trimmed = text.trimStart()
+  for (const { marker, pattern } of TEXT_TOOL_CALL_PATTERNS) {
+    if (pattern.test(trimmed)) return marker
+  }
+  return null
+}
+
+export class TextToolCallError extends Error {
+  readonly code = "text_tool_call"
+  readonly marker: string
+  constructor(marker: string) {
+    super(
+      `도구 호출이 텍스트로 출력되었다(${marker}). 실행하지 않았다. ` +
+        "모델/서버가 native tool calling을 지원하는지, tools 스키마가 전달되는지 확인하라.",
+    )
+    this.name = "TextToolCallError"
+    this.marker = marker
+  }
+}
+
 type ToolCallState = { id: string; name: string; args: string }
 
 export type TokenUsage = {

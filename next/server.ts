@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto"
+import { randomUUID, timingSafeEqual } from "node:crypto"
 import { resolve } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { listAgents, resolveAgent } from "./agents"
@@ -248,11 +248,11 @@ function promptModel(body: Record<string, unknown>): string | undefined {
   return typeof modelID === "string" && modelID.trim() ? modelID.trim() : undefined
 }
 
-function promptAgent(body: Record<string, unknown>): string | undefined {
+function promptAgent(body: Record<string, unknown>, cwd: string = process.cwd()): string | undefined {
   const agent = body.agent
   if (typeof agent !== "string" || !agent.trim()) return undefined
   try {
-    return resolveAgent(agent).name
+    return resolveAgent(agent, cwd).name
   } catch (error) {
     throw new ServerError(400, "agent_unknown", (error as Error).message)
   }
@@ -314,6 +314,21 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   const aborters = new Map<string, () => boolean>()
   const cancelRequested = new Set<string>()
   const lastErrors = new Map<string, string>()
+  const approvals = new Map<
+    string,
+    { id: string; sessionID: string; prompt: string; createdAt: number; resolve: (answer: string) => void }
+  >()
+
+  const settleApprovals = (sessionID: string, answer: string): number => {
+    let settled = 0
+    for (const [id, approval] of approvals) {
+      if (approval.sessionID !== sessionID) continue
+      approvals.delete(id)
+      approval.resolve(answer)
+      settled += 1
+    }
+    return settled
+  }
 
   const output = new Writable({
     write(_chunk, _encoding, callback) {
@@ -332,7 +347,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       loaded = importLegacyHistory(id, loaded.cwd) ?? loaded
     }
     const before = loaded.messages.length
-    const agent = promptAgent(body) ?? loaded.agent ?? undefined
+    const agent = promptAgent(body, loaded.cwd) ?? loaded.agent ?? undefined
     const model = promptModel(body)
     const store = createHistoryStore(
       loaded.cwd,
@@ -351,6 +366,19 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         history: loaded.messages.filter((message) => message.role !== "system"),
         agent,
         model,
+        ask: async (prompt) => {
+          if (!prompt.startsWith("shell 승인 필요")) return ""
+          return new Promise<string>((resolve) => {
+            const requestID = `per_${randomUUID().replace(/-/g, "").slice(0, 16)}`
+            approvals.set(requestID, {
+              id: requestID,
+              sessionID: id,
+              prompt,
+              createdAt: Date.now(),
+              resolve,
+            })
+          })
+        },
         onAppend: (message) => store.persist(message),
         onReplace: (messages, reason) => store.replace(messages, reason),
         onAgent: (name) => store.setAgent(name),
@@ -366,6 +394,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
     } finally {
       aborters.delete(id)
       cancelRequested.delete(id)
+      settleApprovals(id, "n")
       if (session) await session.interrupt()
       store.close()
     }
@@ -447,6 +476,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               "/session/:id/prompt_async",
               "/session/:id/todo",
               "/session/:id/fork",
+              "/permission",
+              "/permission/:requestID/reply",
             ],
           })
         }
@@ -491,7 +522,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         }
 
         if (path === "/agent" && request.method === "GET") {
-          return respond(listAgents())
+          return respond(listAgents(cwd))
         }
 
         if (path === "/skill" && request.method === "GET") {
@@ -526,7 +557,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         if (path === "/session" && request.method === "POST") {
           const body = await readJson(request)
           const targetCwd = sessionCwd(body, cwd)
-          const agent = promptAgent(body)
+          const agent = promptAgent(body, targetCwd)
           const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 200) : `세션 ${new Date().toISOString()}`
           const store = createHistoryStore(targetCwd, undefined, agent, newLegacyOptions(title))
           try {
@@ -547,6 +578,68 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           }
           for (const id of active.keys()) status[id] = { type: "busy" }
           return respond(status)
+        }
+
+        if (path === "/permission" && request.method === "GET") {
+          const sessionID = url.searchParams.get("sessionID") ?? url.searchParams.get("sessionId") ?? ""
+          return respond(
+            [...approvals.values()]
+              .filter((approval) => !sessionID || approval.sessionID === sessionID)
+              .map((approval) => ({
+                id: approval.id,
+                sessionID: approval.sessionID,
+                permission: "shell",
+                title: approval.prompt,
+                createdAt: approval.createdAt,
+              })),
+          )
+        }
+
+        const permissionReply = /^\/permission\/([^/]+)\/reply$/.exec(path)
+        if (permissionReply && request.method === "POST") {
+          const requestID = decodePart(permissionReply[1] as string)
+          const approval = approvals.get(requestID)
+          if (!approval) {
+            throw new ServerError(404, "permission_not_found", `승인 요청을 찾을 수 없다: ${requestID}`)
+          }
+          const body = await readJson(request)
+          const reply = body.reply ?? body.answer ?? body.response
+          let answer = ""
+          if (typeof reply === "string") {
+            const value = reply.toLowerCase()
+            if (["once", "allow", "allow_once", "always", "approve", "approved", "y", "yes"].includes(value)) {
+              answer = "y"
+            } else if (["reject", "deny", "reject_once", "n", "no"].includes(value)) {
+              answer = "n"
+            } else {
+              throw new ServerError(400, "invalid_permission_reply", "reply 는 승인 또는 거부여야 한다")
+            }
+          } else if (body.approved === true) {
+            answer = "y"
+          } else if (body.approved === false) {
+            answer = "n"
+          } else {
+            throw new ServerError(400, "invalid_permission_reply", "reply 문자열이나 approved 불리언이 필요하다")
+          }
+          approvals.delete(requestID)
+          approval.resolve(answer)
+          return respond({ ok: true, requestID, sessionID: approval.sessionID })
+        }
+
+        const sessionPermission = /^\/session\/([^/]+)\/permission$/.exec(path)
+        if (sessionPermission && request.method === "GET") {
+          const id = decodePart(sessionPermission[1] as string)
+          return respond(
+            [...approvals.values()]
+              .filter((approval) => approval.sessionID === id)
+              .map((approval) => ({
+                id: approval.id,
+                sessionID: approval.sessionID,
+                permission: "shell",
+                title: approval.prompt,
+                createdAt: approval.createdAt,
+              })),
+          )
         }
 
         const children = /^\/session\/([^/]+)\/children$/.exec(path)
@@ -638,6 +731,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         const abort = /^\/session\/([^/]+)\/abort$/.exec(path)
         if (abort && request.method === "POST") {
           const id = decodePart(abort[1] as string)
+          settleApprovals(id, "n")
           const stop = aborters.get(id)
           if (stop) stop()
           else if (active.has(id)) cancelRequested.add(id)
@@ -672,6 +766,10 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
     url: `http://${actualHostname}:${actualPort}`,
     async stop() {
       server.stop(true)
+      for (const [id, approval] of approvals) {
+        approvals.delete(id)
+        approval.resolve("n")
+      }
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 2_000)
         void Promise.allSettled([...active.values()]).then(() => {

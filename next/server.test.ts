@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -30,8 +31,56 @@ function textGate(reply: string, delayMs = 0): Gate {
   }
 }
 
-function withModelList(gate: Gate, models: unknown[]): Gate {
-  return {
+type CapturedBody = { messages: Array<{ role: string; content: string }> }
+
+function tool(name: string, args: Record<string, unknown>, id = `call_${randomUUID()}`): unknown[] {
+  const text = JSON.stringify(args)
+  const split = Math.floor(text.length / 2)
+  return [
+    { choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: "" } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: text.slice(0, split) } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: text.slice(split) } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]
+}
+
+function permitScriptGate(handler: (index: number) => unknown[]): Gate & { bodies: CapturedBody[] } {
+  const bodies: CapturedBody[] = []
+  const keys = generateKeyPairSync("ed25519")
+  const gate: Gate = {
+    publicKey: keys.publicKey,
+    async post(route, raw) {
+      if (route === "/v1/execution-permits") {
+        const body = raw as { sid: string; rid: string; pid: string; tool: string; args: string }
+        const now = Date.now()
+        const segment = Buffer.from(
+          JSON.stringify({
+            aud: "croakcode",
+            sid: body.sid,
+            pid: body.pid,
+            rid: body.rid,
+            tool: body.tool,
+            args: body.args,
+            nonce: randomUUID(),
+            iat: now,
+            exp: now + 60_000,
+            rev: 0,
+          }),
+        ).toString("base64url")
+        const signature = sign(null, Buffer.from(segment, "ascii"), keys.privateKey).toString("base64url")
+        return new Response(JSON.stringify({ token: `${segment}.${signature}` }), {
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+      bodies.push(raw as CapturedBody)
+      return sse(handler(bodies.length - 1))
+    },
+  }
+  return Object.assign(gate, { bodies })
+}
+
+function withModelList(gate: Gate, models: unknown[]): Gate {  return {
     ...gate,
     async get(route) {
       if (route !== "/v1/croak/models") throw new Error(`unexpected route: ${route}`)
@@ -451,6 +500,47 @@ describe("serve API", () => {
     proc.kill("SIGTERM")
     expect(await proc.exited).toBe(0)
     reader.releaseLock()
+  })
+
+  test("셸 승인 요청을 조회하고 응답하면 명령을 실행한다", async () => {
+    const gate = permitScriptGate((index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('server-approved')"] })
+        : textEvents("승인 실행 완료"),
+    )
+    const server = await serve({ gate })
+    const created = await createSession(server)
+    const id = created.id as string
+
+    const started = await request(server, `/session/${id}/prompt_async`, "POST", {
+      parts: [{ type: "text", text: "승인해서 실행해줘" }],
+    })
+    expect(started.status).toBe(204)
+
+    let pending: Json[] = []
+    for (let i = 0; i < 100 && pending.length === 0; i++) {
+      await sleep(10)
+      const response = await request(server, `/permission?sessionID=${id}`)
+      expect(response.status).toBe(200)
+      pending = (await response.json()) as Json[]
+    }
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.sessionID).toBe(id)
+    expect(String(pending[0]?.title)).toContain("shell 승인 필요")
+
+    const reply = await request(server, `/permission/${pending[0]?.id}/reply`, "POST", { reply: "once" })
+    expect(reply.status).toBe(200)
+    expect(await reply.json()).toMatchObject({ ok: true, sessionID: id })
+
+    for (let i = 0; i < 100 && gate.bodies.length < 2; i++) await sleep(10)
+    expect(gate.bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "server-approved",
+    )
+
+    const empty = await request(server, `/permission?sessionID=${id}`)
+    expect(await empty.json()).toEqual([])
+    const missing = await request(server, `/permission/per_missing/reply`, "POST", { reply: "once" })
+    expect(missing.status).toBe(404)
   })
 
   test("모델 목록과 설정을 조회·변경한다", async () => {

@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   AGENTS,
   AgentError,
@@ -10,6 +13,21 @@ import {
   resolveAgent,
 } from "./agents"
 import { toolsForAgent } from "./session"
+
+let root = ""
+let savedData: string | undefined
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "croak-agents-"))
+  savedData = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = join(root, "data")
+})
+
+afterEach(() => {
+  if (savedData === undefined) delete process.env.XDG_DATA_HOME
+  else process.env.XDG_DATA_HOME = savedData
+  rmSync(root, { recursive: true, force: true })
+})
 
 function names(tools: unknown[]): string[] {
   return tools.map((tool) => {
@@ -77,5 +95,48 @@ describe("agents", () => {
     expect(child).not.toContain("task")
     expect(child).not.toContain("ListAgents")
     expect(child).not.toContain("SendMessage")
+  })
+})
+
+describe("custom agents", () => {
+  test(".croakcode/agent/*.md 의 frontmatter 와 본문을 읽는다", () => {
+    const dir = join(root, ".croakcode", "agent")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "custom.md"),
+      "---\ndescription: 사용자 역할\nmode: subagent\ntools: [read, grep]\nask: [shell]\n---\nCUSTOM PROMPT\n",
+    )
+    const agent = resolveAgent("custom", root)
+    expect(agent.name).toBe("custom")
+    expect(agent.description).toBe("사용자 역할")
+    expect(agent.mode).toBe("subagent")
+    expect(agent.prompt).toBe("CUSTOM PROMPT")
+    expect(agentAllows(agent, "read")).toBe(true)
+    expect(agentAllows(agent, "grep")).toBe(true)
+    expect(agentAllows(agent, "write")).toBe(false)
+    expect(agentAllows(agent, "shell")).toBe(false)
+    expect(agent.ask).toEqual(["shell"])
+    expect(listAgents(root).some((item) => item.name === "custom")).toBe(true)
+  })
+
+  test("croakcode.json agent 정의도 역할로 읽고 파일 정의보다 우선한다", () => {
+    const dir = join(root, ".croakcode", "agent")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "merged.md"), "---\ndescription: 파일 정의\n---\nFILE PROMPT\n")
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({
+        model: "croak-small",
+        default_agent: "merged",
+        agent: {
+          merged: { description: "설정 정의", mode: "primary", prompt: "CONFIG PROMPT", deny: ["write"] },
+        },
+      }),
+    )
+    const agent = resolveAgent("merged", root)
+    expect(agent.description).toBe("설정 정의")
+    expect(agent.prompt).toBe("CONFIG PROMPT")
+    expect(agent.mode).toBe("primary")
+    expect(agentAllows(agent, "write")).toBe(false)
   })
 })

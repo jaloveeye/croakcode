@@ -156,9 +156,17 @@ def main():
     env["PATH"] = bin_dir + ":" + env["PATH"]
     env["CROAK_E2E_PNG"] = clip_png
 
-    alpha = beta = attach = None
+    alpha = beta = attach = default = None
     server = None
     try:
+        print("[0] 인자 없이 실행해 기본 TUI 진입")
+        default = Session(bin_path, env, "default", work, args=[])
+        time.sleep(1.2)
+        default.read(0.3)
+        check("무인자 실행 시 TUI", "default (ses_" in default.screen(), default.screen()[-200:])
+        default.send("/quit\r")
+        default.wait_exit()
+
         print("[1] 두 TUI 세션 시작")
         alpha = Session(bin_path, env, "alpha", work)
         time.sleep(0.5)
@@ -345,7 +353,7 @@ def main():
             code_attach = attach.wait_exit()
             check("attach exit 0", code_attach == 0, f"code={code_attach}")
     finally:
-        for s in (alpha, beta, attach):
+        for s in (alpha, beta, attach, default):
             if s:
                 s.kill()
         if server:

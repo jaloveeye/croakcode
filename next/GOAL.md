@@ -1,0 +1,318 @@
+# `next/` 독립 croakcode 목표·동등성 현황
+
+> 상세 증거 매트릭스: [`EQUIVALENCE.md`](./EQUIVALENCE.md)
+>
+> 이 문서는 `next/` 독립 croakcode의 **목표·현재 상태·남은 작업·우선순위의 단일 출처**다.
+> `next/`의 기능·동작·검증 결과를 바꾸는 작업을 하면 같은 작업에서 이 문서를 갱신한다.
+
+## 0. 목표
+
+`next/`가 기존 croakcode(`upstream/`, opencode fork 본체)와 **동일한 사용성**을 제공하고,
+최종적으로 기존 `croakcode` 배포 바이너리를 대체하는 것이 목표다.
+
+동등성은 “명령이 존재하는가”가 아니라 **기존 사용자가 같은 방식으로 같은 일을 끝낼 수 있는가**로 판정한다.
+따라서 아래 세 축을 함께 본다.
+
+| 축 | 의미 | 현재 판단 |
+|---|---|---:|
+| 기능 표면 | 명령·도구·슬래시·UI가 존재하는가 | 70~75% |
+| 실행 깊이 | 권한·복구·세션·TUI·설정이 기존과 같은 깊이로 동작하는가 | 45~55% |
+| 배포 대체 | 기존 `croakcode` 바이너리를 실제로 대체할 수 있는가 | 25~30% |
+
+**현재 한 줄 결론:** 표면 기능은 상당히 갖췄고 `run`·서버/ACP 셸 승인·지시문·커스텀 에이전트까지 연결했지만,
+파일 복구·통합 권한/명령 설정·다중 공급자·성숙한 TUI가 부족해 아직 **“부분 대체 시제품”** 단계다.
+
+## 1. 갱신 규칙 (필수)
+
+1. `next/`의 기능을 추가·변경·삭제하거나 검증 결과가 바뀌면, 해당 기능 행의 상태와 근거를 갱신한다.
+2. 상태를 올릴 때는 **코드 경로 + 테스트/실행 결과**를 함께 남긴다. 근거 없는 “동등” 표시는 금지한다.
+3. 테스트를 실행하지 않았다면 “문서 기록 기준” 또는 “미검증”이라고 명시한다.
+4. 기존과 다르지만 정책상 유지하는 항목은 “의도적”으로 표시하고 이유를 적는다.
+5. 작업이 끝나면 “현재 스냅샷”과 “변경 이력”을 갱신한다.
+6. 상세 증거는 [`EQUIVALENCE.md`](./EQUIVALENCE.md)에 두고, 이 문서에는 판정과 우선순위만 요약한다.
+7. 닫힌 격차는 로드맵에서 제거하거나 `[x]`로 바꾸고 변경 이력에 남긴다. 새 격차는 해당 표에 행을 추가한다.
+
+### 상태 범례
+
+| 상태 | 의미 | 증거 요건 |
+|---|---|---|
+| 동등 | 기존과 같은 사용 경로로 같은 결과를 낸다 | 코드 경로 + 테스트/수동 확인 |
+| 동등 이상 | 기존보다 안전하거나 범위가 넓다 | 코드 경로 + 정책 근거 |
+| 부분~동등 | 대부분 동작하나 일부 기능·옵션 차이가 있다 | 코드 경로 + 차이 목록 |
+| 부분 | 기능은 있으나 범위·깊이·옵션이 축소됐다 | 코드 경로 + 제한 사항 |
+| 없음 | 사용 경로가 없다 | 관련 코드 부재 또는 미연결 |
+| 신규 | 기존 croakcode에 없던 기능이다 | 코드 경로 + 테스트 |
+| 의도적 | 기존과 다르지만 정책상 유지한다 | 정책 근거 |
+
+## 2. 현재 스냅샷
+
+| 항목 | 값 |
+|---|---|
+| 기준일 | 2026-12-02 |
+| 기준 커밋 | `fe58725` + 작업 트리(P0 일부) |
+| 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
+| `next` 테스트 기록 | 515 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
+| 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
+| 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
+
+## 3. 실행 모델 / 에이전트
+
+| 기능 | 기존 croakcode | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| 기본 진입 | 인자 없이 TUI 실행 (`tui-thread`, `$0`) | TTY에서 인자 없이 `session` TUI, 비TTY에서는 사용법 출력 | 동등 | TUI 자체 품질은 §8 참조 |
+| 비대화형 `run` | 메시지·도구·세션·포맷·첨부·모델·에이전트·권한 옵션을 갖춘 완전한 에이전트 실행 | 프롬프트를 세션 에이전트로 실행하고 `--format text\|json`, `--attach`, `--agent`, `--model`, `--yes` 지원. 기존 `run <file> [prompt]`는 파일 요약 모드로 유지 | 부분~동등 | 권한 규칙 세밀도·MCP/플러그인 옵션 차이 |
+| 대화형 세션 | 풀 TUI + 서버/세션 코어 | 자체 TUI + 자체 세션 루프 | 부분 | TUI·세션 코어가 별도 구현이라 세부 동작 차이 |
+| 에이전트 역할 | `opencode.json`/`.croakcode/agent/*.md` 커스텀 정의 | 내장 12개 + `.croakcode`/`.opencode`의 `agent(s)/*.md` frontmatter와 `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
+| 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | 한 턴 동기 위임, 깊이 3, 최대 4 병렬 | 부분 | 장기 실행·감사·재개·취소·백그라운드 없음 |
+| `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현 | 부분 | 세부 정책·UI 차이 |
+| 프로젝트 지시문 | `AGENTS.md`, `CLAUDE.md`, `config.instructions` 로드 | cwd→루트 `AGENTS.md`/`CLAUDE.md` + 전역 + `instructions` 추가 파일을 시스템 프롬프트에 연결 | 부분~동등 | 조건부/중첩 규칙 우선순위 없음 |
+| 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, provider 병합 | 부분 | permission/command 설정과 공급자 인증은 아직 분리 |
+| 공급자/모델 | 다중 공급자 인증·모델·변형(variant) | croak-gate 단일 공급자 + 플러그인 config 모델 | 부분 | Anthropic/OpenAI 등 임의 공급자 사용 불가 |
+
+## 4. 도구(tool)
+
+`next/` 세션에는 기본 17개 모델 도구 + `ListAgents`/`SendMessage`가 있고(MCP·플러그인 도구는 동적 추가),
+`run`은 같은 세션 도구를 쓰며 기존 `run <file>` 호환 모드만 `read`를 사용한다.
+
+| 도구 | 기존 croakcode | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| `read` | 범용 | cwd 내 상대 경로, offset/limit | 동등 | 없음(범위 제한은 안전 정책) |
+| `write` / `edit` | 범용, 크기 제한 완화 | session 전용, 64 KiB/16 KiB, permit | 부분 | `run` 불가, 대용량 파일 불가 |
+| `apply_patch` | upstream 형식 | 동일 형식·다중 파일·permit | 부분 | cwd 밖·대용량 제한 |
+| `glob` / `grep` | ripgrep 기반 범용 | cwd 한정, grep은 대소문자 무시 부분 문자열 | 부분 | 정규식·복잡한 include/탐색 범위 제한 |
+| `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성 | 부분~동등 | 세밀한 영속 승인 규칙/대화상자 없음 |
+| `task` | 영속·감사·백그라운드 위임 | 동기 위임 | 부분 | 장기 태스크·감사·취소 |
+| `todowrite` | todo 도구 | 세션별 JSON, `/todos` | 부분 | 영속·표시는 충분, 모델/서버 연동 차이 |
+| `skill` | 스킬 도구 + 슬래시 명령 | 스킬 도구 + `/skills` | 부분 | 스킬을 `/<스킬명>`으로 직접 실행하는 경로 없음 |
+| `lsp` | 다중 서버 | 확장자·설정·루트 자동 감지, 세션 재사용 | 부분~동등 | 일부 서버/기능 차이 |
+| `webfetch` | 범용 | http(s), 5MiB, 사설망 차단 | 부분 | 인증서/프록시는 Bun 기본값 |
+| `websearch` | Exa/Parallel | Exa/Parallel MCP | 부분 | 제공자·옵션 차이 |
+| MCP 도구/리소스/프롬프트 | 일반화 | local/remote, OAuth, SSE 폴백, `/mcp` | 부분~동등 | 고급 MCP 기능(샘플링 등) 미확인 |
+| `repo_overview` | 로컬 요약 | cwd 로컬만 | 부분 | 원격은 `repo_clone` 후 탐색 |
+| `repo_clone` | 관리 캐시 | 잠금·heartbeat·breaker·reset 정렬 | 부분~동등 | SSH/프록시 DNS 고정 잔여 위험 |
+| `ListAgents` / `SendMessage` | 없음 | 세션 간 메시징 | 신규 | 기존에 없던 기능 |
+| `external-directory` | cwd 밖 접근(승인) | 없음 | 없음 | 모노레포 형제 디렉터리·홈 파일 접근 불가 |
+| `truncate` / `truncation-dir` | 큰 출력을 파일로 보관 | 인라인 바이트 절단 | 없음 | 큰 도구 출력을 나중에 다시 읽을 수 없음 |
+| `read-state` | 읽은 파일 상태 추적 | 명시적 상태 추적 없음 | 부분 | stale edit 방지 정밀도 차이 |
+
+가장 큰 실사용 차이는 **권한 규칙의 세밀도와 TUI 성숙도**다. `shell`은 이제 TUI/REPL뿐 아니라
+서버 API·ACP 클라이언트·`run --yes`에서도 승인/거부를 받아 실행한다.
+
+## 5. CLI 명령
+
+기존 24개, `next` 20개 명령(`auth` 별칭 포함 시 21개) 기준이다.
+
+| 기존 명령 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|
+| 기본 TUI | 무인자 실행(TTY) → `session` TUI | 동등 | 비TTY는 사용법 출력 |
+| `run` | `run [--format text\|json] [--agent] [--model] [--attach] [--yes] <프롬프트>` + 기존 `run <file>` 호환 | 부분~동등 | 권한 규칙·MCP/플러그인 옵션 차이 |
+| `resume` | `resume` | 부분 | `--prompt`, `--model`, `--dangerously-skip-permissions` 등 없음 |
+| `session` | `session list/timeline/delete` | 부분~동등 | 세션 목록·삭제·타임라인은 있음 |
+| `models` | `models` | 부분 | gate 모델만 |
+| `providers` | `providers/auth list/login/logout` | 부분 | gate 단일 공급자 |
+| `agent` | `agent list` (내장 + 프로젝트/전역 `.md` + 설정 정의) | 부분~동등 | `agent create` 없음 |
+| `mcp` | 없음(슬래시 `/mcp`만) | 없음 | `mcp add/list/auth/logout/debug` CLI 없음 |
+| `plugin` | 없음(로더만) | 없음 | `plugin <module>` 설치 CLI 없음 |
+| `db` | `db path/migrate/query` | 부분~동등 | 읽기 전용 쿼리 |
+| `export` / `import` | `export` / `import` | 부분~동등 | v1/v2/공유 URL 지원, 세부 옵션 차이 |
+| `stats` | `stats` | 부분 | 토큰·비용·도구·모델·프로젝트별 집계 없음 |
+| `debug` | `debug paths/info/config/startup/skill/agent` | 부분 | 일부 진단만 |
+| `completion` | `completion` | 부분 | 정적 목록 |
+| `pr` | `pr` | 부분 | 체크아웃·세션 시작은 가능 |
+| `github` | `github install/run` | 부분 | GitHub App 토큰 교환·코멘트/PR 게시 없음 |
+| `serve` | `serve` | 부분 | 서버 API 항목 참고 |
+| `web` | `web` | 부분 | 자체 포함 기본 UI |
+| `acp` | `acp` | 부분~동등 | `session/request_permission`으로 셸 승인 응답, 승인 대화상자 없음 |
+| `attach` | `attach` | 부분 | undo/redo/compact/이미지/승인 없음 |
+| `tui-thread` | 없음 | 없음 | 명령 자체는 없음(무인자 TTY 실행으로 대체) |
+| `upgrade` | 없음 | 없음 | 업그레이드 없음 |
+| `uninstall` | 없음 | 없음 | 제거 없음 |
+| `generate` | 없음 | 없음 | OpenAPI/SDK 생성 없음 |
+| `console` | 없음 | 없음 | 계정/조직(console) 관리 없음 |
+| — | `sessions`, `auth` (별칭) | 신규 | 세션 목록 전용 명령과 인증 별칭 |
+| — | `send` | 없음 | 안내만 출력하는 비활성 명령 |
+
+없는 CLI 7개: `mcp`, `plugin`, `tui-thread`, `upgrade`, `uninstall`, `generate`, `console`.
+
+## 6. 슬래시 명령 / 사용자 명령
+
+| 기능 | 기존 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| `/init`, `/review` | 내장 | 내장 + upstream 템플릿 | 부분~동등 | 템플릿을 `upstream`에서 import |
+| 사용자 `.md` 명령 | `.croakcode/command/**` | `.croakcode`·`.opencode` + 전역 | 부분~동등 | `opencode.json`의 `command` 설정은 없음 |
+| 명령 frontmatter | `agent/model/subtask` | 반영 | 부분~동등 | `model`/`agent`/`subtask` 동작 |
+| MCP 프롬프트 | `/<이름>` | `/<이름>` | 부분~동등 | 인자 매핑 정도 |
+| 스킬 명령 | 스킬을 명령으로 등록 | `/skills` 조회·`skill` 도구만 | 부분 | `/<스킬명>` 직접 실행 불가 |
+| 인증 | `/login`, `/logout`, `/whoami` | 동일 | 동등 | gate 한정 |
+| 모델/에이전트 | `/model`, `/agents` | 동일 | 부분~동등 | 모델 변형·공급자 전환 없음 |
+| 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 | 부분 | 세션 항목의 깊이 차이 |
+| 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound` | 신규 | 기존에 없던 기능 |
+
+슬래시 표면은 기존보다 오히려 넓다. 다만 명령 뒤의 실행 깊이(자동 압축, 파일 복구, 승인, 공급자)가
+따라오지 않았다.
+
+## 7. 세션 / 영속 / 복구
+
+| 기능 | 기존 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| SQLite/WAL, 마이그레이션 | 있음 | `sessions.db` WAL | 부분~동등 | legacy DB가 없을 때 새 legacy DB를 만들지 않음 |
+| legacy DB 읽기/쓰기 | 기준 | 읽기·가져오기·자동 mirror·undo/redo/compact 반영 | 부분~동등 | 호환 DB 생성 제한 |
+| resume/fork | `--last/--session/--list/--fork` | `--at` 메시지 단위 fork, run 이력 포함 | 부분~동등 | 옵션 일부 부족 |
+| timeline/tree | 있음 | `session timeline --tree`, `/timeline` | 부분 | 세션 단위 계보 중심 |
+| 자동 압축 | 컨텍스트 초과 시 자동 | `/compact` 수동만 | 부분 | 장기 세션에서 컨텍스트 초과 처리 없음 |
+| undo/redo | 메시지 + 파일 스냅샷 revert | 메시지 이력만 | 부분 | **파일 변경 복구 없음** |
+| 세션 공유 | croakcode는 외부 업로드 거부 | 동일하게 거부 | 의도적 | 기존 정책과 동일 |
+| export/import | v1/v2/공유 URL | 지원 | 부분~동등 | 세부 포맷 차이 |
+| 세션 제목/요약 | 자동 생성 | 이름 기반 | 없음 | 자동 title/summary 없음 |
+| 프로젝트/워크스페이스 | 프로젝트·worktree·workspace | cwd 단일 | 없음 | 멀티 프로젝트·워크스페이스 없음 |
+| 세션 간 메시징 | 없음 | 있음 | 신규 | — |
+
+세션은 기본기는 상당히 갖췄지만, **자동 압축과 파일 revert**가 빠져 있어 긴 작업·실수 복구에서
+체감 차이가 크다.
+
+## 8. TUI
+
+| 기능 | 기존 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| 풀스크린 UI | 성숙한 TUI | 자체 TUI | 부분 | 레이아웃·상태 표시 단순 |
+| 마크다운 렌더링 | 마크다운 + 구문 강조 | 일반 텍스트 | 없음 | 응답 가독성 차이 |
+| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | 뷰어·which-key·stash 중심 | 부분 | 대부분의 대화상자 없음 |
+| 파일 멘션 `@` | 파일 컨텍스트 첨부 | 없음 | 없음 | 파일 지정·선택 컨텍스트 불가 |
+| 에디터 컨텍스트 | 열린 파일/선택 영역 전달 | 없음 | 없음 | IDE 연동 대화 컨텍스트 없음 |
+| `$EDITOR` 편집 | 지원 | 없음 | 없음 | 긴 프롬프트 외부 편집 불가 |
+| 셸 모드 `!` | 지원 | 없음 | 없음 | TUI에서 직접 명령 실행 불가 |
+| 승인 UI | 도구 실행 전 승인 | TUI/REPL 텍스트 승인 + 게이트 permit (셸 임의 명령), 서버 `/permission`·ACP `session/request_permission`·`run --yes` | 부분 | 전용 승인 대화상자·세밀한 영속 규칙 없음 |
+| 사이드바 | 있음 | 세션·모델·비용·MCP·LSP·todo·수정 파일 | 부분~동등 | — |
+| which-key | 있음 | 전체 키바인드 패널 | 동등 | — |
+| 테마/키바인드 | `tui.json`, 테마 | 9개 내장 + 사용자 테마 | 부분~동등 | — |
+| diff 뷰어 | 있음 | `/diff`, 색상 | 부분 | 구문 강조·대화상자 연동 차이 |
+| 프롬프트 stash | 있음 | Ctrl+S/P/O, JSONL 50개 | 부분~동등 | — |
+| 이미지 첨부 | 붙여넣기/파일 | `/image`, Ctrl+V | 부분 | 클립보드/포맷 세부 차이 |
+| 마우스/선택/복사 | 있음 | SGR, 드래그 선택, OSC52 | 부분~동등 | — |
+| thinking 표시 | 스트리밍 표시 | 요약 헤더 + 펼치기 | 부분 | 스트리밍 표시 없음 |
+| 메시지 뷰어/타임라인 | 대화상자 | `/view`, `/timeline` | 부분 | 대화상자·포크 연동 차이 |
+| 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI | 부분 | undo/redo/compact/이미지/승인 없음 |
+
+TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지만, **마크다운·대화상자·파일 멘션·에디터/셸 모드·
+전용 승인 UI**가 빠져 있어 기존 사용자가 느끼는 완성도 차이가 크다.
+
+## 9. 서버 / 웹 / 원격 / IDE
+
+| 기능 | 기존 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션 목록/생성/상태/메시지/todo/fork/abort/셸 권한 조회·응답, health/config/path/agent/skill/models | 부분 | SSE 이벤트, 파일/검색, 공급자 인증, TUI 제어, v2 API 없음 |
+| `web` | 본격 웹 UI | 자체 포함 기본 UI | 부분 | 세션·메시지·이미지 전송 중심 |
+| `attach` | 원격 전체 TUI | TUI/REPL + 일부 명령 | 부분 | undo/redo/compact/이미지/승인 없음 |
+| `acp` | ACP 서버 | ACP 메서드 + `session/request_permission` 셸 승인 | 부분~동등 | 전용 승인 대화상자 없음 |
+| `tui-thread` | 기본 TUI 스레드 | 없음(무인자 TTY 실행으로 대체) | 부분 | 별도 스레드 명령 없음 |
+
+`attach`/`web`/`acp`의 기능은 결국 `serve` API에 의존한다. 따라서 **서버 API 동등화가
+원격·IDE 기능 동등화의 선행 조건**이다.
+
+## 10. 인증 / 정책 / 보안
+
+| 기능 | 기존 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| gate 로그인/로그아웃/whoami | 있음 | PKCE, 토큰 자동 갱신 | 부분~동등 | gate 한정 |
+| 다중 공급자 인증 | 있음 | 없음 | 없음 | API 키/OAuth 공급자 인증 없음 |
+| 정책(전역/세션 deny, 패턴) | 있음 | `deny`, `sessions[*]`, `prefix*`, `/agent-perm` | 부분~동등 | 세부 규칙 차이 |
+| 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 사용자 승인 뒤 permit | 부분 | 일반 도구 승인 UI·세밀한 영속 규칙 없음 |
+| 프로젝트 신뢰 옵트인 | 있음 | MCP/LSP/plugin trust env | 부분~동등 | — |
+| 경로/비밀/네트워크 차단 | 있음 | cwd·비밀 경로·사설망·symlink 차단 | 동등 이상 | 안전 측면은 강화 |
+| 감사/관측 | 위임 감사 포함 | 경량 task만 | 부분 | 위임 감사·영속 태스크 없음 |
+| console/org | 있음 | 없음 | 없음 | 계정·조직 관리 없음 |
+
+보안은 오히려 `next/`가 더 보수적인 부분이 있다. 반면 **승인 UX와 다중 공급자**는 기존 대비 부족하다.
+
+## 11. 확장성
+
+| 기능 | 기존 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | 설정 + OAuth + 도구/리소스/프롬프트 | 부분~동등 | `mcp` CLI, 고급 기능 |
+| LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
+| 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 | 부분 | 훅 일부, `plugin` 설치 CLI 없음 |
+| 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` | 부분 | 명령 등록 없음 |
+| 사용자 명령 | config + `.md` | `.md` | 부분 | config 기반 명령 없음 |
+| 커스텀 에이전트 | config/`.md` | `.croakcode`/`.opencode` `agent(s)/**/*.md` + `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
+| 통합 설정 | `opencode.json` | `croakcode.json`/`opencode.json`에서 model·default_agent·instructions·agent·provider 병합 | 부분 | permission·command·공급자 인증은 아직 분리 |
+
+## 12. 배포 / 운영
+
+| 항목 | 기존 | `next/` | 상태 | 부족한 점 |
+|---|---|---|---|---|
+| 바이너리 | `croakcode` (upstream release) | `croakcode-next` | 없음 | 기존 배포 대체 아님 |
+| upgrade/uninstall | 있음 | 없음 | 없음 | 업그레이드·제거 경로 없음 |
+| generate/console | 있음 | 없음 | 없음 | SDK 생성·계정 콘솔 없음 |
+| stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 | 부분 | 토큰·비용 없음 |
+| debug | 넓음 | 일부 | 부분 | 진단 범위 |
+| completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
+| 테스트 | 루트 179 pass | next 515 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
+
+`next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
+`review.txt`를 import한다. 즉 **소스 수준에서 완전히 opencode를 벗어난 것은 아니다.**
+
+## 13. 의도적 차이와 미구현
+
+| 구분 | 항목 |
+|---|---|
+| 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스 |
+| 단순 미구현 | 자동 압축, 파일 revert, 전용 승인 대화상자, 통합 권한/명령 설정, 다중 공급자, TUI 대화상자/마크다운, 서버 SSE/파일 API, 7개 CLI 명령, 배포 전환 |
+
+## 14. 우선순위 로드맵
+
+### P0 — 이것 없이는 “동등” 불가
+
+- [x] `shell` 일반화 + TUI/REPL 승인: 임의 argv, 허용목록 밖 사용자 승인, 승인 전 permit 미생성
+- [x] `shell` 승인 응답을 서버/ACP/`run` 비대화형에 연결: `/permission` API, ACP `session/request_permission`, `run --yes`
+- [x] `run`을 완전한 비대화형 에이전트로: 세션 도구·이력·`--format json`·첨부·모델/에이전트·`--yes`
+- [ ] 통합 설정 + 지시문 + 커스텀 에이전트: `AGENTS.md`/`CLAUDE.md`·`instructions`·`.md`/설정 에이전트는 연결, `opencode.json`급 permission/command 설정은 남음
+- [ ] 공급자/모델 동등: 다중 공급자 인증·모델·variant (또는 gate 단일 공급자 범위를 명시)
+- [ ] 서버 API 동등: SSE 이벤트·권한·파일/검색·공급자 인증·TUI 제어·v2 API
+- [x] 기본 진입 TUI: 인자 없이 `croakcode` 실행 시 TUI (TTY), 비TTY는 사용법
+
+### P1 — 실사용 동등성
+
+- [ ] 세션: 자동 압축, 파일 스냅샷 기반 undo/revert, 자동 제목/요약, 프로젝트/워크스페이스
+- [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, `$EDITOR`, `!` 셸 모드, 메시지 액션
+- [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
+- [ ] CLI: `mcp`, `plugin`, `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
+- [ ] GitHub: App 토큰 교환·코멘트/PR 게시. `stats`: 토큰·비용·도구·모델별
+- [ ] 확장: 플러그인 훅 전체, 스킬의 슬래시 명령 등록, config 기반 명령
+
+### P2 — 정리/배포
+
+- [ ] `next`를 실제 `croakcode` 배포로 전환, `upgrade/uninstall` 연결, upstream 템플릿 import 제거
+- [ ] ACP 전용 승인 대화상자, 웹 UI 기능 확장, MCP 고급 기능
+
+## 15. 다음 갱신 체크리스트
+
+- [ ] 이번 작업이 바꾼 기능 행을 찾아 상태/부족한 점을 갱신했다
+- [ ] 상태를 올린 경우 코드 경로와 테스트/실행 결과를 기록했다
+- [ ] 실행하지 않은 테스트를 “통과”로 쓰지 않았다
+- [ ] 의도적 차이와 미구현을 구분했다
+- [ ] “현재 스냅샷”의 커밋·기준일을 갱신했다
+- [ ] “변경 이력”에 날짜·커밋·변경·검증을 추가했다
+- [ ] `EQUIVALENCE.md`의 상세 매트릭스와 모순되지 않는지 확인했다
+
+## 16. 변경 이력
+
+| 날짜 | 커밋 | 변경 | 검증 |
+|---|---|---|---|
+| 2026-12-02 | `fe58725` | 최초 작성: 실행 모델·도구·CLI·슬래시·세션·TUI·서버·인증·확장·배포 현황과 P0/P1/P2 로드맵 정리 | 문서 기록 기준 next 481 pass, 루트 179 pass, e2e TUI 통과(이 문서 작성 시 재실행하지 않음) |
+| 2026-12-02 | 작업 트리 | P0 착수: `shell` 임의 argv 일반화, 허용목록 밖 명령 TUI/REPL 승인(승인 전 permit 미생성), 무인자 TTY 기본 TUI 진입. 코드: `next/shell.ts`, `next/session.ts`, `next/cli.ts` | `bun run test:next` 501 pass / 0 fail, `bun run test:e2e-tui` 통과(무인자 기본 TUI 포함), `bun run build:next` 통과, `bun test next/shell.test.ts` 11 pass, 셸 승인 세션/TUI 테스트 4 pass, 무인자 비TTY CLI 테스트 1 pass |
+| 2026-12-02 | 작업 트리 | P0 연결: 서버 `/permission` 조회·응답과 ACP `session/request_permission`, `run` 세션 에이전트화(`--format json`·`--attach`·`--agent`·`--model`·`--yes`), `AGENTS.md`/`CLAUDE.md`·`instructions` 지시문, `.croakcode`/`.opencode`·설정 기반 커스텀 에이전트, `croakcode.json`/`opencode.json` 통합 설정 병합. 코드: `next/server.ts`, `next/acp.ts`, `next/cli.ts`, `next/session.ts`, `next/agents.ts`, `next/instructions.ts`, `next/config.ts` | `bun run test:next` 515 pass / 0 fail, `bun run test:e2e-tui` 통과, `bun run build:next` 통과, `bun test next/agents.test.ts next/config.test.ts next/instructions.test.ts` 12 pass |
+
+## 17. 근거 지도
+
+| 영역 | 코드 | 테스트/문서 |
+|---|---|---|
+| 실행·세션·도구 | `next/session.ts`, `next/chat.ts`, `next/agents.ts`, `next/instructions.ts`, `next/config.ts` | `next/session.test.ts`, `next/agents.test.ts`, `next/config.test.ts`, `next/instructions.test.ts`, `next/question.test.ts` |
+| CLI | `next/cli.ts` | `next/cli.test.ts` |
+| TUI | `next/tui.ts`, `next/tui-config.ts` | `next/tui.test.ts`, `next/tui-config.test.ts`, `next/e2e-tui.py` |
+| 서버/웹/원격/ACP | `next/server.ts`, `next/web.ts`, `next/attach.ts`, `next/acp.ts` | `next/server.test.ts`, `next/attach.test.ts`, `next/acp.test.ts` |
+| 인증/정책/보안 | `next/gate.ts`, `next/auth.ts`, `next/policy.ts`, `next/fsafe.ts`, `next/shell.ts` | `next/gate.test.ts`, `next/auth.test.ts`, `next/policy.test.ts`, `next/fsafe.test.ts`, `next/shell.test.ts` |
+| 확장 | `next/mcp.ts`, `next/lsp.ts`, `next/plugins.ts`, `next/skills.ts`, `next/commands.ts` | `next/mcp.test.ts`, `next/lsp.test.ts`, `next/plugins.test.ts`, `next/skills.test.ts`, `next/commands.test.ts` |
+| 세션 영속 | `next/store.ts`, `next/legacy_write.ts`, `next/timeline.ts` | `next/store.test.ts`, `next/timeline.test.ts` |
+| 기존 기준 | `upstream/packages/opencode/src/**` | [`EQUIVALENCE.md`](./EQUIVALENCE.md) |

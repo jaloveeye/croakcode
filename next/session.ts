@@ -54,7 +54,7 @@ import {
 import { addSub, loadHeld, loadSettings, loadSubs, saveHeld, saveSettings } from "./settings"
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
-import { runShell, validateShell } from "./shell"
+import { runShellArgv, validateShellRequest } from "./shell"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
@@ -105,6 +105,8 @@ import {
   SESSION_ONLY_TOOLS,
   type AgentDefinition,
 } from "./agents"
+import { loadConfig } from "./config"
+import { instructionPrompt } from "./instructions"
 import type { Inbound } from "./paths"
 
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
@@ -312,12 +314,12 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "shell",
       description:
-        "승인된 명령만 셸 없이 실행한다(허가 필요). 허용목록: bun --version, bun test, bun run test, bun run test:next, bun run test:e2e-tui, bun run build:next, npm test. 60초 제한과 출력 상한이 적용된다.",
+        "명령을 셸 없이 argv로 실행한다(게이트 허가 필요). 안전 허용목록 밖 명령은 사용자 승인을 받는다. 60초 제한과 출력 상한이 적용된다.",
       parameters: {
         type: "object",
         properties: {
           command: { type: "string", description: "실행 파일 이름(경로 구분자 불가)" },
-          args: { type: "array", items: { type: "string" }, description: "인자 목록(허용목록과 정확히 일치해야 함)" },
+          args: { type: "array", items: { type: "string" }, description: "인자 목록" },
         },
         required: ["command"],
         additionalProperties: false,
@@ -678,18 +680,20 @@ function createLineQueue(input: NodeJS.ReadableStream): LineQueue {
 
 export async function startSession(options: SessionOptions): Promise<Session> {
   const cwd = options.cwd ?? process.cwd()
+  const config = loadConfig(cwd)
   const token = randomUUID()
   let activeAgent: AgentDefinition
   try {
-    activeAgent = resolveAgent(options.agent)
+    activeAgent = resolveAgent(options.agent ?? config.agent, cwd)
   } catch (error) {
     const code = (error as { code?: unknown }).code
     throw new SessionError(typeof code === "string" ? code : "agent_unknown", (error as Error).message)
   }
   let activeModel = DEFAULT_MODEL
-  if (options.model !== undefined) {
-    const model = normalizeModelId(options.model)
-    if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${options.model}`)
+  const requestedModel = options.model ?? config.model
+  if (requestedModel !== undefined) {
+    const model = normalizeModelId(requestedModel)
+    if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${requestedModel}`)
     activeModel = model
   }
   let activeReasoning: string | null = null
@@ -703,6 +707,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let modelsFromCache = false
   let modelsFromPlugin = false
   const settings = loadSettings()
+  const projectInstructions = instructionPrompt(cwd, config.instructions)
   let inbound: Inbound = settings.inbound
   let thinkingMode = settings.thinking
   let gate: Gate | null = options.gate ?? null
@@ -1044,7 +1049,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       )
       if (outcome.error) return outcome.error
       if (outcome.answers[0]?.answer !== "예") return "사용자가 계획을 계속 다듬기를 선택했다."
-      const next = resolveAgent("orchestrator")
+      const next = resolveAgent("orchestrator", cwd)
       activeAgent = next
       try {
         options.onAgent?.(next.name)
@@ -1574,13 +1579,32 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const shellTool = async (rawCommand: unknown, rawArgs: unknown): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "shell")) return "오류: 로컬 정책이 shell 도구를 금지한다"
-    let argv: string[]
+    let request: ReturnType<typeof validateShellRequest>
     try {
-      argv = validateShell(rawCommand, rawArgs)
+      request = validateShellRequest(rawCommand, rawArgs)
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
-    const [command, ...args] = argv
+    const [command, ...args] = request.argv
+    // 승인 전에는 게이트 permit 을 만들지 않는다. 거부된 명령이 서명 permit 을 남기면 안 된다.
+    if (!request.allowlisted) {
+      let answer: string
+      try {
+        answer = await askUser(
+          [
+            "shell 승인 필요",
+            `명령: ${request.argv.map((part) => JSON.stringify(part)).join(" ")}`,
+            "이 명령을 실행할까? [y/N]",
+          ].join("\n"),
+        )
+      } catch {
+        return "오류: shell 승인 응답을 받지 못했다"
+      }
+      const value = answer.trim().toLowerCase()
+      const approved =
+        value === "y" || value === "yes" || value === "예" || value === "응" || value === "실행" || value === "승인"
+      if (!approved) return "오류: shell 실행이 승인되지 않았다"
+    }
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
@@ -1589,7 +1613,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
-      const result = await runShell(cwd, command, args)
+      const result = await runShellArgv(cwd, request.argv)
       const status = result.timedOut ? "timeout" : `exit=${result.code}`
       const notes = [
         result.truncated ? "... (출력이 길어 잘렸다)" : "",
@@ -1661,7 +1685,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!requested) return "오류: subagent_type이 비어 있다"
     let child: AgentDefinition
     try {
-      child = resolveAgent(requested)
+      child = resolveAgent(requested, cwd)
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -1681,6 +1705,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       `[위임 컨텍스트] 상위 에이전트 '${parent.name}'가 이 작업을 위임했다. 깊이 ${depth + 1}/${MAX_DELEGATION_DEPTH}.`,
       "사용 가능한 도구만 쓰고, 게이트 승인과 사용자 정책을 우회하지 마라. 최종 결과 텍스트만 돌려줘라.",
       skillPrompt(),
+      projectInstructions,
     ].join("\n")
 
     emit(`(위임) ${child.name}: ${description}`)
@@ -1739,7 +1764,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
-        [{ role: "system", content: activeAgent.prompt + skillPrompt() }, ...conversation, user],
+        [{ role: "system", content: activeAgent.prompt + skillPrompt() + projectInstructions }, ...conversation, user],
         agentTools(activeAgent, 0),
         runTool(activeAgent, 0),
         8,
@@ -2204,7 +2229,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const agentsCommand = (nameText: string): void => {
     if (!nameText) {
       emit(`현재 에이전트: ${activeAgent.name}`)
-      for (const agent of listAgents()) {
+      for (const agent of listAgents(cwd)) {
         const mark = agent.name === activeAgent.name ? "*" : " "
         emit(`${mark} ${agent.name} — ${agent.description}`)
       }
@@ -2213,7 +2238,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     let next: AgentDefinition
     try {
-      next = resolveAgent(nameText)
+      next = resolveAgent(nameText, cwd)
     } catch (error) {
       emit(`오류: ${(error as Error).message}`)
       return
@@ -2691,7 +2716,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const runSubtaskCommand = async (command: Command, prompt: string, model: string): Promise<void> => {
     let child: AgentDefinition
     try {
-      child = resolveAgent(command.agent ?? "general")
+      child = resolveAgent(command.agent ?? "general", cwd)
     } catch (error) {
       emit(`오류: ${(error as Error).message}`)
       return
@@ -2702,6 +2727,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       `[명령 컨텍스트] 사용자가 /${command.name} 명령을 하위 에이전트로 실행했다.`,
       "게이트 승인과 사용자 정책을 우회하지 말고, 최종 결과 텍스트만 돌려줘라.",
       skillPrompt(),
+      projectInstructions,
     ].join("\n")
 
     redoStack.length = 0
@@ -2797,7 +2823,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     let previous: AgentDefinition | null = null
     if (command.agent) {
       try {
-        const next = resolveAgent(command.agent)
+        const next = resolveAgent(command.agent, cwd)
         previous = activeAgent
         activeAgent = next
       } catch (error) {

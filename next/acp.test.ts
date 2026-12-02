@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -26,6 +27,55 @@ function textGate(reply: string): Gate {
 }
 
 type Json = Record<string, unknown>
+
+type CapturedBody = { messages: Array<{ role: string; content: string }> }
+
+function tool(name: string, args: Record<string, unknown>, id = `call_${randomUUID()}`): unknown[] {
+  const text = JSON.stringify(args)
+  const split = Math.floor(text.length / 2)
+  return [
+    { choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: "" } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: text.slice(0, split) } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: text.slice(split) } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]
+}
+
+function permitScriptGate(handler: (index: number) => unknown[]): Gate & { bodies: CapturedBody[] } {
+  const bodies: CapturedBody[] = []
+  const keys = generateKeyPairSync("ed25519")
+  const gate: Gate = {
+    publicKey: keys.publicKey,
+    async post(route, raw) {
+      if (route === "/v1/execution-permits") {
+        const body = raw as { sid: string; rid: string; pid: string; tool: string; args: string }
+        const now = Date.now()
+        const segment = Buffer.from(
+          JSON.stringify({
+            aud: "croakcode",
+            sid: body.sid,
+            pid: body.pid,
+            rid: body.rid,
+            tool: body.tool,
+            args: body.args,
+            nonce: randomUUID(),
+            iat: now,
+            exp: now + 60_000,
+            rev: 0,
+          }),
+        ).toString("base64url")
+        const signature = sign(null, Buffer.from(segment, "ascii"), keys.privateKey).toString("base64url")
+        return new Response(JSON.stringify({ token: `${segment}.${signature}` }), {
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+      bodies.push(raw as CapturedBody)
+      return sse(handler(bodies.length - 1))
+    },
+  }
+  return Object.assign(gate, { bodies })
+}
 
 class Capture extends Writable {
   messages: Json[] = []
@@ -210,6 +260,47 @@ describe("acp", () => {
     const result = (await pending) as Json
     expect(result.stopReason).toBe("cancelled")
     await hanging.close()
+  })
+
+  test("허용목록 밖 셸 명령은 ACP 클라이언트 승인 뒤 실행한다", async () => {
+    const gate = permitScriptGate((index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('acp-approved')"] })
+        : textEvents("승인 실행 완료"),
+    )
+    const approving = new AcpServer({ cwd: root, version: "test", output, gate })
+    try {
+      const created = (await approving.request("session/new", { cwd: root, mcpServers: [] })) as Json
+      const sessionId = created.sessionId as string
+      const pending = approving.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "승인해서 실행해줘" }],
+      }) as Promise<Json>
+
+      let request: Json | undefined
+      for (let i = 0; i < 100 && !request; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        request = output.messages.find((message) => message.method === "session/request_permission")
+      }
+      expect(request).toBeDefined()
+      expect((request?.params as Json).sessionId).toBe(sessionId)
+      expect(JSON.stringify((request?.params as Json).toolCall)).toContain("shell 승인 필요")
+
+      await approving.receive(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: request?.id,
+          result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+        }),
+      )
+      const result = await pending
+      expect(result.stopReason).toBe("end_turn")
+      expect(gate.bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+        "acp-approved",
+      )
+    } finally {
+      await approving.close()
+    }
   })
 
   test("stdin 이 닫히면 runAcp 가 정리되고 끝난다", async () => {

@@ -38,6 +38,12 @@ type ActivePrompt = {
   cancelled: boolean
 }
 
+type PendingClientRequest = {
+  sessionId: string
+  resolve: (result: Json) => void
+  reject: (error: Error) => void
+}
+
 export type AcpOptions = {
   cwd: string
   version: string
@@ -189,6 +195,8 @@ export class AcpServer {
   private readonly output: NodeJS.WritableStream
   private readonly sessions = new Map<string, AcpSessionState>()
   private readonly active = new Map<string, ActivePrompt>()
+  private readonly pending = new Map<string, PendingClientRequest>()
+  private nextClientRequest = 1
   private closed = false
 
   constructor(options: Omit<AcpOptions, "input">) {
@@ -215,6 +223,10 @@ export class AcpServer {
     const request = message as Json
     const method = typeof request.method === "string" ? request.method : ""
     if (!method) {
+      if (Object.prototype.hasOwnProperty.call(request, "id") && ("result" in request || "error" in request)) {
+        this.settleClientRequest(request)
+        return
+      }
       this.write({ jsonrpc: "2.0", id: request.id ?? null, error: { code: -32600, message: "method가 필요하다" } })
       return
     }
@@ -293,6 +305,10 @@ export class AcpServer {
     }
     this.sessions.clear()
     this.active.clear()
+    for (const [id, pending] of this.pending) {
+      this.pending.delete(id)
+      pending.reject(new AcpError(-32000, "ACP 서버가 닫혔다"))
+    }
   }
 
   private initialize(): Json {
@@ -441,6 +457,7 @@ export class AcpServer {
     const active = this.active.get(id)
     if (!active) return {}
     active.cancelled = true
+    this.rejectPending(id, "사용자가 취소했다")
     await this.sessions.get(id)?.session?.abort()
     return {}
   }
@@ -515,7 +532,10 @@ export class AcpServer {
       input: new PassThrough(),
       output: sink,
       gate: this.gate,
-      ask: this.ask,
+      ask:
+        this.ask ??
+        (async (prompt) =>
+          prompt.startsWith("shell 승인 필요") ? this.askShellApproval(state.id, prompt) : ""),
       tui: noopTui(),
       history,
       agent: state.agent,
@@ -552,6 +572,79 @@ export class AcpServer {
         }
       },
     })
+  }
+
+  /**
+   * 셸 실행 승인을 ACP 클라이언트에 요청한다. 클라이언트가 승인하면 "y", 거부하거나
+   * 응답을 보내지 못하면 "n"을 돌려준다.
+   */
+  private async askShellApproval(sessionId: string, prompt: string): Promise<string> {
+    try {
+      const result = await this.clientRequest(
+        "session/request_permission",
+        {
+          sessionId,
+          toolCall: {
+            toolCallId: `shell_${sessionId}_${Date.now()}`,
+            title: prompt,
+            kind: "execute",
+            status: "pending",
+          },
+          options: [
+            { optionId: "allow_once", name: "이번만 승인", kind: "allow_once" },
+            { optionId: "reject_once", name: "거부", kind: "reject_once" },
+          ],
+        },
+        sessionId,
+      )
+      const outcome = asRecord(result.outcome)
+      if (
+        outcome.outcome === "selected" &&
+        typeof outcome.optionId === "string" &&
+        outcome.optionId.startsWith("allow")
+      ) {
+        return "y"
+      }
+      return "n"
+    } catch {
+      return "n"
+    }
+  }
+
+  private clientRequest(method: string, params: Json, sessionId: string): Promise<Json> {
+    const id = `croak-${this.nextClientRequest++}`
+    const response = new Promise<Json>((resolve, reject) => {
+      this.pending.set(id, { sessionId, resolve, reject })
+    })
+    this.write({ jsonrpc: "2.0", id, method, params })
+    return response
+  }
+
+  private settleClientRequest(message: Json): void {
+    if (message.id === null || message.id === undefined) return
+    const key = String(message.id)
+    const pending = this.pending.get(key)
+    if (!pending) return
+    this.pending.delete(key)
+    if ("error" in message) {
+      const error = asRecord(message.error)
+      pending.reject(
+        new AcpError(
+          typeof error.code === "number" ? error.code : -32603,
+          typeof error.message === "string" ? error.message : "클라이언트 요청이 실패했다",
+        ),
+      )
+      return
+    }
+    pending.resolve(asRecord(message.result))
+  }
+
+  private rejectPending(sessionId: string, message: string): void {
+    for (const [id, pending] of this.pending) {
+      if (pending.sessionId !== sessionId) continue
+      this.pending.delete(id)
+      pending.reject(new AcpError(-32000, message))
+    }
   }
 
   private async notification(method: string, params: Json): Promise<void> {

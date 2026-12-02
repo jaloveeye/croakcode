@@ -1547,6 +1547,110 @@ describe("question", () => {
   })
 })
 
+describe("shell approval", () => {
+  test("허용목록 밖 명령은 사용자 승인 후 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('approved')"] })
+        : textEvents("승인 실행 완료"),
+    )
+    const session = await openWith("shell-approve", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("승인해서 실행해줘")
+
+    expect(prompts.join("\n")).toContain("shell 승인 필요")
+    expect(prompts.join("\n")).toContain("bun")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("approved")
+    expect(out.join("")).toContain("승인 실행 완료")
+  })
+
+  test("사용자가 거부하면 명령을 실행하지 않는다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('must-not-run')"] })
+        : textEvents("실행하지 않았다"),
+    )
+    const session = await openWith("shell-deny", out, {
+      gate,
+      ask: async () => "n",
+    })
+
+    await session.handleLine("실행해줘")
+
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content ?? ""
+    expect(result).toContain("shell 실행이 승인되지 않았다")
+    expect(result).not.toContain("must-not-run")
+  })
+
+  test("TUI는 다음 제출 줄을 셸 승인 답으로 넘긴다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(`${line}\n`),
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('tui-approved')"] })
+        : textEvents("TUI 승인 완료"),
+    )
+    const session = await startSession({
+      name: "shell-tui",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    const pending = session.handleLine("승인해서 실행해줘")
+    for (let i = 0; i < 50 && !out.join("").includes("shell 승인 필요"); i++) await sleep(5)
+    await session.handleLine("y")
+    await pending
+
+    expect(out.join("")).toContain("이 명령을 실행할까?")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("tui-approved")
+    expect(out.join("")).toContain("TUI 승인 완료")
+  })
+
+  test("허용목록 명령은 추가 승인 없이 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("shell", { command: "bun", args: ["--version"] }) : textEvents("버전 확인 완료"),
+    )
+    const session = await openWith("shell-safe", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "n"
+      },
+    })
+
+    await session.handleLine("버전 확인해줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("exit=0")
+  })
+})
+
 describe("plan", () => {
   test("planner 가 plan 도구로 승인받아 orchestrator 로 전환한다", async () => {
     const bodies: CapturedBody[] = []
@@ -1595,6 +1699,25 @@ describe("plan", () => {
     expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("계속 다듬기")
     expect(agents).toEqual([])
     expect(out.join("")).not.toContain("에이전트: orchestrator")
+  })
+})
+
+describe("instructions", () => {
+  test("AGENTS.md 와 설정 instructions 를 시스템 프롬프트에 넣는다", async () => {
+    writeFileSync(join(root, "AGENTS.md"), "PROJECT RULE 123")
+    writeFileSync(join(root, "EXTRA.md"), "EXTRA RULE 456")
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ instructions: ["EXTRA.md"] }))
+    const bodies: CapturedBody[] = []
+    const session = await openWith("instructions", [], {
+      gate: scriptGate(bodies, () => textEvents("응답")),
+    })
+
+    await session.handleLine("안녕")
+
+    const system = String(bodies[0]?.messages[0]?.content ?? "")
+    expect(system).toContain("[프로젝트 지시문]")
+    expect(system).toContain("PROJECT RULE 123")
+    expect(system).toContain("EXTRA RULE 456")
   })
 })
 
