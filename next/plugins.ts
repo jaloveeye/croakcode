@@ -1,8 +1,10 @@
 import { existsSync, readdirSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, extname, join, resolve } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseProviderAuth, providerAuthGet, providerAuthSet } from "./provider-auth"
+import { loadConfig } from "./config"
+import { installedPluginDirectory, isPathPluginSpec, pluginEntrypoint } from "./plugin-spec"
 
 /**
  * `.croakcode/plugin(s)/*.{js,ts}` 플러그인 로더.
@@ -426,14 +428,39 @@ export async function loadPlugins(options: {
     $: typeof Bun === "undefined" ? undefined : Bun.$,
   }
 
-  for (const item of discoverPlugins(cwd)) {
+  type Candidate = { file: string; scope: "global" | "project"; options?: PluginConfig }
+  const candidates: Candidate[] = discoverPlugins(cwd).map((item) => ({ ...item }))
+  for (const plugin of loadConfig(cwd).plugins ?? []) {
+    if (plugin.scope === "project" && !trustProject) {
+      out.skipped.push({ file: plugin.source, reason: "untrusted" })
+      continue
+    }
+    const target = isPathPluginSpec(plugin.spec) ? plugin.spec : installedPluginDirectory(plugin.spec)
+    if (!isPathPluginSpec(plugin.spec) && !existsSync(target)) {
+      out.errors.push({ file: plugin.source, message: `플러그인이 설치되지 않았다: ${plugin.spec} (plugin ${plugin.spec})` })
+      continue
+    }
+    try {
+      const file = await pluginEntrypoint(plugin.spec, target, "server")
+      if (!file) {
+        out.errors.push({ file: plugin.source, message: `서버 엔트리를 찾을 수 없다: ${plugin.spec}` })
+        continue
+      }
+      candidates.push({ file, scope: plugin.scope, options: plugin.options })
+    } catch (error) {
+      out.errors.push({ file: plugin.source, message: messageOf(error) })
+    }
+  }
+
+  for (const item of candidates) {
     if (item.scope === "project" && !trustProject) {
       out.skipped.push({ file: item.file, reason: "untrusted" })
       continue
     }
     let mod: unknown
     try {
-      mod = await import(pathToFileURL(item.file).href)
+      const file = item.file.startsWith("file://") ? fileURLToPath(item.file) : item.file
+      mod = await import(pathToFileURL(file).href)
     } catch (error) {
       out.errors.push({ file: item.file, message: messageOf(error) })
       continue
@@ -458,7 +485,7 @@ export async function loadPlugins(options: {
     }
     let hooks: unknown
     try {
-      hooks = await server(input, pluginOptions(mod))
+      hooks = await server(input, item.options ?? pluginOptions(mod))
     } catch (error) {
       out.errors.push({ file: item.file, message: messageOf(error) })
       continue

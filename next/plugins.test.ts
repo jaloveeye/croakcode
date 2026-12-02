@@ -602,3 +602,21 @@ describe("auth and provider hooks", () => {
     })
   })
 })
+
+describe("plugin config entries", () => {
+  test("설정 plugin 항목의 파일 플러그인을 신뢰한 프로젝트에서 로드한다", async () => {
+    mkdirSync(join(root, ".croakcode"), { recursive: true })
+    const file = join(root, ".croakcode", "local-plugin.ts")
+    writeFileSync(file, `export const server = async () => ({ config: async (config) => { config.fromConfigPlugin = true } })`)
+    writeFileSync(
+      join(root, ".croakcode", "croakcode.json"),
+      JSON.stringify({ plugin: ["./local-plugin.ts"] }),
+    )
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    const config = {}
+    const loaded = await loadPlugins({ cwd: root, config })
+    expect(loaded.errors).toEqual([])
+    expect(loaded.files).toHaveLength(1)
+    expect(config).toMatchObject({ fromConfigPlugin: true })
+  })
+})

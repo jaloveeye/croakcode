@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-02 |
-| 기준 커밋 | `3d35879` |
+| 기준 커밋 | `9ee0bf4` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 551 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 568 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -101,7 +101,7 @@
 
 ## 5. CLI 명령
 
-기존 24개, `next` 20개 명령(`auth` 별칭 포함 시 21개) 기준이다.
+기존 24개, `next` 22개 명령(`plugin`/`plug`, `auth` 별칭 포함 시 23개) 기준이다.
 
 | 기존 명령 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|
@@ -113,7 +113,7 @@
 | `providers` | `providers/auth list/login/logout` | 부분~동등 | gate 단일 공급자, 플러그인 auth/provider 훅 로그인·목록 지원 |
 | `agent` | `agent list` (내장 + 프로젝트/전역 `.md` + 설정 정의) | 부분~동등 | `agent create` 없음 |
 | `mcp` | 없음(슬래시 `/mcp`만) | 없음 | `mcp add/list/auth/logout/debug` CLI 없음 |
-| `plugin` | 없음(로더만) | 없음 | `plugin <module>` 설치 CLI 없음 |
+| `plugin` | `plugin <module> [--global] [--force]` (별칭 `plug`) + 설정 로더 | 부분~동등 | npm 설치는 bun/npm CLI 필요, TUI 플러그인 로더 없음 |
 | `db` | `db path/migrate/query` | 부분~동등 | 읽기 전용 쿼리 |
 | `export` / `import` | `export` / `import` | 부분~동등 | v1/v2/공유 URL 지원, 세부 옵션 차이 |
 | `stats` | `stats` | 부분~동등 | 프로젝트별 집계 없음 |
@@ -133,7 +133,7 @@
 | — | `sessions`, `auth` (별칭) | 신규 | 세션 목록 전용 명령과 인증 별칭 |
 | — | `send` | 없음 | 안내만 출력하는 비활성 명령 |
 
-없는 CLI 7개: `mcp`, `plugin`, `tui-thread`, `upgrade`, `uninstall`, `generate`, `console`.
+없는 CLI 6개: `mcp`, `tui-thread`, `upgrade`, `uninstall`, `generate`, `console`.
 
 ## 6. 슬래시 명령 / 사용자 명령
 
@@ -231,7 +231,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 |---|---|---|---|---|
 | MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | 설정 + OAuth + 도구/리소스/프롬프트 | 부분~동등 | `mcp` CLI, 고급 기능 |
 | LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
-| 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 + `auth`/`provider` 훅 | 부분~동등 | `plugin` 설치 CLI, 공급자 모델 라우팅 없음 |
+| 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 + `auth`/`provider` 훅 + `plugin` 설치 CLI | 부분~동등 | npm 설치는 bun/npm CLI 필요, 공급자 모델 라우팅·TUI 플러그인 로더 없음 |
 | 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` + `/<스킬명>` | 동등 | — |
 | 사용자 명령 | config + `.md` | `.md` + `croakcode.json`/`opencode.json` `command` | 부분~동등 | config 명령은 파일 명령보다 우선 |
 | 커스텀 에이전트 | config/`.md` | `.croakcode`/`.opencode` `agent(s)/**/*.md` + `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
@@ -247,7 +247,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별 | 부분~동등 | 프로젝트별 집계 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 539 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass | next 568 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -280,11 +280,12 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] TUI `$EDITOR`: `$VISUAL`/`$EDITOR`로 현재 입력을 편집(Ctrl+X)하고 결과를 입력줄에 반영
 - [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, 메시지 액션
 - [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
-- [ ] CLI: `mcp`, `plugin`, `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
+- [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
+- [ ] CLI: `mcp`, `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. 프로젝트별 집계는 남음
 - [ ] GitHub: App 토큰 교환·코멘트/PR 게시
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
-- [x] 확장: 플러그인 `auth`/`provider` 훅(CLI/서버 로그인·공급자 목록·모델 병합). 공급자 모델 호출 라우팅과 `plugin` 설치 CLI는 남음
+- [x] 확장: 플러그인 `auth`/`provider` 훅(CLI/서버 로그인·공급자 목록·모델 병합)과 `plugin` 설치 CLI. 공급자 모델 호출 라우팅은 남음
 
 ### P2 — 정리/배포
 
@@ -305,6 +306,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-02 | plugin-install | `plugin <module>` 설치 CLI: npm 패키지는 데이터 디렉터리 `packages/<spec>` 캐시에 `bun add`(없으면 `npm install`)로 설치하고, 로컬 경로는 파일 URL 로 등록한다. `exports["./server"\|"./tui"]`/`main`/`oc-themes` 매니페스트를 읽어 `croakcode.jsonc`·`tui.jsonc`에 옵션 튜플로 기록하며 `--global`/`--force`와 JSONC 주석 보존, 중복 버전 교체를 지원한다. 설정 `plugin` 항목을 로더가 해석해 실제 엔트리를 import 한다(`next/plugin-install.ts`, `next/plugin-spec.ts`, `next/jsonc-edit.ts`, `next/config.ts`, `next/plugins.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 568 pass / 0 fail, `bun run build:next` 통과, 로컬 경로 플러그인 설치→로드 e2e 통과 |
 | 2026-12-02 | plugin-auth-review | `plugin-auth` 후속 수정: v2 `/api/provider`의 `enabled`를 공급자별 저장 자격 증명으로 계산하고 `/api/provider/:id`가 플러그인 공급자·게이트 별칭도 찾게 한다. 게이트 별칭(`croak`, `croak-gate`) 자격 증명은 정식 id(`litellm-head`)에 저장한다. `provider` 훅에 `models`·`options`·`env`가 채워진 공급자 객체와 `client.auth.get/set`을 넘기고 `auth.loader`의 `getAuth`는 호출 시점 저장소를 다시 읽는다. provider 모델 id는 업스트림처럼 모델 맵 키를 쓰고, 깨진 `auth.methods`는 목록에서 제외하며, 64 KiB를 넘는 `auth.json`은 빈 저장소로 덮어쓰지 않고 쓰기를 거부한다(`next/server.ts`, `next/plugins.ts`, `next/models.ts`, `next/provider-auth.ts`, `next/cli.ts`, `next/session.ts`, 테스트) | `bun run test:next` 551 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | plugin-auth | 플러그인 `auth`/`provider` 훅 연결: `auth`의 OAuth/API 키 방법을 CLI `providers login/logout`과 서버 `/provider/auth`·`POST /provider/:id/oauth/authorize·callback`에 붙이고 자격 증명을 `auth.json`에 저장한다. `provider` 훅의 `ModelV2` 모델을 세션 `/model`·`models`·서버 `/provider`에 병합하고 저장된 인증을 `models()`에 넘긴다. `auth.loader`가 돌려준 옵션은 `/provider`에 반영한다(`next/plugins.ts`, `next/models.ts`, `next/cli.ts`, `next/session.ts`, `next/server.ts`) | `bun run test:next` 548 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | plugin | 플러그인 요청 변환 훅: `experimental.chat.system.transform`·`experimental.chat.messages.transform`(모델 요청 사본만 변환)·`tool.definition`(설명/파라미터, 원본 보존)·`experimental.text.complete`·`shell.env`(세션 셸 환경변수)·`dispose`(세션 종료) 연결(`next/plugins.ts`, `next/chat.ts`, `next/session.ts`, `next/shell.ts`) | `bun run test:next` 542 pass / 0 fail, `bun run build:next` 통과 |

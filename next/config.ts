@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { resolve } from "node:path"
+import { dirname, isAbsolute, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { dataDir } from "./paths"
+import { nodeValue, parseJsonc } from "./jsonc-edit"
 
 const MAX_CONFIG_BYTES = 512 * 1024
 
@@ -14,6 +16,14 @@ export type ConfigAgent = {
   deny?: string[]
   ask?: string[]
   tools?: string[]
+}
+
+/** 설정 파일의 `plugin` 항목. 상대 경로는 그 설정 파일 기준으로 절대화한다. */
+export type ConfigPlugin = {
+  spec: string
+  options?: Record<string, unknown>
+  source: string
+  scope: "global" | "project"
 }
 
 /** opencode.json `command` 항목. template 이 있는 항목만 명령으로 등록한다. */
@@ -40,12 +50,17 @@ export type CroakConfig = {
   commands?: Record<string, ConfigCommand>
   /** 공급자 설정(게이트 범위에서는 참고용). */
   provider?: Record<string, unknown>
+  /** 설치된 플러그인 스펙. 로더가 실제 엔트리를 해석한다. */
+  plugins?: ConfigPlugin[]
 }
 
 const CANDIDATES = [
+  ".croakcode/croakcode.jsonc",
   ".croakcode/croakcode.json",
   ".croakcode/config.json",
+  "croakcode.jsonc",
   "croakcode.json",
+  ".opencode/opencode.jsonc",
   ".opencode/opencode.json",
   "opencode.json",
 ]
@@ -55,7 +70,7 @@ function readObject(file: string): Record<string, unknown> | null {
     if (!existsSync(file)) return null
     const stat = statSync(file)
     if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return null
-    const value = JSON.parse(readFileSync(file, "utf8")) as unknown
+    const value = nodeValue(parseJsonc(readFileSync(file, "utf8")))
     if (!value || typeof value !== "object" || Array.isArray(value)) return null
     return value as Record<string, unknown>
   } catch {
@@ -129,7 +144,33 @@ function configCommand(value: unknown): ConfigCommand | null {
   }
 }
 
-function merge(base: CroakConfig, file: string): CroakConfig {
+function pathSpec(spec: string, file: string): string {
+  if (spec.startsWith("file://")) return spec
+  if (!spec.startsWith(".") && !isAbsolute(spec) && !/^[A-Za-z]:[\\/]/.test(spec)) return spec
+  return pathToFileURL(resolve(dirname(file), spec)).href
+}
+
+function configPlugin(value: unknown, file: string, scope: "global" | "project"): ConfigPlugin | null {
+  let spec: unknown
+  let options: unknown
+  if (typeof value === "string") spec = value
+  else if (Array.isArray(value)) {
+    spec = value[0]
+    options = value[1]
+  }
+  if (typeof spec !== "string" || !spec.trim()) return null
+  return {
+    spec: pathSpec(spec.trim(), file),
+    options:
+      options && typeof options === "object" && !Array.isArray(options)
+        ? (options as Record<string, unknown>)
+        : undefined,
+    source: file,
+    scope,
+  }
+}
+
+function merge(base: CroakConfig, file: string, scope: "global" | "project"): CroakConfig {
   const raw = readObject(file)
   if (!raw) return base
   const next: CroakConfig = { ...base }
@@ -147,6 +188,13 @@ function merge(base: CroakConfig, file: string): CroakConfig {
       if (!name.trim()) continue
       const parsed = configAgent(value)
       if (parsed) next.agents[name] = parsed
+    }
+  }
+  if (Array.isArray(raw.plugin)) {
+    next.plugins = [...(next.plugins ?? [])]
+    for (const value of raw.plugin) {
+      const parsed = configPlugin(value, file, scope)
+      if (parsed) next.plugins.push(parsed)
     }
   }
   const permission = mergePermission(next.permission, raw.permission)
@@ -169,10 +217,10 @@ function merge(base: CroakConfig, file: string): CroakConfig {
 export function loadConfig(cwd: string = process.cwd()): CroakConfig {
   const root = resolve(cwd)
   let config: CroakConfig = {}
-  for (const name of ["config.json", "croakcode.json", "opencode.json"]) {
-    config = merge(config, resolve(dataDir(), name))
+  for (const name of ["config.json", "croakcode.jsonc", "croakcode.json", "opencode.json"]) {
+    config = merge(config, resolve(dataDir(), name), "global")
   }
-  for (const name of CANDIDATES) config = merge(config, resolve(root, name))
+  for (const name of CANDIDATES) config = merge(config, resolve(root, name), "project")
   return config
 }
 

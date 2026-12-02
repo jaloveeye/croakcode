@@ -78,6 +78,7 @@ import {
   githubPrompt,
   githubWorkflow,
 } from "./github"
+import { createPlugTask } from "./plugin-install"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -134,6 +135,10 @@ const USAGE = `사용법: croakcode-next <command> [args]
   export [id] [--sanitize] [--format v1|v2]
                             세션을 JSON으로 내보낸다(기본: 최근, v2: upstream 호환)
   import <file|url>         export JSON 또는 공유 URL을 새 세션으로 가져온다
+  plugin <module> [--global] [--force]
+                            npm 모듈/경로 플러그인을 설치하고 설정에 등록한다 (별칭: plug)
+    --global, -g            프로젝트 대신 전역 설정에 등록한다
+    --force, -f             같은 패키지의 기존 버전 항목을 교체한다
   agent list                사용 가능한 에이전트 역할을 보여준다
   stats [--days <n>] [--json]
                             세션/메시지 사용량을 집계한다
@@ -918,6 +923,30 @@ async function commandImport(argv: string[]): Promise<void> {
     if (code.startsWith("import_invalid")) fail("import_invalid", "가져올 세션 형식이 올바르지 않다")
     throw error
   }
+}
+
+async function commandPlugin(argv: string[]): Promise<void> {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write("사용법: croakcode-next plugin <module> [--global|-g] [--force|-f]\n")
+    return
+  }
+  let global = false
+  let force = false
+  let mod: string | undefined
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--global" || arg === "-g") global = true
+    else if (arg === "--force" || arg === "-f") force = true
+    else if (arg === "--") {
+      mod = argv[++i]
+      if (mod === undefined || i + 1 < argv.length) fail("usage", "plugin <module> 형식이 필요하다")
+    } else if (arg.startsWith("-")) fail("usage", `알 수 없는 plugin 옵션이다: ${arg}`)
+    else if (mod === undefined) mod = arg
+    else fail("usage", "plugin 은 모듈을 하나만 받는다")
+  }
+  if (!mod?.trim()) fail("usage", "plugin <module> 형식이 필요하다")
+  const ok = await createPlugTask({ mod, global, force })({ directory: process.cwd() })
+  if (!ok) process.exitCode = 1
 }
 
 function commandAgent(argv: string[]): void {
@@ -2639,6 +2668,9 @@ function main(argv: string[]): void | Promise<void> {
     case "agent":
       commandAgent(rest)
       return
+    case "plugin":
+    case "plug":
+      return commandPlugin(rest)
     case "stats":
       commandStats(rest)
       return

@@ -104,3 +104,29 @@ describe("config", () => {
     expect(config.agents?.bad).toBeUndefined()
   })
 })
+
+describe("config plugin", () => {
+  test("JSONC plugin 항목을 읽고 상대 경로를 설정 파일 기준으로 절대화한다", () => {
+    const project = join(root, "project")
+    write(
+      join(project, ".croakcode", "croakcode.jsonc"),
+      `{
+  // 설치된 플러그인
+  "plugin": [
+    "./local-plugin.ts",
+    ["acme@1.2.3", { "mode": "safe" }]
+  ]
+}
+`,
+    )
+    const config = loadConfig(project)
+    expect(config.plugins).toHaveLength(2)
+    expect(config.plugins?.[0]?.spec.startsWith("file://")).toBe(true)
+    expect(config.plugins?.[0]?.scope).toBe("project")
+    expect(config.plugins?.[1]).toMatchObject({
+      spec: "acme@1.2.3",
+      options: { mode: "safe" },
+      scope: "project",
+    })
+  })
+})
