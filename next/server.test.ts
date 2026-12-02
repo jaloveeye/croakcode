@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { Gate } from "./gate"
 import { startServer, type ServeHandle, type ServeOptions } from "./server"
 import { authStoreFile } from "./provider-auth"
@@ -589,6 +589,15 @@ describe("serve API 동등 표면", () => {
     const enabledV2 = (await (await request(server, "/api/provider/litellm-head")).json()) as Json
     expect(enabledV2.enabled).toMatchObject({ via: "account", service: "croak-gate" })
 
+    // 게이트 별칭으로 저장해도 정식 id(litellm-head)에 남아야 enabled 판정과 맞는다.
+    const aliasPut = await request(server, "/auth/croak", "PUT", { type: "api", key: "sk-alias" })
+    expect(aliasPut.status).toBe(200)
+    const aliased = JSON.parse(readFileSync(authStoreFile(), "utf8")) as Json
+    expect(aliased["litellm-head"]).toMatchObject({ type: "api", key: "sk-alias" })
+    expect(aliased["croak"]).toBeUndefined()
+    const aliasV2 = (await (await request(server, "/api/provider/croak")).json()) as Json
+    expect(aliasV2).toMatchObject({ id: "litellm-head", enabled: { via: "account", service: "croak-gate" } })
+
     const invalid = await request(server, "/auth/litellm-head", "PUT", { type: "api" })
     expect(invalid.status).toBe(400)
     const unknownPut = await request(server, "/auth/unknown", "PUT", { type: "api", key: "sk-test" })
@@ -601,6 +610,22 @@ describe("serve API 동등 표면", () => {
 
     const missing = await request(server, "/auth/unknown", "DELETE")
     expect(missing.status).toBe(404)
+  })
+
+  test("auth 저장소가 손상처럼 커지면 덮어쓰지 않는다", async () => {
+    const server = await serve()
+    const file = authStoreFile()
+    mkdirSync(dirname(file), { recursive: true })
+    const huge = `{"litellm-head":{"type":"api","key":"${"x".repeat(70 * 1024)}"}}`
+    writeFileSync(file, huge)
+
+    const put = await request(server, "/auth/litellm-head", "PUT", { type: "api", key: "sk-new" })
+    expect(put.status).toBe(500)
+    expect(readFileSync(file, "utf8")).toBe(huge)
+
+    // 읽기는 미인증으로 처리해 목록 API가 500으로 죽지 않는다.
+    const list = await request(server, "/provider")
+    expect(list.status).toBe(200)
   })
 
   test("플러그인 auth·provider 훅을 공급자 목록과 OAuth 로그인에 쓴다", async () => {
@@ -644,8 +669,16 @@ describe("serve API 동등 표면", () => {
         },
         provider: {
           id: "litellm-head",
-          async models() {
-            return { hook: { id: "hook", name: "훅 모델", variants: [{ id: "low" }], limit: { context: 1024, output: 128 } } }
+          async models(provider, ctx) {
+            return {
+              hook: {
+                id: "hook",
+                name: provider.models && typeof provider.models === "object" ? "훅 모델" : "모델 없음",
+                variants: [{ id: "low" }],
+                limit: { context: 1024, output: 128 },
+              },
+              auth_seen: { id: "auth_seen", name: ctx.auth?.type ?? "none" },
+            }
           },
         },
       })
@@ -657,7 +690,7 @@ describe("serve API 동등 표면", () => {
     const list = (await (await request(server, "/provider")).json()) as Json
     const all = list.all as Json[]
     expect(all.find((item) => item.id === "litellm-head")).toMatchObject({
-      models: { hook: { id: "hook", name: "훅 모델" } },
+      models: { hook: { id: "hook", name: "훅 모델" }, auth_seen: { id: "auth_seen", name: "none" } },
     })
     expect(all.find((item) => item.id === "mock-auth")).toMatchObject({ id: "mock-auth", options: {} })
     expect(list.connected).not.toContain("mock-auth")
@@ -702,6 +735,19 @@ describe("serve API 동등 표면", () => {
     const connected = (await (await request(server, "/provider")).json()) as Json
     expect(connected.connected).toContain("mock-auth")
     expect((connected.all as Json[]).find((item) => item.id === "mock-auth")).toMatchObject({
+      options: { baseURL: "https://mock-auth.test", headers: { authorization: "Bearer access" } },
+    })
+
+    // v2 목록/상세도 저장된 플러그인 자격 증명을 enabled로 반영한다.
+    const v2 = (await (await request(server, "/api/provider")).json()) as Json[]
+    expect(v2.find((item) => item.id === "mock-auth")).toMatchObject({
+      enabled: { via: "account", service: "mock-auth" },
+    })
+    const detail = (await (await request(server, "/api/provider/mock-auth")).json()) as Json
+    expect(detail).toMatchObject({
+      id: "mock-auth",
+      name: "mock-auth",
+      enabled: { via: "account", service: "mock-auth" },
       options: { baseURL: "https://mock-auth.test", headers: { authorization: "Bearer access" } },
     })
 

@@ -2,6 +2,7 @@ import { existsSync, readdirSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, extname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import { parseProviderAuth, providerAuthGet, providerAuthSet } from "./provider-auth"
 
 /**
  * `.croakcode/plugin(s)/*.{js,ts}` 플러그인 로더.
@@ -20,6 +21,10 @@ export type PluginClient = {
   }
   session: {
     abort(input: { path: { id: string } }): void | Promise<void>
+  }
+  auth: {
+    get(input: { path: { id: string } }): unknown | Promise<unknown>
+    set(input: { path: { id: string }; body: unknown }): void | Promise<void>
   }
 }
 
@@ -403,6 +408,14 @@ export async function loadPlugins(options: {
         await abort?.(input.path.id)
       },
     },
+    auth: {
+      async get(input) {
+        return providerAuthGet(input.path.id)
+      },
+      async set(input) {
+        providerAuthSet(input.path.id, parseProviderAuth(input.body))
+      },
+    },
   }
   const input = {
     client,
@@ -521,7 +534,7 @@ export async function runDispose(plugins: LoadedPlugins): Promise<void> {
 export function pluginAuthHook(plugins: Pick<LoadedPlugins, "hooks">, provider: string): PluginAuthHook | null {
   let found: PluginAuthHook | null = null
   for (const hooks of plugins.hooks) {
-    if (hooks.auth?.provider === provider) found = hooks.auth
+    if (hooks.auth?.provider === provider && Array.isArray(hooks.auth.methods)) found = hooks.auth
   }
   return found
 }
@@ -539,7 +552,8 @@ export async function runAuthLoader(
   const hook = pluginAuthHook(plugins, provider.id)
   if (!hook?.loader) return {}
   try {
-    const options = await hook.loader(async () => auth, provider)
+    // loader의 getAuth는 호출 시점의 저장소를 다시 읽는다(로그인/로그아웃 반영).
+    const options = await hook.loader(async () => providerAuthGet(provider.id) ?? auth, provider)
     if (!options || typeof options !== "object" || Array.isArray(options)) return {}
     return options
   } catch {
@@ -553,7 +567,7 @@ export function pluginAuthProviders(plugins: Pick<LoadedPlugins, "hooks">): stri
   const out: string[] = []
   for (const hooks of plugins.hooks) {
     const id = hooks.auth?.provider
-    if (!id || seen.has(id)) continue
+    if (!id || !Array.isArray(hooks.auth?.methods) || seen.has(id)) continue
     seen.add(id)
     out.push(id)
   }

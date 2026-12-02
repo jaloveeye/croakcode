@@ -23,6 +23,7 @@ import {
   mergeModelLists,
   modelsFromPluginConfig,
   modelsFromProviderHook,
+  providerModelMap,
   type ModelInfo,
 } from "./models"
 import {
@@ -430,10 +431,20 @@ function validateAuthInputs(method: PluginAuthMethod, inputs: Record<string, str
 }
 
 function authMethodsFor(plugins: Pick<LoadedPlugins, "hooks">): Record<string, Array<Record<string, unknown>>> {
-  const out: Record<string, Array<Record<string, unknown>>> = {}
+  // 프로토타입 키("__proto__" 등)를 안전하게 다루고, 깨진 method 하나가 전체 목록을 깨지 않게 한다.
+  const out: Record<string, Array<Record<string, unknown>>> = Object.create(null)
   for (const hooks of plugins.hooks) {
-    if (!hooks.auth) continue
-    out[hooks.auth.provider] = hooks.auth.methods.map(publicAuthMethods)
+    if (!hooks.auth || !Array.isArray(hooks.auth.methods)) continue
+    const methods: Array<Record<string, unknown>> = []
+    for (const method of hooks.auth.methods) {
+      if (!method || typeof method !== "object") continue
+      try {
+        methods.push(publicAuthMethods(method))
+      } catch {
+        // 형식이 깨진 method는 노출하지 않는다.
+      }
+    }
+    if (methods.length > 0) out[hooks.auth.provider] = methods
   }
   return out
 }
@@ -456,27 +467,11 @@ function providerAuthFromHook(result: PluginAuthSuccess): ProviderAuth {
   }
 }
 
-function providerModelMap(list: ModelInfo[]): Record<string, Record<string, unknown>> {
-  return Object.fromEntries(
-    list.map((model) => [
-      model.id,
-      {
-        id: model.id,
-        name: model.display,
-        variants: Object.fromEntries(model.levels.map((level) => [level, { level }])),
-        limit: model.limits ?? {},
-        cost: model.cost ?? {},
-      },
-    ]),
-  )
-}
-
 async function providerHookModels(
   plugins: Pick<LoadedPlugins, "hooks">,
-  id: string,
-  name = id,
+  provider: Record<string, unknown> & { id: string },
 ): Promise<ModelInfo[]> {
-  const raw = await runProviderModels(plugins, { id, name, source: "custom" }, providerAuthGet(id))
+  const raw = await runProviderModels(plugins, provider, providerAuthGet(provider.id))
   return modelsFromProviderHook(raw)
 }
 
@@ -575,6 +570,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   }
   // 모델 호출은 croak-gate 세션을 쓰지만, `/auth/:id`로 저장한 자격 증명도 enabled로 본다.
   const providerEnabled = () => Boolean(authSession()) || hasProviderAuth(providerID)
+  const providerV2Enabled = (id: string): false | Record<string, string> => {
+    const gate = isGateProvider(id)
+    if (gate ? !providerEnabled() : !hasProviderAuth(id)) return false
+    return { via: "account", service: gate ? "croak-gate" : id }
+  }
   const providerModels = async (): Promise<Record<string, Record<string, unknown>>> => {
     let gateModels: ModelInfo[] = []
     try {
@@ -583,7 +583,16 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       // 게이트에 닿지 않아도 플러그인 config/provider 훅 모델은 보여준다.
     }
     const configured = modelsFromPluginConfig(plugins.config)
-    const hooked = await providerHookModels(plugins, providerID, "croak-gate")
+    const base = providerModelMap(mergeModelLists(gateModels, configured))
+    // provider 훅은 업스트림처럼 지금까지 알려진 모델 맵을 받는다.
+    const hooked = await providerHookModels(plugins, {
+      id: providerID,
+      name: "croak-gate",
+      source: "custom",
+      env: [],
+      options: { baseURL: authUrl() ?? "croak-gate" },
+      models: base,
+    })
     return providerModelMap(mergeModelLists(mergeModelLists(gateModels, configured), hooked))
   }
   const providerList = async (): Promise<Record<string, unknown>> => {
@@ -603,15 +612,16 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
     const ids = [...pluginAuthProviders(plugins), ...pluginProviderIDs(plugins)]
     for (const id of ids) {
       if (id === providerID || all.some((item) => item.id === id)) continue
-      const hooked = await providerHookModels(plugins, id)
       const item: Record<string, unknown> = {
         id,
         name: id,
         source: "custom",
         env: [],
         options: {},
-        models: providerModelMap(hooked),
+        models: {},
       }
+      const hooked = await providerHookModels(plugins, item as Record<string, unknown> & { id: string })
+      item.models = providerModelMap(hooked)
       const options = await runAuthLoader(plugins, { ...item, id }, providerAuthGet(id))
       if (Object.keys(options).length > 0) item.options = options
       all.push(item)
@@ -1005,7 +1015,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               throw new ServerError(400, "provider_auth_failed", "OAuth 인증에 실패했다")
             }
             try {
-              providerAuthSet(id, providerAuthFromHook(result))
+              providerAuthSet(id, parseProviderAuth(providerAuthFromHook(result)))
             } catch (error) {
               throw new ServerError(500, "provider_auth_write_failed", (error as Error).message)
             }
@@ -1047,6 +1057,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           if (!knownProvider(id)) {
             throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
           }
+          // 게이트 별칭(croak, croak-gate)은 정식 id로 저장해야 enabled 판정과 맞는다.
+          const storeID = isGateProvider(id) ? providerID : id
           if (request.method === "PUT") {
             const body = await readJson(request)
             let info: ReturnType<typeof parseProviderAuth>
@@ -1056,7 +1068,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               throw new ServerError(400, "provider_auth_invalid", (error as Error).message)
             }
             try {
-              providerAuthSet(id, info)
+              providerAuthSet(storeID, info)
             } catch (error) {
               throw new ServerError(500, "provider_auth_write_failed", (error as Error).message)
             }
@@ -1064,7 +1076,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           }
           if (request.method === "DELETE") {
             try {
-              providerAuthRemove(id)
+              providerAuthRemove(storeID)
             } catch (error) {
               throw new ServerError(500, "provider_auth_write_failed", (error as Error).message)
             }
@@ -1149,7 +1161,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             all.map((provider) => ({
               id: provider.id,
               name: provider.name,
-              enabled: providerEnabled() ? { via: "account", service: "croak-gate" } : false,
+              enabled: providerV2Enabled(String(provider.id)),
               env: provider.env,
               endpoint: { type: "unknown" },
               options: provider.options,
@@ -1160,14 +1172,18 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         const v2Provider = /^\/api\/provider\/([^/]+)$/.exec(path)
         if (v2Provider && request.method === "GET") {
           const id = decodePart(v2Provider[1] as string)
-          if (id !== providerID) throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
+          const canonical = isGateProvider(id) ? providerID : id
+          const list = await providerList()
+          const all = list.all as Array<Record<string, unknown>>
+          const provider = all.find((item) => item.id === canonical)
+          if (!provider) throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
           return respond({
-            id: providerID,
-            name: "croak-gate",
-            enabled: providerEnabled() ? { via: "account", service: "croak-gate" } : false,
-            env: [],
+            id: canonical,
+            name: provider.name,
+            enabled: providerV2Enabled(canonical),
+            env: provider.env,
             endpoint: { type: "unknown" },
-            options: { baseURL: authUrl() ?? "croak-gate" },
+            options: provider.options,
           })
         }
 

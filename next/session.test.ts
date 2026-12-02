@@ -2397,13 +2397,16 @@ describe("plugins", () => {
     process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
     install(`
       export const server = async () => ({
+        config: async (config) => {
+          config.provider["litellm-head"].models.cfg = { name: "설정 모델" }
+        },
         provider: {
           id: "litellm-head",
-          async models(_provider, context) {
+          async models(provider, context) {
             return {
               hook: {
                 id: "hook",
-                name: "훅 모델 " + (context.auth?.type ?? "익명"),
+                name: "훅 모델 " + (provider.models?.cfg ? "cfg/" : "") + (context.auth?.type ?? "익명"),
                 variants: [{ id: "low" }, { id: "high" }],
                 limit: { context: 4096, output: 512 },
                 cost: [{ input: 1, output: 2, cache: { read: 0, write: 0 } }],
@@ -2419,7 +2422,7 @@ describe("plugins", () => {
     const session = await openWith("plugin-provider-models", out, { gate })
 
     await session.handleLine("/model")
-    expect(out.join("")).toContain("hook — 훅 모델 익명 (수준 low|high)")
+    expect(out.join("")).toContain("hook — 훅 모델 cfg/익명 (수준 low|high)")
 
     out.length = 0
     await session.handleLine("/model hook high")

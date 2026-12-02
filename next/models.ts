@@ -203,6 +203,22 @@ function providerHookCost(raw: unknown): ModelCost | null {
   return parseModelCost(raw)
 }
 
+/** 읽은 모델 목록을 업스트림 `ModelV2` 모양의 맵으로 되돌린다. */
+export function providerModelMap(list: ModelInfo[]): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(
+    list.map((model) => [
+      model.id,
+      {
+        id: model.id,
+        name: model.display,
+        variants: Object.fromEntries(model.levels.map((level) => [level, { level }])),
+        limit: model.limits ?? {},
+        cost: model.cost ?? {},
+      },
+    ]),
+  )
+}
+
 /**
  * 플러그인 `provider` 훅이 돌려준 `ModelV2` 모양의 모델 맵을 읽는다.
  * `variants`는 배열(`{id}` 또는 문자열)과 설정 파일처럼 객체 둘 다 받는다.
@@ -214,7 +230,8 @@ export function modelsFromProviderHook(raw: unknown): ModelInfo[] {
     if (!value || typeof value !== "object" || Array.isArray(value)) continue
     const entry = value as Record<string, unknown>
     if (entry.enabled === false) continue
-    const id = normalizeModelId(text(entry.id) ?? rawID)
+    // 업스트림은 모델 맵의 키를 id로 강제한다(entry.id는 무시).
+    const id = normalizeModelId(rawID)
     if (!id) continue
     const levels: string[] = []
     const variants = entry.variants

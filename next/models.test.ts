@@ -142,6 +142,7 @@ describe("model list", () => {
         variants: { none: {}, medium: {} },
         cost: { input: 1, output: 2 },
       },
+      alias: { id: "vendor-model", name: "별칭" },
     })
     expect(models).toEqual([
       {
@@ -159,6 +160,14 @@ describe("model list", () => {
         defaultLevel: null,
         limits: null,
         cost: { input: 1, output: 2, cache: { read: 0, write: 0 } },
+      },
+      {
+        id: "alias",
+        display: "별칭",
+        levels: [],
+        defaultLevel: null,
+        limits: null,
+        cost: null,
       },
     ])
     expect(modelsFromProviderHook(null)).toEqual([])

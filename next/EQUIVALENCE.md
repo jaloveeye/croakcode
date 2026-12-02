@@ -348,11 +348,14 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 `GET /find/symbol?query=`를 제공하며 cwd·비밀 경로·16 KiB 읽기 제한을 그대로 따른다. 공급자는
 `GET /provider`, `GET /provider/auth`, `POST /provider/:id/oauth/authorize|callback`, `PUT|DELETE /auth/:id`를 제공한다.
 `/provider`는 게이트 공급자와 플러그인 `auth`/`provider` 훅이 선언한 공급자를 나타내고, `provider` 훅 모델은
-게이트 목록·config 모델과 합친다. 저장된 자격 증명이 있으면 `auth.loader` 결과를 공급자 `options`로 쓰고,
-API 방식 authorize는 `null`만 돌려준다. `auth` 훅 OAuth는 authorize가 돌려준 URL/코드 안내를, callback이 저장한
+게이트 목록·config 모델과 합친다. `provider` 훅에는 현재 모델 맵·옵션·env가 채워진 공급자 객체와
+`client.auth.get/set`을 넘긴다. 저장된 자격 증명이 있으면 `auth.loader` 결과를 공급자 `options`로 쓰고,
+loader의 `getAuth`는 호출 시점 저장소를 다시 읽는다. API 방식 authorize는 `null`만 돌려준다. `auth` 훅 OAuth는 authorize가 돌려준 URL/코드 안내를, callback이 저장한
 자격 증명을 `~/.config/croak/auth.json`에 반영하며 진행 중 인증이 없거나 코드가 비었거나 틀리면 400을 돌려준다.
 `/auth/:id` PUT은 upstream `Auth.Info`(`api`/`oauth`/`wellknown`)를 검증해 같은 파일(mode 600)에
-저장하고 `/provider`와 v2 `/api/provider`의 `connected`/`enabled`에 반영한다. 모델 호출 라우팅은 여전히 게이트
+저장하고 `/provider`와 v2 `/api/provider`의 `connected`/`enabled`에 반영한다. 게이트 별칭은 정식 id에 저장하고,
+v2 `/api/provider/:id`는 플러그인 공급자와 게이트 별칭도 같은 항목으로 찾는다. provider 모델 id는 모델 맵 키를
+쓰고, 형식이 깨진 `auth.methods`는 제외하며, 64 KiB를 넘는 `auth.json`은 덮어쓰지 않고 쓰기를 거부한다. 모델 호출 라우팅은 여전히 게이트
 단일 공급자다. TUI 제어 경로(`/tui/control/next|response`, `/tui/append-prompt|submit-prompt|clear-prompt|
 open-help|open-sessions|open-themes|open-models|execute-command|show-toast|publish|select-session`)는
 인프로세스 요청/응답 큐와 SSE 이벤트 발행으로 동작한다. 요청이 없을 때 `/tui/control/next`는 대기하며
@@ -394,7 +397,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **548 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **551 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

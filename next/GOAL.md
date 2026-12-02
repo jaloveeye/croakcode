@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-02 |
-| 기준 커밋 | `0f5a8eb` |
+| 기준 커밋 | `3d35879` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 548 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 551 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -305,6 +305,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-02 | plugin-auth-review | `plugin-auth` 후속 수정: v2 `/api/provider`의 `enabled`를 공급자별 저장 자격 증명으로 계산하고 `/api/provider/:id`가 플러그인 공급자·게이트 별칭도 찾게 한다. 게이트 별칭(`croak`, `croak-gate`) 자격 증명은 정식 id(`litellm-head`)에 저장한다. `provider` 훅에 `models`·`options`·`env`가 채워진 공급자 객체와 `client.auth.get/set`을 넘기고 `auth.loader`의 `getAuth`는 호출 시점 저장소를 다시 읽는다. provider 모델 id는 업스트림처럼 모델 맵 키를 쓰고, 깨진 `auth.methods`는 목록에서 제외하며, 64 KiB를 넘는 `auth.json`은 빈 저장소로 덮어쓰지 않고 쓰기를 거부한다(`next/server.ts`, `next/plugins.ts`, `next/models.ts`, `next/provider-auth.ts`, `next/cli.ts`, `next/session.ts`, 테스트) | `bun run test:next` 551 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | plugin-auth | 플러그인 `auth`/`provider` 훅 연결: `auth`의 OAuth/API 키 방법을 CLI `providers login/logout`과 서버 `/provider/auth`·`POST /provider/:id/oauth/authorize·callback`에 붙이고 자격 증명을 `auth.json`에 저장한다. `provider` 훅의 `ModelV2` 모델을 세션 `/model`·`models`·서버 `/provider`에 병합하고 저장된 인증을 `models()`에 넘긴다. `auth.loader`가 돌려준 옵션은 `/provider`에 반영한다(`next/plugins.ts`, `next/models.ts`, `next/cli.ts`, `next/session.ts`, `next/server.ts`) | `bun run test:next` 548 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | plugin | 플러그인 요청 변환 훅: `experimental.chat.system.transform`·`experimental.chat.messages.transform`(모델 요청 사본만 변환)·`tool.definition`(설명/파라미터, 원본 보존)·`experimental.text.complete`·`shell.env`(세션 셸 환경변수)·`dispose`(세션 종료) 연결(`next/plugins.ts`, `next/chat.ts`, `next/session.ts`, `next/shell.ts`) | `bun run test:next` 542 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | skill | 스킬 슬래시 명령: `discoverCommands`가 `discoverSkills` 결과를 같은 이름 명령이 없을 때 `/<스킬명>` 명령으로 등록하고 `$ARGUMENTS`/`$1` 확장과 대화 실행 경로를 재사용(`next/commands.ts`, `next/session.ts`) | `bun run test:next` 539 pass / 0 fail, `bun run build:next` 통과 |

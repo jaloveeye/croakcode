@@ -63,6 +63,7 @@ import {
 } from "./plugins"
 import {
   hasProviderAuth,
+  parseProviderAuth,
   providerAuthGet,
   providerAuthRemove,
   providerAuthSet,
@@ -1063,15 +1064,17 @@ function pluginExpiry(info: ProviderAuth | undefined): string | null {
 function providerRows(plugins: Pick<LoadedPlugins, "hooks">): ProviderRow[] {
   const session = loadAuthSession()
   const base = authUrl() ?? session?.auth_url ?? null
+  const gateAuth = providerAuthGet("litellm-head")
   const rows: ProviderRow[] = [
     {
       id: "litellm-head",
       name: "Croak Gate",
       type: "gate",
       baseURL: base,
-      loggedIn: Boolean(session),
-      account: providerAccount(session?.user),
-      accessExpiresAt: session?.access_expires_at ?? null,
+      // /auth/:id로 저장한 키도 로그인 상태로 보여야 /provider 응답과 맞는다.
+      loggedIn: Boolean(session) || Boolean(gateAuth),
+      account: providerAccount(session?.user) ?? pluginAccount(gateAuth),
+      accessExpiresAt: session?.access_expires_at ?? pluginExpiry(gateAuth),
       sessionExpiresAt: session?.session_expires_at ?? null,
     },
   ]
@@ -1270,7 +1273,7 @@ function providerAuthFromHook(result: PluginAuthSuccess): ProviderAuth {
 
 function savePluginAuthResult(provider: string, result: PluginAuthSuccess): string {
   const target = result.provider ?? provider
-  providerAuthSet(target, providerAuthFromHook(result))
+  providerAuthSet(target, parseProviderAuth(providerAuthFromHook(result)))
   return target
 }
 

@@ -99,9 +99,11 @@ function readAll(): ProviderAuthStore {
   let raw: unknown
   try {
     const text = readFileSync(authStoreFile(), "utf8")
-    if (Buffer.byteLength(text, "utf8") > MAX_AUTH_BYTES) return {}
+    // 너무 큰 파일을 빈 저장소로 보면 다음 쓰기에서 기존 자격 증명을 지운다.
+    if (Buffer.byteLength(text, "utf8") > MAX_AUTH_BYTES) throw new Error("auth 저장소가 너무 크다")
     raw = JSON.parse(text)
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === "auth 저장소가 너무 크다") throw error
     return {}
   }
   if (!isRecord(raw)) return {}
@@ -136,7 +138,12 @@ export function providerAuthAll(): ProviderAuthStore {
 }
 
 export function providerAuthGet(id: string): ProviderAuth | undefined {
-  return readAll()[normalizeID(id)]
+  try {
+    return readAll()[normalizeID(id)]
+  } catch {
+    // 읽기 실패는 미인증으로 본다. 쓰기는 readAll 오류를 그대로 올려 파일을 보존한다.
+    return undefined
+  }
 }
 
 /** 공급자 자격 증명을 저장한다. 같은 id의 기존 값은 교체한다. */

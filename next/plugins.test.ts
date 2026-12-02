@@ -30,11 +30,13 @@ import {
   runToolBefore,
   runToolDefinitions,
 } from "./plugins"
+import { providerAuthGet } from "./provider-auth"
 
 let root = ""
 const previous = {
   disableGlobal: process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS,
   trust: process.env.CROAKCODE_TRUST_PROJECT_PLUGINS,
+  config: process.env.CROAK_CONFIG_DIR,
 }
 
 function plugin(source: string, name = "p.js"): string {
@@ -48,6 +50,7 @@ function plugin(source: string, name = "p.js"): string {
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "croak-plugin-"))
   process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = "1"
+  process.env.CROAK_CONFIG_DIR = join(root, "config")
   delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
 })
 
@@ -56,6 +59,8 @@ afterEach(() => {
   else process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = previous.disableGlobal
   if (previous.trust === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
   else process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = previous.trust
+  if (previous.config === undefined) delete process.env.CROAK_CONFIG_DIR
+  else process.env.CROAK_CONFIG_DIR = previous.config
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -500,6 +505,47 @@ describe("auth and provider hooks", () => {
       baseURL: "https://mock-auth.test",
       headers: { authorization: "secret" },
     })
+  })
+
+  test("형식이 깨진 auth 방법은 공급자 목록에서 제외한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(
+      `
+      export const server = async () => ({
+        auth: { provider: "bad-auth", methods: "nope" },
+      })
+    `,
+      "bad-auth.js",
+    )
+    const loaded = await loadPlugins({ cwd: root })
+    expect(pluginAuthProviders(loaded)).toEqual([])
+    expect(pluginAuthHook(loaded, "bad-auth")).toBeNull()
+  })
+
+  test("플러그인 client.auth가 저장소를 읽고 쓴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    plugin(
+      `
+      export const server = async (input) => ({
+        provider: {
+          id: "litellm-head",
+          async models() {
+            const before = await input.client.auth.get({ path: { id: "mock-auth" } })
+            await input.client.auth.set({
+              path: { id: "mock-auth" },
+              body: { type: "api", key: "from-plugin" },
+            })
+            return { seen: { id: "seen", name: before ? "있음" : "없음" } }
+          },
+        },
+      })
+    `,
+      "client-auth.js",
+    )
+    const loaded = await loadPlugins({ cwd: root })
+    const models = await runProviderModels(loaded, { id: "litellm-head" })
+    expect(models.seen).toMatchObject({ name: "없음" })
+    expect(providerAuthGet("mock-auth")).toMatchObject({ type: "api", key: "from-plugin" })
   })
 
   test("auth loader가 실패하면 옵션 없음으로 본다", async () => {

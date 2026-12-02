@@ -21,6 +21,7 @@ import {
   modelsFromPluginConfig,
   modelsFromProviderHook,
   normalizeLevel,
+  providerModelMap,
   normalizeModelId,
   type ModelCost,
   type ModelInfo,
@@ -915,13 +916,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     )
   }
   // config 훅이 만든 모델에 provider 훅이 돌려준 모델을 더한다. 게이트 단일 공급자 범위다.
-  let pluginModels = modelsFromPluginConfig(plugins.config)
+  const configModels = modelsFromPluginConfig(plugins.config)
+  let pluginModels = configModels
   pluginModels = mergeModelLists(
     pluginModels,
     modelsFromProviderHook(
       await runProviderModels(
         plugins,
-        { id: "litellm-head", name: "croak-gate", source: "custom" },
+        {
+          id: "litellm-head",
+          name: "croak-gate",
+          source: "custom",
+          env: [],
+          options: {},
+          models: providerModelMap(configModels),
+        },
         providerAuthGet("litellm-head"),
       ),
     ),
