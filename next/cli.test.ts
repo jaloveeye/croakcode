@@ -150,6 +150,22 @@ function startServer(mode: Mode): void {
           ],
         })
       }
+      if (url.pathname === "/auth/token" && req.method === "POST") {
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        if (body.grant_type !== "authorization_code" || body.code !== "test-code") {
+          return Response.json({ error: "invalid_grant", message: "bad code" }, { status: 400 })
+        }
+        return Response.json({
+          access_token: "login-token",
+          refresh_token: "refresh-token",
+          access_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+          session_expires_at: new Date(Date.now() + 7_200_000).toISOString(),
+          user: { username: "logintester" },
+        })
+      }
+      if (url.pathname === "/auth/logout" && req.method === "POST") {
+        return Response.json({ ok: true })
+      }
       if (url.pathname === "/v1/chat/completions") {
         const body = (await req.json()) as { model?: string; messages: Array<Record<string, unknown>> }
         if (mode === "modelAlt" && body.model !== "croak-small") {
@@ -296,7 +312,16 @@ function makeWorkspace(): string {
   return dir
 }
 
-function makeEnv(workspace: string, deny: string[] = []): Record<string, string> {
+function initGitRepo(workspace: string): void {
+  const run = (args: string[]) => {
+    const proc = Bun.spawnSync(["git", ...args], { cwd: workspace, stdout: "pipe", stderr: "pipe", env: process.env })
+    if ((proc.exitCode ?? 1) !== 0) throw new Error(new TextDecoder().decode(proc.stderr))
+  }
+  run(["init"])
+  run(["-c", "user.email=test@example.com", "-c", "user.name=test", "commit", "--allow-empty", "-m", "init"])
+}
+
+function makeEnv(workspace: string, deny: string[] = [], withSession = true): Record<string, string> {
   const configDir = join(workspace, ".config")
   const dataHome = join(workspace, ".data")
   const policyFile = join(workspace, "tool-policy.json")
@@ -306,11 +331,12 @@ function makeEnv(workspace: string, deny: string[] = []): Record<string, string>
   const session = {
     access_token: "test-token",
     auth_url: baseUrl,
+    user: { username: "tester" },
     access_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
     session_expires_at: new Date(Date.now() + 7_200_000).toISOString(),
     execution_permits: { required: true, public_key: publicKeyRaw, url: `${baseUrl}/v1/execution-permits` },
   }
-  writeFileSync(join(configDir, "session.json"), JSON.stringify(session))
+  if (withSession) writeFileSync(join(configDir, "session.json"), JSON.stringify(session))
   return {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: workspace,
@@ -328,11 +354,11 @@ function makeEnv(workspace: string, deny: string[] = []): Record<string, string>
 async function runCli(
   workspace: string,
   args: string[],
-  options: { input?: string; deny?: string[]; env?: Record<string, string> } = {},
+  options: { input?: string; deny?: string[]; env?: Record<string, string>; session?: boolean } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([binPath, ...args], {
     cwd: workspace,
-    env: { ...makeEnv(workspace, options.deny), ...options.env },
+    env: { ...makeEnv(workspace, options.deny, options.session !== false), ...options.env },
     stdin: options.input === undefined ? "ignore" : "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -657,6 +683,259 @@ describe("croakcode-next cli", () => {
       limits: { context: 200_000, output: 8_192 },
       cost: null,
     })
+  })
+
+  test("providers list 는 자격 증명과 환경을 표와 JSON 으로 보여준다", async () => {
+    const workspace = makeWorkspace()
+    const table = await runCli(workspace, ["providers", "list"])
+    expect(table.code).toBe(0)
+    expect(table.stdout).toContain("PROVIDER\tTYPE\tACCOUNT\tEXPIRES")
+    expect(table.stdout).toContain("litellm-head\tgate\ttester\t")
+    expect(table.stdout).toContain("CROAK_AUTH_URL\t" + baseUrl)
+
+    const json = await runCli(workspace, ["auth", "ls", "--format", "json"])
+    expect(json.code).toBe(0)
+    const parsed = JSON.parse(json.stdout) as {
+      authFile: string
+      providers: Array<{ id: string; loggedIn: boolean; account: string | null; type: string }>
+      environment: Array<{ name: string; set: boolean }>
+    }
+    expect(parsed.authFile).toBe(join(workspace, ".config", "session.json"))
+    expect(parsed.providers[0]).toMatchObject({
+      id: "litellm-head",
+      type: "gate",
+      loggedIn: true,
+      account: "tester",
+    })
+    expect(parsed.environment.find((item) => item.name === "CROAK_AUTH_URL")?.set).toBe(true)
+  })
+
+  test("providers login 은 확인 코드를 교환하고 logout 은 세션을 지운다", async () => {
+    startServer("success")
+    const workspace = makeWorkspace()
+
+    const before = await runCli(workspace, ["providers", "list", "--format", "json"], { session: false })
+    expect((JSON.parse(before.stdout) as { providers: Array<{ loggedIn: boolean }> }).providers[0]?.loggedIn).toBe(false)
+
+    const login = await runCli(workspace, [
+      "providers",
+      "login",
+      "--url",
+      baseUrl,
+      "--code",
+      "test-code",
+      "--no-browser",
+      "--json",
+    ], { session: false })
+    expect(login.code).toBe(0)
+    const logged = JSON.parse(login.stdout.slice(login.stdout.indexOf("{"))) as {
+      loggedIn: boolean
+      account: string | null
+      sessionExpiresAt: string | null
+    }
+    expect(logged.loggedIn).toBe(true)
+    expect(logged.account).toBe("logintester")
+    expect(logged.sessionExpiresAt).toBeTruthy()
+
+    const after = await runCli(workspace, ["providers", "list", "--format", "json"], { session: false })
+    expect((JSON.parse(after.stdout) as { providers: Array<{ loggedIn: boolean; account: string | null }> }).providers[0]).toMatchObject({
+      loggedIn: true,
+      account: "logintester",
+    })
+
+    const logout = await runCli(workspace, ["providers", "logout", "--json"], { session: false })
+    expect(logout.code).toBe(0)
+    expect(JSON.parse(logout.stdout)).toEqual({ loggedOut: true })
+    expect(existsSync(join(workspace, ".config", "session.json"))).toBe(false)
+
+    const again = await runCli(workspace, ["providers", "logout"], { session: false })
+    expect(again.code).toBe(0)
+    expect(again.stdout).toContain("로그인 상태가 아니다")
+  })
+
+  test("providers login 은 잘못된 확인 코드를 거부한다", async () => {
+    startServer("success")
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, [
+      "providers",
+      "login",
+      "--url",
+      baseUrl,
+      "--code",
+      "wrong-code",
+      "--no-browser",
+    ], { session: false })
+    expect(result.code).not.toBe(0)
+    expect(result.stderr).toContain("login_failed")
+  })
+
+  test("pr 은 gh 로 체크아웃하고 포크 원격을 추적한다", async () => {
+    const workspace = makeWorkspace()
+    initGitRepo(workspace)
+    const bin = join(workspace, "bin")
+    mkdirSync(bin, { recursive: true })
+    const log = join(workspace, "gh.log")
+    const view = join(workspace, "view.json")
+    writeFileSync(
+      view,
+      JSON.stringify({
+        number: 7,
+        title: "기능 추가",
+        url: "https://github.com/acme/repo/pull/7",
+        isCrossRepository: true,
+        headRepository: { name: "repo" },
+        headRepositoryOwner: { login: "forkowner" },
+        headRefName: "feature",
+        body: "",
+      }),
+    )
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$GH_LOG"
+if [ "$1" = "pr" ] && [ "$2" = "checkout" ]; then
+  git checkout -q -B "$5" >/dev/null 2>&1
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  cat "$GH_VIEW_JSON"
+  exit 0
+fi
+exit 1
+`,
+      { mode: 0o755 },
+    )
+    const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: workspace, stdout: "pipe" })
+    const oid = new TextDecoder().decode(head.stdout).trim()
+    Bun.spawnSync(["git", "update-ref", "refs/remotes/forkowner/feature", oid], { cwd: workspace })
+
+    const result = await runCli(workspace, ["pr", "7", "--no-session"], {
+      env: {
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        GH_LOG: log,
+        GH_VIEW_JSON: view,
+      },
+    })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("기능 추가")
+    expect(result.stdout).toContain("https://github.com/acme/repo/pull/7")
+    expect(result.stdout).toContain("포크 원격 추가: forkowner")
+    expect(readFileSync(log, "utf8")).toContain("pr checkout 7 --branch pr/7 --force")
+    const remotes = Bun.spawnSync(["git", "remote"], { cwd: workspace, stdout: "pipe" })
+    expect(new TextDecoder().decode(remotes.stdout)).toContain("forkowner")
+    const upstream = Bun.spawnSync(["git", "rev-parse", "--abbrev-ref", "pr/7@{upstream}"], {
+      cwd: workspace,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect(new TextDecoder().decode(upstream.stdout).trim()).toBe("forkowner/feature")
+  })
+
+  test("pr 은 git 저장소가 아니면 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["pr", "1", "--no-session"])
+    expect(result.code).not.toBe(0)
+    expect(result.stderr).toContain("not_git_repo")
+  })
+
+  test("github install 은 워크플로를 쓰고 --force 로 덮어쓴다", async () => {
+    const workspace = makeWorkspace()
+    initGitRepo(workspace)
+    const first = await runCli(workspace, ["github", "install", "--command", "croakcode-next github run"])
+    expect(first.code).toBe(0)
+    const file = join(workspace, ".github", "workflows", "croakcode.yml")
+    const yaml = readFileSync(file, "utf8")
+    expect(yaml).toContain("name: croakcode")
+    expect(yaml).toContain("croakcode-next github run")
+    expect(yaml).toContain("CROAKCODE_SESSION")
+    expect(yaml).toContain("CROAK_AUTH_URL")
+
+    const again = await runCli(workspace, ["github", "install"])
+    expect(again.code).not.toBe(0)
+    expect(again.stderr).toContain("github_workflow_exists")
+    const forced = await runCli(workspace, ["github", "install", "--force"])
+    expect(forced.code).toBe(0)
+  })
+
+  test("github run 은 코멘트 트리거를 프롬프트로 만들고 실행한다", async () => {
+    startServer("success")
+    const workspace = makeWorkspace()
+    const event = join(workspace, "event.json")
+    writeFileSync(event, JSON.stringify({ comment: { body: "/croak README.md 를 읽어라" } }))
+
+    const dry = await runCli(workspace, [
+      "github",
+      "run",
+      "--event",
+      event,
+      "--event-name",
+      "issue_comment",
+      "--dry-run",
+    ])
+    expect(dry.code).toBe(0)
+    expect(dry.stdout).toContain("README.md 를 읽어라")
+
+    const missing = await runCli(workspace, [
+      "github",
+      "run",
+      "--event",
+      JSON.stringify({ comment: { body: "그냥 질문" } }),
+      "--event-name",
+      "issue_comment",
+      "--dry-run",
+    ])
+    expect(missing.code).not.toBe(0)
+    expect(missing.stderr).toContain("github_mention_required")
+
+    const run = await runCli(workspace, [
+      "github",
+      "run",
+      "--event",
+      event,
+      "--event-name",
+      "issue_comment",
+    ])
+    expect(run.code).toBe(0)
+    expect(run.stdout).toContain(KOREAN_REPLY)
+  })
+
+  test("github run 은 리뷰 코멘트의 파일·diff 문맥과 --prompt 를 지원한다", async () => {
+    const workspace = makeWorkspace()
+    const review = JSON.stringify({
+      comment: {
+        body: "/oc 예외 처리 추가",
+        path: "src/app.ts",
+        line: 12,
+        diff_hunk: "@@ -10,3 +10,4 @@\n-const a = 1\n+const a = 2",
+      },
+    })
+    const dry = await runCli(workspace, [
+      "github",
+      "run",
+      "--event",
+      review,
+      "--event-name",
+      "pull_request_review_comment",
+      "--dry-run",
+    ])
+    expect(dry.code).toBe(0)
+    expect(dry.stdout).toContain("File: src/app.ts")
+    expect(dry.stdout).toContain("Lines: 12")
+    expect(dry.stdout).toContain("const a = 2")
+
+    const issues = await runCli(workspace, [
+      "github",
+      "run",
+      "--event",
+      JSON.stringify({ issue: { number: 1 } }),
+      "--event-name",
+      "issues",
+      "--prompt",
+      "이 이슈를 요약하라",
+      "--dry-run",
+    ])
+    expect(issues.code).toBe(0)
+    expect(issues.stdout.trim()).toBe("이 이슈를 요약하라")
   })
 
   test("session delete 는 next 세션을 지우고 legacy 세션은 거부한다", async () => {

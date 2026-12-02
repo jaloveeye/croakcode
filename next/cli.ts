@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 import { randomUUID } from "node:crypto"
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { arch, homedir, release, type as osType } from "node:os"
 import { createInterface } from "node:readline"
-import { join, resolve } from "node:path"
+import { PassThrough } from "node:stream"
+import { dirname, join, resolve } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
 import { completion, type Call, type Message } from "./chat"
 import { readFileBounded, SafeError, validateFilename } from "./fsafe"
@@ -34,13 +35,27 @@ import { loadTuiConfig } from "./tui-config"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
 import { assertPublicDns, parseUrl, WebFetchError } from "./webfetch"
-import { authUrl, caFile, load as loadAuthSession, sessionFile } from "./auth"
+import {
+  authUrl,
+  caFile,
+  exchange as exchangeAuthCode,
+  load as loadAuthSession,
+  logout as logoutAuthSession,
+  pkce,
+  sessionFile,
+} from "./auth"
 import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, socketDir, tuiFile } from "./paths"
 import { loadSettings } from "./settings"
 import { discoverSkills } from "./skills"
 import { startServer, type ServeHandle } from "./server"
 import { AttachError, createRemoteSession } from "./attach"
 import { AcpError, runAcp } from "./acp"
+import {
+  GITHUB_WORKFLOW_FILE,
+  GithubError,
+  githubPrompt,
+  githubWorkflow,
+} from "./github"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -70,6 +85,21 @@ const USAGE = `사용법: croakcode-next <command> [args]
                              CROAKCODE_LEGACY_WRITE=0이면 이 동기화를 끈다
   models [--format table|json]
                             게이트가 제공하는 모델과 추론 수준을 보여준다
+  pr <번호> [--branch <이름>] [--no-session] [--agent <역할>] [--model <별칭>]
+                            gh 로 GitHub PR을 체크아웃하고(cross-repo면 포크 원격 추적)
+                             세션을 시작한다. PR 본문의 공유 URL은 가져와 이어간다
+  github install|run
+                            install [--path <파일>] [--command <명령>] [--force] [--stdout]
+                             GitHub Actions 코멘트 워크플로를 만든다
+    run [--event <JSON|파일>] [--event-name <이름>] [--prompt <문장>]
+        [--mentions <목록>] [--agent <역할>] [--model <별칭>] [--dry-run]
+                             /croak·/oc·/opencode 코멘트 이벤트를 에이전트 프롬프트로 실행한다
+  providers list|login|logout
+                            게이트 자격 증명을 조회·로그인·로그아웃한다 (별칭: auth)
+    list [--format table|json]  자격 증명 파일·환경 변수·로그인 상태
+    login [--url <주소>] [--code <코드>] [--no-browser]
+                             PKCE 로그인 주소를 열고 확인 코드로 세션을 저장한다
+    logout [--json]          저장된 로그인 세션을 지운다
   sessions                  실행 중인 세션 목록을 보여준다
   export [id] [--sanitize] [--format v1|v2]
                             세션을 JSON으로 내보낸다(기본: 최근, v2: upstream 호환)
@@ -785,6 +815,532 @@ async function commandModels(argv: string[]): Promise<void> {
   if (result.source === "cache") process.stdout.write("(게이트에 닿지 않아 마지막 캐시를 썼다)\n")
 }
 
+type ProviderRow = {
+  id: string
+  name: string
+  type: "gate"
+  baseURL: string | null
+  loggedIn: boolean
+  account: string | null
+  accessExpiresAt: string | null
+  sessionExpiresAt: string | null
+}
+
+function providerAccount(user: Record<string, unknown> | undefined): string | null {
+  if (!user) return null
+  for (const key of ["username", "login", "name", "email"]) {
+    const value = user[key]
+    if (typeof value === "string" && value.length > 0) return value
+  }
+  return null
+}
+
+function providerRows(): ProviderRow[] {
+  const session = loadAuthSession()
+  const base = authUrl() ?? session?.auth_url ?? null
+  return [
+    {
+      id: "litellm-head",
+      name: "Croak Gate",
+      type: "gate",
+      baseURL: base,
+      loggedIn: Boolean(session),
+      account: providerAccount(session?.user),
+      accessExpiresAt: session?.access_expires_at ?? null,
+      sessionExpiresAt: session?.session_expires_at ?? null,
+    },
+  ]
+}
+
+function providerEnv(): Array<{ name: string; value: string | null }> {
+  return ["CROAK_AUTH_URL", "CROAK_CA_FILE", "CROAK_CONFIG_DIR", "LITELLM_BASE_URL"].map((name) => {
+    const value = process.env[name]?.trim()
+    return { name, value: value ? value : null }
+  })
+}
+
+function commandProvidersList(argv: string[]): void {
+  let format: "table" | "json" = "table"
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--format") {
+      const value = argv[i + 1]
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+      i++
+    } else if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      format = value
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  const rows = providerRows()
+  const environment = providerEnv()
+  if (format === "json") {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          authFile: sessionFile(),
+          providers: rows,
+          environment: environment.map((item) => ({ name: item.name, set: item.value !== null })),
+        },
+        null,
+        2,
+      ) + "\n",
+    )
+    return
+  }
+  process.stdout.write(`자격 증명 ${sessionFile()}\n`)
+  process.stdout.write("PROVIDER\tTYPE\tACCOUNT\tEXPIRES\n")
+  for (const row of rows) {
+    const expiry = row.sessionExpiresAt ?? row.accessExpiresAt ?? "-"
+    process.stdout.write(`${row.id}\t${row.type}\t${row.loggedIn ? (row.account ?? "로그인됨") : "-"}\t${expiry}\n`)
+  }
+  const active = environment.filter((item) => item.value !== null)
+  if (active.length > 0) {
+    process.stdout.write("환경\n")
+    for (const item of active) process.stdout.write(`${item.name}\t${item.value}\n`)
+  }
+}
+
+function readStdinLine(): Promise<string | null> {
+  const rl = createInterface({ input: process.stdin, terminal: false })
+  return new Promise((resolve) => {
+    let settled = false
+    rl.once("line", (line) => {
+      settled = true
+      rl.close()
+      resolve(line)
+    })
+    rl.once("close", () => {
+      if (!settled) resolve(null)
+    })
+  })
+}
+
+function normalizeAuthBase(raw: string): string {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    fail("usage", "로그인 서버 주소가 올바르지 않다")
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") fail("usage", "로그인 서버는 http(s) 주소여야 한다")
+  if (url.username || url.password) fail("usage", "로그인 서버 주소에 사용자 정보를 넣을 수 없다")
+  return url.toString().replace(/\/+$/, "")
+}
+
+async function commandProvidersLogin(argv: string[]): Promise<void> {
+  let base: string | null = null
+  let code: string | null = null
+  let noBrowser = false
+  let json = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--url") {
+      base = normalizeAuthBase(argv[i + 1] ?? "")
+      i++
+    } else if (arg.startsWith("--url=")) {
+      base = normalizeAuthBase(arg.slice("--url=".length))
+    } else if (arg === "--code") {
+      code = (argv[i + 1] ?? "").trim()
+      if (!code) fail("usage", "--code 뒤에 확인 코드가 필요하다")
+      i++
+    } else if (arg.startsWith("--code=")) {
+      code = arg.slice("--code=".length).trim()
+      if (!code) fail("usage", "--code 뒤에 확인 코드가 필요하다")
+    } else if (arg === "--no-browser") {
+      noBrowser = true
+    } else if (arg === "--json") {
+      json = true
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  if (base) process.env.CROAK_AUTH_URL = base
+  let loginUrl: string
+  let verifier: string
+  try {
+    const value = pkce()
+    verifier = value.verifier
+    loginUrl = `${authUrl() ?? fail("login_unconfigured", "로그인 서버 주소가 없다. --url 이나 CROAK_AUTH_URL 을 설정하라")}/auth/login?challenge=${encodeURIComponent(value.challenge)}`
+  } catch (error) {
+    if (error instanceof CliError) throw error
+    fail("login_unconfigured", (error as Error).message)
+  }
+  if (!noBrowser) openBrowser(loginUrl)
+  process.stdout.write(`로그인 주소: ${loginUrl}\n`)
+  if (!code) {
+    if (process.stdin.isTTY) process.stdout.write("확인 코드: ")
+    code = (await readStdinLine())?.trim() ?? ""
+    if (!code) fail("login_code_required", "확인 코드가 필요하다")
+  }
+  let session: Awaited<ReturnType<typeof exchangeAuthCode>>
+  try {
+    session = await exchangeAuthCode(code, verifier)
+  } catch (error) {
+    fail("login_failed", `로그인하지 못했다: ${(error as Error).message}`)
+  }
+  const account = providerAccount(session.user)
+  if (json) {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          loggedIn: true,
+          account,
+          user: session.user ?? null,
+          accessExpiresAt: session.access_expires_at ?? null,
+          sessionExpiresAt: session.session_expires_at ?? null,
+        },
+        null,
+        2,
+      ) + "\n",
+    )
+    return
+  }
+  process.stdout.write(`${account ?? "사용자"}님, 로그인했다.\n`)
+}
+
+async function commandProvidersLogout(argv: string[]): Promise<void> {
+  let json = false
+  for (const arg of argv) {
+    if (arg === "--json") json = true
+    else fail("usage", "알 수 없는 인자다. --help를 참고하라")
+  }
+  const had = await logoutAuthSession()
+  if (json) {
+    process.stdout.write(JSON.stringify({ loggedOut: had }, null, 2) + "\n")
+    return
+  }
+  process.stdout.write(had ? "로그아웃했다.\n" : "로그인 상태가 아니다.\n")
+}
+
+async function commandProviders(argv: string[]): Promise<void> {
+  const [sub, ...rest] = argv
+  if (sub === "list" || sub === "ls") return commandProvidersList(rest)
+  if (sub === "login") return commandProvidersLogin(rest)
+  if (sub === "logout") return commandProvidersLogout(rest)
+  fail("usage", "providers 는 list, login, logout 중 하나가 필요하다")
+}
+
+type ExternalResult = { code: number; stdout: string; stderr: string }
+
+function runExternal(argv: string[], cwd: string): ExternalResult {
+  let proc: ReturnType<typeof Bun.spawnSync>
+  try {
+    proc = Bun.spawnSync(argv, { cwd, stdout: "pipe", stderr: "pipe", env: globalThis.process.env })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT") fail("command_missing", `명령을 찾을 수 없다: ${argv[0]}`)
+    fail("command_failed", `${argv[0]} 실행에 실패했다: ${(error as Error).message}`)
+  }
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: new TextDecoder().decode(proc.stdout).trim(),
+    stderr: new TextDecoder().decode(proc.stderr).trim(),
+  }
+}
+
+function gitRoot(cwd: string): string {
+  const result = runExternal(["git", "rev-parse", "--show-toplevel"], cwd)
+  if (result.code !== 0) fail("not_git_repo", "git 저장소 안에서 실행해야 한다")
+  const root = result.stdout.split("\n")[0]?.trim()
+  if (!root) fail("not_git_repo", "git 저장소 루트를 찾을 수 없다")
+  return root
+}
+
+function parsePrNumber(raw: string): number {
+  const match = /(?:^#?|\/pull\/)(\d+)\/?$/.exec(raw)
+  if (!match) fail("usage", "PR 번호가 필요하다")
+  const value = Number(match[1])
+  if (!Number.isSafeInteger(value) || value <= 0) fail("usage", "PR 번호는 1 이상의 정수여야 한다")
+  return value
+}
+
+async function commandPr(argv: string[]): Promise<void> {
+  let pr: number | null = null
+  let branch: string | null = null
+  let noSession = false
+  let agent: string | undefined
+  let model: string | undefined
+  let forceTui = false
+  let forceNoTui = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--branch") {
+      branch = argv[i + 1] ?? ""
+      if (!branch.trim()) fail("usage", "--branch 뒤에 이름이 필요하다")
+      i++
+    } else if (arg.startsWith("--branch=")) {
+      branch = arg.slice("--branch=".length)
+      if (!branch.trim()) fail("usage", "--branch 뒤에 이름이 필요하다")
+    } else if (arg === "--no-session") {
+      noSession = true
+    } else if (arg === "--agent") {
+      agent = argv[i + 1] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
+      i++
+    } else if (arg === "--model") {
+      model = argv[i + 1] ?? ""
+      if (!model) fail("usage", "--model 뒤에 별칭이 필요하다")
+      i++
+    } else if (arg === "--tui") {
+      forceTui = true
+    } else if (arg === "--no-tui") {
+      forceNoTui = true
+    } else if (arg.startsWith("-")) {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    } else if (pr === null) {
+      pr = parsePrNumber(arg)
+    } else {
+      fail("usage", "PR 번호는 하나만 지정할 수 있다")
+    }
+  }
+  if (pr === null) fail("usage", "PR 번호가 필요하다")
+  const root = gitRoot(process.cwd())
+  const localBranch = branch ?? `pr/${pr}`
+  process.stdout.write(`PR #${pr} 체크아웃: ${localBranch}\n`)
+  const checkout = runExternal(["gh", "pr", "checkout", String(pr), "--branch", localBranch, "--force"], root)
+  if (checkout.code !== 0) {
+    fail(
+      "pr_checkout_failed",
+      `PR #${pr}를 체크아웃하지 못했다. gh CLI 설치·로그인을 확인하라${checkout.stderr ? `: ${checkout.stderr}` : ""}`,
+    )
+  }
+
+  const view = runExternal(
+    [
+      "gh",
+      "pr",
+      "view",
+      String(pr),
+      "--json",
+      "number,title,url,isCrossRepository,headRepository,headRepositoryOwner,headRefName,body",
+    ],
+    root,
+  )
+  let title: string | null = null
+  let url: string | null = null
+  let body = ""
+  if (view.code === 0 && view.stdout) {
+    let info: Record<string, any>
+    try {
+      info = JSON.parse(view.stdout) as Record<string, any>
+    } catch {
+      fail("pr_invalid_response", "gh pr view 응답이 올바른 JSON이 아니다")
+    }
+    title = typeof info.title === "string" ? info.title : null
+    url = typeof info.url === "string" ? info.url : null
+    body = typeof info.body === "string" ? info.body : ""
+    const owner = info.headRepositoryOwner?.login
+    const repo = info.headRepository?.name
+    const headRef = info.headRefName
+    if (
+      info.isCrossRepository === true &&
+      typeof owner === "string" &&
+      typeof repo === "string" &&
+      typeof headRef === "string" &&
+      /^[A-Za-z0-9_.-]+$/.test(owner)
+    ) {
+      const remotes = runExternal(["git", "remote"], root)
+      if (remotes.code === 0 && !remotes.stdout.split("\n").includes(owner)) {
+        const added = runExternal(["git", "remote", "add", owner, `https://github.com/${owner}/${repo}.git`], root)
+        if (added.code !== 0) fail("pr_remote_failed", `포크 원격을 추가하지 못했다: ${added.stderr}`)
+        process.stdout.write(`포크 원격 추가: ${owner}\n`)
+      }
+      const upstream = runExternal(["git", "branch", `--set-upstream-to=${owner}/${headRef}`, localBranch], root)
+      if (upstream.code !== 0) {
+        fail("pr_remote_failed", `포크 브랜치를 추적하도록 설정하지 못했다: ${upstream.stderr}`)
+      }
+    }
+  } else if (view.stderr) {
+    process.stderr.write(`경고: PR 정보를 읽지 못했다: ${view.stderr}\n`)
+  }
+
+  if (title) process.stdout.write(`${title}\n`)
+  if (url) process.stdout.write(`${url}\n`)
+  process.stdout.write(`브랜치 ${localBranch} 준비 완료\n`)
+  if (noSession) return
+
+  const share = /(https?:\/\/[^\s)]+\/share\/[A-Za-z0-9_-]+)/.exec(body)?.[1]
+  if (share) {
+    try {
+      const raw = await readImportUrl(share)
+      const loaded = importHistory(raw, root)
+      process.stdout.write(`공유 세션 가져옴: ${loaded.id}\n`)
+      process.chdir(root)
+      const launch: string[] = ["--session", loaded.id]
+      if (agent) launch.push("--agent", agent)
+      if (model) launch.push("--model", model)
+      launch.push(forceTui ? "--tui" : "--no-tui")
+      await commandResume(launch)
+      return
+    } catch (error) {
+      process.stderr.write(`경고: 공유 세션을 가져오지 못했다: ${(error as Error).message}\n`)
+    }
+  }
+
+  process.chdir(root)
+  const launch: string[] = []
+  if (agent) launch.push("--agent", agent)
+  if (model) launch.push("--model", model)
+  if (forceTui) launch.push("--tui")
+  if (forceNoTui) launch.push("--no-tui")
+  await commandSession(launch)
+}
+
+function commandGithubInstall(argv: string[]): void {
+  let path: string | null = null
+  let command: string | null = null
+  let force = false
+  let stdout = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--path") {
+      path = argv[i + 1] ?? ""
+      if (!path.trim()) fail("usage", "--path 뒤에 파일 경로가 필요하다")
+      i++
+    } else if (arg.startsWith("--path=")) {
+      path = arg.slice("--path=".length)
+      if (!path.trim()) fail("usage", "--path 뒤에 파일 경로가 필요하다")
+    } else if (arg === "--command") {
+      command = argv[i + 1] ?? ""
+      if (!command.trim()) fail("usage", "--command 뒤에 실행 명령이 필요하다")
+      i++
+    } else if (arg.startsWith("--command=")) {
+      command = arg.slice("--command=".length)
+      if (!command.trim()) fail("usage", "--command 뒤에 실행 명령이 필요하다")
+    } else if (arg === "--force") {
+      force = true
+    } else if (arg === "--stdout") {
+      stdout = true
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  const yaml = githubWorkflow(command?.trim() || undefined)
+  if (stdout) {
+    process.stdout.write(yaml)
+    return
+  }
+  const root = gitRoot(process.cwd())
+  const target = path ? resolve(root, path) : join(root, GITHUB_WORKFLOW_FILE)
+  if (existsSync(target) && !force) fail("github_workflow_exists", `이미 있다: ${target} (--force 로 덮어쓴다)`)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, yaml)
+  process.stdout.write(`워크플로를 썼다: ${target}\n`)
+  process.stdout.write(`저장소 시크릿 CROAK_AUTH_URL, CROAKCODE_SESSION 을 설정하고 커밋·푸시하라.\n`)
+}
+
+async function commandGithubRun(argv: string[]): Promise<void> {
+  let eventRaw: string | null = null
+  let eventName: string | null = null
+  let prompt: string | null = null
+  let mentions: string | undefined
+  let model: string | undefined
+  let agent: string | undefined
+  let dryRun = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--event") {
+      eventRaw = argv[i + 1] ?? ""
+      if (!eventRaw.trim()) fail("usage", "--event 뒤에 JSON 또는 파일 경로가 필요하다")
+      i++
+    } else if (arg.startsWith("--event=")) {
+      eventRaw = arg.slice("--event=".length)
+      if (!eventRaw.trim()) fail("usage", "--event 뒤에 JSON 또는 파일 경로가 필요하다")
+    } else if (arg === "--event-name") {
+      eventName = argv[i + 1] ?? ""
+      if (!eventName.trim()) fail("usage", "--event-name 뒤에 이벤트 이름이 필요하다")
+      i++
+    } else if (arg.startsWith("--event-name=")) {
+      eventName = arg.slice("--event-name=".length)
+      if (!eventName.trim()) fail("usage", "--event-name 뒤에 이벤트 이름이 필요하다")
+    } else if (arg === "--prompt") {
+      prompt = argv[i + 1] ?? ""
+      if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
+      i++
+    } else if (arg.startsWith("--prompt=")) {
+      prompt = arg.slice("--prompt=".length)
+      if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
+    } else if (arg === "--mentions") {
+      mentions = argv[i + 1] ?? ""
+      i++
+    } else if (arg.startsWith("--mentions=")) {
+      mentions = arg.slice("--mentions=".length)
+    } else if (arg === "--model") {
+      model = argv[i + 1] ?? ""
+      if (!model) fail("usage", "--model 뒤에 별칭이 필요하다")
+      i++
+    } else if (arg === "--agent") {
+      agent = argv[i + 1] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
+      i++
+    } else if (arg === "--dry-run") {
+      dryRun = true
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  const source = eventRaw ?? process.env.GITHUB_EVENT_PATH ?? null
+  if (!source) fail("github_event_required", "--event 나 GITHUB_EVENT_PATH 가 필요하다")
+  let text: string
+  if (source.trim().startsWith("{")) {
+    text = source
+  } else {
+    let size = 0
+    try {
+      size = statSync(source).size
+    } catch {
+      fail("github_event_invalid", "이벤트 파일을 읽을 수 없다")
+    }
+    if (size > MAX_IMPORT_BYTES) fail("github_event_invalid", "이벤트 파일이 너무 크다")
+    text = readFileSync(source, "utf8")
+  }
+  let payload: Record<string, any>
+  try {
+    payload = JSON.parse(text) as Record<string, any>
+  } catch {
+    fail("github_event_invalid", "이벤트 JSON이 올바르지 않다")
+  }
+  const name = eventName ?? process.env.GITHUB_EVENT_NAME
+  if (!name) fail("github_event_required", "--event-name 이나 GITHUB_EVENT_NAME 이 필요하다")
+  let userPrompt: string
+  try {
+    userPrompt = githubPrompt({ eventName: name, payload, mentions, prompt: prompt ?? undefined })
+  } catch (error) {
+    if (error instanceof GithubError) fail(error.code, error.message)
+    throw error
+  }
+  if (dryRun) {
+    process.stdout.write(userPrompt + "\n")
+    return
+  }
+  const input = new PassThrough()
+  const session = await startSession({
+    name: `github-${process.pid}`,
+    cwd: process.cwd(),
+    agent,
+    model,
+    input,
+    output: process.stdout,
+  })
+  try {
+    await session.handleLine(userPrompt)
+  } finally {
+    await session.interrupt()
+  }
+}
+
+async function commandGithub(argv: string[]): Promise<void> {
+  const [sub, ...rest] = argv
+  if (sub === "install") return commandGithubInstall(rest)
+  if (sub === "run") return commandGithubRun(rest)
+  fail("usage", "github 는 install, run 중 하나가 필요하다")
+}
+
 function commandDb(argv: string[]): void {
   const sub = argv[0]
   if (!sub) fail("usage", "db path|migrate|<query> 중 하나가 필요하다")
@@ -825,7 +1381,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve web acp attach debug completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models pr github providers auth export import agent stats db serve web acp attach debug completion send"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -1546,6 +2102,13 @@ function main(argv: string[]): void | Promise<void> {
       return
     case "models":
       return commandModels(rest)
+    case "pr":
+      return commandPr(rest)
+    case "github":
+      return commandGithub(rest)
+    case "providers":
+    case "auth":
+      return commandProviders(rest)
     case "export":
       commandExport(rest)
       return

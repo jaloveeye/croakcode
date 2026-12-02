@@ -46,9 +46,9 @@
 | `attach` | `attach <url> [--session <id>\|--continue] [--fork] [--dir <경로>] [--password <암호>] [--username <이름>] [--tui\|--no-tui]` — 실행 중인 서버 세션에 TUI/REPL로 붙고, 이력·프롬프트·세션 전환·목록·포크·todo·상태를 원격 API로 다룬다 | △ |
 | `export`, `import` | `export [id] [--sanitize] [--format v1\|v2]`, `import <file\|url>` (next/ JSON + upstream v2, 공유 URL; 중복 id는 거부) | △ |
 | `models` | `models [--format table\|json]` — `GET /v1/croak/models`의 별칭·화면 이름·추론 수준·한도, 실패 시 마지막 캐시 | ✅ |
-| `providers` | 없음 (프로바이더 선택 없이 게이트 별칭만 쓴다) | ✗ |
+| `providers` | `providers list [--format table\|json]`, `providers login [--url <주소>] [--code <코드>] [--no-browser] [--json]`, `providers logout [--json]` (별칭 `auth`) — 게이트 자격 증명 파일·로그인 상태·환경 변수, PKCE 확인 코드 로그인 | △ 게이트 단일 공급자 |
 | `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>`, 세션 `/mcp`·`/plugins` (MCP 서버 도구·리소스·프롬프트, 플러그인 로딩) | △ |
-| `github`, `pr` | 없음 | ✗ |
+| `github`, `pr` | `pr <번호> [--branch <이름>] [--no-session] [--agent <역할>] [--model <별칭>]` — `gh pr checkout`, cross-repo 포크 원격·추적, PR 본문 공유 URL import 후 재개. `github install [--path] [--command] [--force] [--stdout]` — 코멘트 트리거 워크플로 생성, `github run [--event] [--event-name] [--prompt] [--mentions] [--dry-run]` — `/croak`·`/oc`·`/opencode` 코멘트를 프롬프트로 실행 | △ GitHub App 토큰 교환·코멘트/PR 게시는 없음 |
 | `debug` | `debug paths/info/config/startup/skill`, `debug agent <역할>` (인증 없이 경로·환경·설정 요약·시작 시간·스킬/에이전트 정의 JSON) | △ |
 | `upgrade`, `uninstall`, `generate`, `console` | 없음 | ✗ |
 | `stats` | `stats [--days <n>] [--json]` (세션/메시지 집계, 토큰·비용 없음) | △ |
