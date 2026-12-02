@@ -5,6 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Gate } from "./gate"
 import { startServer, type ServeHandle, type ServeOptions } from "./server"
+import { authStoreFile } from "./provider-auth"
+import { nextTuiResponse, resetTuiControl, submitTuiRequest } from "./tui-control"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -144,6 +146,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "croak-server-"))
   saved = {}
   servers = []
+  resetTuiControl()
   setEnv("XDG_DATA_HOME", join(root, "data"))
   setEnv("XDG_RUNTIME_DIR", join(root, "run"))
   setEnv("CROAK_CONFIG_DIR", join(root, "config"))
@@ -575,9 +578,26 @@ describe("serve API 동등 표면", () => {
     const auth = (await (await request(server, "/provider/auth")).json()) as Json
     expect(auth["litellm-head"]).toEqual([{ type: "oauth", label: "croak-gate 로그인" }])
 
+    const put = await request(server, "/auth/litellm-head", "PUT", { type: "api", key: "sk-test" })
+    expect(put.status).toBe(200)
+    expect(await put.json()).toBe(true)
+    expect(existsSync(authStoreFile())).toBe(true)
+    expect(readFileSync(authStoreFile(), "utf8")).toContain("sk-test")
+
+    const enabledProvider = (await (await request(server, "/provider")).json()) as Json
+    expect(enabledProvider.connected).toContain("litellm-head")
+    const enabledV2 = (await (await request(server, "/api/provider/litellm-head")).json()) as Json
+    expect(enabledV2.enabled).toMatchObject({ via: "account", service: "croak-gate" })
+
+    const invalid = await request(server, "/auth/litellm-head", "PUT", { type: "api" })
+    expect(invalid.status).toBe(400)
+    const unknownPut = await request(server, "/auth/unknown", "PUT", { type: "api", key: "sk-test" })
+    expect(unknownPut.status).toBe(404)
+
     const deleted = await request(server, "/auth/litellm-head", "DELETE")
     expect(deleted.status).toBe(200)
     expect(await deleted.json()).toBe(true)
+    expect(readFileSync(authStoreFile(), "utf8")).not.toContain("sk-test")
 
     const missing = await request(server, "/auth/unknown", "DELETE")
     expect(missing.status).toBe(404)
@@ -647,18 +667,49 @@ describe("serve API 동등 표면", () => {
       prompt: { parts: [{ type: "text", text: "안녕" }] },
     })
     expect(prompt.status).toBe(200)
-    expect(((await prompt.json()) as Json).info).toMatchObject({ role: "assistant" })
+    expect(await prompt.json()).toMatchObject({ type: "user", text: "안녕" })
 
     const messages = (await (await request(server, `/api/session/${id}/message`)).json()) as Json
-    expect(messages.cursor).toEqual({})
-    expect((messages.items as Json[]).length).toBe(2)
+    expect((messages.items as Json[]).map((item) => item.type)).toEqual(["assistant", "user"])
+    expect(typeof (messages.cursor as Json).next).toBe("string")
+    expect(typeof (messages.cursor as Json).previous).toBe("string")
+    const assistant = (messages.items as Json[])[0] as Json
+    expect(assistant.model).toMatchObject({ id: "croak", providerID: "litellm-head", variant: "default" })
+    expect(assistant.time).toMatchObject({ created: expect.any(Number) })
+
+    const firstPage = (await (await request(server, `/api/session/${id}/message?limit=1`)).json()) as Json
+    expect((firstPage.items as Json[]).length).toBe(1)
+    const nextCursor = (firstPage.cursor as Json).next as string
+    const secondPage = (await (
+      await request(server, `/api/session/${id}/message?cursor=${encodeURIComponent(nextCursor)}`)
+    ).json()) as Json
+    expect((secondPage.items as Json[]).map((item) => item.type)).toEqual(["user"])
 
     const context = (await (await request(server, `/api/session/${id}/context`)).json()) as Json[]
-    expect(context.map((item) => (item.info as Json).role)).toEqual(["user", "assistant"])
+    expect(context.map((item) => item.type)).toEqual(["user", "assistant"])
 
     const list = (await (await request(server, "/api/session")).json()) as Json
     expect((list.items as Json[]).map((item) => item.id)).toContain(id)
-    expect(list.cursor).toEqual({})
+    expect((list.items as Json[])[0]).toMatchObject({ id, cost: 0, tokens: { input: 0, output: 0 } })
+    expect(typeof (list.cursor as Json).next).toBe("string")
+
+    const listedCursor = (list.cursor as Json).next as string
+    const nextList = (await (
+      await request(server, `/api/session?limit=1&cursor=${encodeURIComponent(listedCursor)}`)
+    ).json()) as Json
+    expect(Array.isArray(nextList.items)).toBe(true)
+    expect((await request(server, "/api/session?cursor=broken")).status).toBe(400)
+    expect((await request(server, "/api/session?cursor=broken&order=asc")).status).toBe(400)
+
+    const searched = (await (await request(server, "/api/session?search=안녕")).json()) as Json
+    expect((searched.items as Json[]).map((item) => item.id)).toContain(id)
+    const emptySearch = (await (await request(server, "/api/session?search=없는제목")).json()) as Json
+    expect(emptySearch.items).toEqual([])
+    const rooted = (await (await request(server, "/api/session?roots=true")).json()) as Json
+    expect((rooted.items as Json[]).map((item) => item.id)).toContain(id)
+    const future = (await (await request(server, `/api/session?start=${Date.now() + 3_600_000}`)).json()) as Json
+    expect(future.items).toEqual([])
+    expect((await request(server, "/api/session?start=abc")).status).toBe(400)
 
     const wait = await request(server, `/api/session/${id}/wait`, "POST")
     expect(wait.status).toBe(204)
@@ -673,14 +724,64 @@ describe("serve API 동등 표면", () => {
     expect((await request(server, "/api/provider/other")).status).toBe(404)
   })
 
-  test("TUI 제어 경로는 연결된 TUI가 없으면 false 또는 204다", async () => {
+  test("TUI 제어 경로가 이벤트를 발행하고 요청/응답 큐를 연결한다", async () => {
     const server = await serve()
+    const controller = new AbortController()
+    const response = await fetch(server.url + "/event", { signal: controller.signal })
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    const next = async (needle: string): Promise<string> => {
+      for (let i = 0; i < 200; i++) {
+        if (buffer.includes(needle)) return buffer
+        const chunk = await reader.read()
+        if (chunk.done) break
+        buffer += decoder.decode(chunk.value, { stream: true })
+      }
+      throw new Error(`이벤트를 받지 못했다: ${needle}\n${buffer}`)
+    }
+    await next("server.connected")
+
     const append = await request(server, "/tui/append-prompt", "POST", { text: "안녕" })
     expect(append.status).toBe(200)
-    expect(await append.json()).toBe(false)
-    const toast = await request(server, "/tui/show-toast", "POST", { message: "hi" })
-    expect(await toast.json()).toBe(false)
-    const next = await request(server, "/tui/control/next")
-    expect(next.status).toBe(204)
+    expect(await append.json()).toBe(true)
+    expect(await next("tui.prompt.append")).toContain("안녕")
+
+    const command = await request(server, "/tui/execute-command", "POST", { command: "session_new" })
+    expect(await command.json()).toBe(true)
+    expect(await next('"command":"session.new"')).toContain("tui.command.execute")
+
+    const toast = await request(server, "/tui/show-toast", "POST", { message: "hi", variant: "success" })
+    expect(await toast.json()).toBe(true)
+    expect(await next("tui.toast.show")).toContain("success")
+
+    const published = await request(server, "/tui/publish", "POST", {
+      type: "tui.prompt.append",
+      properties: { text: "publish" },
+    })
+    expect(await published.json()).toBe(true)
+    expect(await next('"text":"publish"')).toContain("tui.prompt.append")
+
+    expect((await request(server, "/tui/show-toast", "POST", { message: "hi" })).status).toBe(400)
+    expect(
+      (await request(server, "/tui/publish", "POST", { type: "tui.unknown", properties: {} })).status,
+    ).toBe(400)
+    expect((await request(server, "/tui/publish", "POST", { type: "tui.toast.show", properties: {} })).status).toBe(
+      400,
+    )
+    expect((await request(server, "/tui/append-prompt", "POST", {})).status).toBe(400)
+    expect((await request(server, "/tui/execute-command", "POST", {})).status).toBe(400)
+    expect((await request(server, "/tui/select-session", "POST", { sessionID: "nope" })).status).toBe(400)
+    expect((await request(server, "/tui/select-session", "POST", { sessionID: "ses_missing" })).status).toBe(404)
+    controller.abort()
+
+    submitTuiRequest({ path: "/session", body: { id: "ses_test" } })
+    const pending = await request(server, "/tui/control/next")
+    expect(pending.status).toBe(200)
+    expect(await pending.json()).toEqual({ path: "/session", body: { id: "ses_test" } })
+
+    const controlResponse = await request(server, "/tui/control/response", "POST", { ok: true })
+    expect(await controlResponse.json()).toBe(true)
+    expect(await nextTuiResponse()).toEqual({ ok: true })
   })
 })

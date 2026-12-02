@@ -5,6 +5,9 @@ import { join, relative, resolve } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { listAgents, resolveAgent } from "./agents"
 import { authUrl, clear as clearAuthSession, load as loadAuthSession, sessionFile } from "./auth"
+import { hasProviderAuth, parseProviderAuth, providerAuthRemove, providerAuthSet } from "./provider-auth"
+import { nextTuiRequest, submitTuiResponse } from "./tui-control"
+import { decodeV2Cursor, encodeV2Cursor, messagesV2, paginateByCursor, sessionInfoV2 } from "./v2"
 import { deniedPath, readFileBounded, SafeError, validateReadTarget } from "./fsafe"
 import { openGate, type Gate } from "./gate"
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, sniffImageMime, type ImageAttachment } from "./image"
@@ -139,7 +142,7 @@ function parseLimit(raw: string | null, fallback: number, max: number): number {
   return Math.min(value, max)
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
+async function readJsonValue(request: Request): Promise<unknown> {
   const declared = Number(request.headers.get("content-length"))
   if (Number.isSafeInteger(declared) && declared > MAX_BODY_BYTES) {
     throw new ServerError(413, "body_too_large", "요청 본문이 너무 크다")
@@ -149,16 +152,36 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
     throw new ServerError(413, "body_too_large", "요청 본문이 너무 크다")
   }
   if (!text.trim()) return {}
-  let raw: unknown
   try {
-    raw = JSON.parse(text)
+    return JSON.parse(text) as unknown
   } catch {
     throw new ServerError(400, "invalid_json", "요청 본문이 올바른 JSON이 아니다")
   }
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  const raw = await readJsonValue(request)
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ServerError(400, "invalid_body", "요청 본문은 JSON 객체여야 한다")
   }
   return raw as Record<string, unknown>
+}
+
+// upstream croakcode 의 execute-command 별칭 표와 같다. 모르는 명령은 undefined 로 보낸다.
+const TUI_COMMAND_ALIASES: Record<string, string> = {
+  session_new: "session.new",
+  session_share: "session.share",
+  session_interrupt: "session.interrupt",
+  session_compact: "session.compact",
+  messages_page_up: "session.page.up",
+  messages_page_down: "session.page.down",
+  messages_line_up: "session.line.up",
+  messages_line_down: "session.line.down",
+  messages_half_page_up: "session.half.page.up",
+  messages_half_page_down: "session.half.page.down",
+  messages_first: "session.first",
+  messages_last: "session.last",
+  agent_cycle: "agent.cycle",
 }
 
 function decodePart(raw: string): string {
@@ -395,6 +418,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       return null
     }
   }
+  // 모델 호출은 croak-gate 세션을 쓰지만, `/auth/:id`로 저장한 자격 증명도 enabled로 본다.
+  const providerEnabled = () => Boolean(authSession()) || hasProviderAuth(providerID)
   const providerModels = async (): Promise<Record<string, Record<string, unknown>>> => {
     try {
       const { models } = await listModels(gate ?? openGate())
@@ -427,7 +452,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
     return {
       all: [info],
       default: Object.keys(models).length > 0 ? { [providerID]: Object.keys(models)[0] } : {},
-      connected: authSession() ? [providerID] : [],
+      connected: providerEnabled() ? [providerID] : [],
     }
   }
 
@@ -648,8 +673,16 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               "/tui/clear-prompt",
               "/tui/execute-command",
               "/tui/show-toast",
+              "/tui/publish",
+              "/tui/select-session",
+              "/tui/open-help",
+              "/tui/open-sessions",
+              "/tui/open-themes",
+              "/tui/open-models",
               "/tui/control/next",
               "/tui/control/response",
+              "/auth/:providerID",
+              "/provider/:id/oauth/authorize",
               "/api/session",
               "/api/session/:id/prompt",
               "/api/session/:id/message",
@@ -787,13 +820,26 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             throw new ServerError(404, "provider_not_found", `공급자를 찾을 수 없다: ${id}`)
           }
           if (request.method === "PUT") {
-            throw new ServerError(
-              400,
-              "provider_auth_unsupported",
-              "croak-gate API 키는 서버 API로 저장하지 않는다. `croakcode auth login`을 써라",
-            )
+            const body = await readJson(request)
+            let info: ReturnType<typeof parseProviderAuth>
+            try {
+              info = parseProviderAuth(body)
+            } catch (error) {
+              throw new ServerError(400, "provider_auth_invalid", (error as Error).message)
+            }
+            try {
+              providerAuthSet(id, info)
+            } catch (error) {
+              throw new ServerError(500, "provider_auth_write_failed", (error as Error).message)
+            }
+            return respond(true)
           }
           if (request.method === "DELETE") {
+            try {
+              providerAuthRemove(id)
+            } catch (error) {
+              throw new ServerError(500, "provider_auth_write_failed", (error as Error).message)
+            }
             clearAuthSession()
             return respond(true)
           }
@@ -875,7 +921,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             all.map((provider) => ({
               id: provider.id,
               name: provider.name,
-              enabled: authSession() ? { via: "account", service: "croak-gate" } : false,
+              enabled: providerEnabled() ? { via: "account", service: "croak-gate" } : false,
               env: provider.env,
               endpoint: { type: "unknown" },
               options: provider.options,
@@ -890,7 +936,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           return respond({
             id: providerID,
             name: "croak-gate",
-            enabled: authSession() ? { via: "account", service: "croak-gate" } : false,
+            enabled: providerEnabled() ? { via: "account", service: "croak-gate" } : false,
             env: [],
             endpoint: { type: "unknown" },
             options: { baseURL: authUrl() ?? "croak-gate" },
@@ -898,19 +944,55 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         }
 
         if (path === "/api/session" && request.method === "GET") {
+          const hasCursor = url.searchParams.has("cursor")
+          const hasFilter = ["order", "path", "directory", "search", "roots", "start", "workspace"].some((key) =>
+            url.searchParams.has(key),
+          )
+          if (hasCursor && hasFilter) {
+            throw new ServerError(400, "invalid_cursor", "cursor 는 order·필터와 함께 쓸 수 없다")
+          }
+          const rawCursor = url.searchParams.get("cursor")
+          const cursor = rawCursor === null ? null : decodeV2Cursor(rawCursor)
+          if (rawCursor !== null && !cursor) throw new ServerError(400, "invalid_cursor", "cursor 가 올바르지 않다")
           const limit = parseLimit(url.searchParams.get("limit"), 50, MAX_LIST_LIMIT)
-          const order = url.searchParams.get("order") === "asc" ? "asc" : "desc"
+          const order = cursor?.order ?? (url.searchParams.get("order") === "asc" ? "asc" : "desc")
           const search = (url.searchParams.get("search") ?? "").trim().toLowerCase()
-          const directory = url.searchParams.get("path") ?? ""
-          const items: Array<Record<string, unknown>> = []
+          const directory = url.searchParams.get("path") ?? url.searchParams.get("directory") ?? ""
+          const rootsParam = url.searchParams.get("roots")
+          const roots = rootsParam === "true" || rootsParam === "1"
+          const startParam = url.searchParams.get("start")
+          const start = startParam === null ? undefined : Number(startParam)
+          if (start !== undefined && (!Number.isFinite(start) || start < 0)) {
+            throw new ServerError(400, "invalid_request", "start 는 0 이상의 숫자여야 한다")
+          }
+          const items: Array<{ id: string; time: { updated: number } } & Record<string, unknown>> = []
           for (const row of listHistory(MAX_LIST_LIMIT * 5)) {
             if (directory && resolve(row.cwd) !== resolve(cwd, directory)) continue
-            if (search && !`${row.id} ${row.cwd}`.toLowerCase().includes(search)) continue
-            const info = exportHistoryV2(row.id)?.info
-            if (info) items.push(info)
+            if (roots && row.parentId) continue
+            if (start !== undefined && row.updatedAt < start) continue
+            const info = sessionInfoV2(row.id)
+            if (!info) continue
+            if (search && !String(info.title ?? "").toLowerCase().includes(search)) continue
+            const time = info.time as { created: number; updated: number }
+            items.push({ ...info, id: row.id, time })
           }
-          if (order === "asc") items.reverse()
-          return respond({ items: items.slice(0, limit), cursor: {} })
+          items.sort((a, b) =>
+            order === "asc"
+              ? a.time.updated - b.time.updated || a.id.localeCompare(b.id)
+              : b.time.updated - a.time.updated || b.id.localeCompare(a.id),
+          )
+          const page = paginateByCursor(items, cursor, limit)
+          const first = page[0]
+          const last = page.at(-1)
+          return respond({
+            items: page,
+            cursor: {
+              ...(first
+                ? { previous: encodeV2Cursor({ id: first.id, time: first.time.updated }, order, "previous") }
+                : {}),
+              ...(last ? { next: encodeV2Cursor({ id: last.id, time: last.time.updated }, order, "next") } : {}),
+            },
+          })
         }
 
         const v2Session = /^\/api\/session\/([^/]+)\/(prompt|message|context|wait|compact)$/.exec(path)
@@ -919,12 +1001,34 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           const action = v2Session[2]
           if (action === "message" || action === "context") {
             if (request.method !== "GET") return fail(405, "method_not_allowed", "GET 만 허용된다")
+            const messages = messagesV2(id)
+            if (!messages) throw new ServerError(404, "history_not_found", `세션을 찾을 수 없다: ${id}`)
+            if (action === "context") return respond(messages)
+            const hasCursor = url.searchParams.has("cursor")
+            const orderParam = url.searchParams.get("order")
+            if (hasCursor && orderParam !== null) {
+              throw new ServerError(400, "invalid_cursor", "cursor 는 order 와 함께 쓸 수 없다")
+            }
+            const rawCursor = url.searchParams.get("cursor")
+            const cursor = rawCursor === null ? null : decodeV2Cursor(rawCursor)
+            if (rawCursor !== null && !cursor) throw new ServerError(400, "invalid_cursor", "cursor 가 올바르지 않다")
             const limit = parseLimit(url.searchParams.get("limit"), 50, MAX_LIST_LIMIT * 5)
-            const order = url.searchParams.get("order") === "asc" ? "asc" : "desc"
-            const messages = historyMessages(id)
-            const ordered = order === "asc" ? messages : [...messages].reverse()
-            const items = ordered.slice(0, limit)
-            return respond(action === "context" ? (order === "asc" ? items : items.reverse()) : { items, cursor: {} })
+            const order = cursor?.order ?? (orderParam === "asc" ? "asc" : "desc")
+            const ordered = (
+              order === "asc" ? messages : [...messages].reverse()
+            ) as Array<{ id: string; time: { created: number } } & Record<string, unknown>>
+            const page = paginateByCursor(ordered, cursor, limit)
+            const first = page[0]
+            const last = page.at(-1)
+            return respond({
+              items: page,
+              cursor: {
+                ...(first
+                  ? { previous: encodeV2Cursor({ id: first.id, time: first.time.created }, order, "previous") }
+                  : {}),
+                ...(last ? { next: encodeV2Cursor({ id: last.id, time: last.time.created }, order, "next") } : {}),
+              },
+            })
           }
           if (request.method !== "POST") return fail(405, "method_not_allowed", "POST 만 허용된다")
           if (action === "wait") {
@@ -955,16 +1059,112 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           if (Buffer.byteLength(text, "utf8") > MAX_PROMPT_BYTES) {
             throw new ServerError(413, "prompt_too_large", "프롬프트가 너무 크다")
           }
-          const created = await startRun(id, { text, images: [] }, body)
-          return respond(created.at(-1) ?? null)
+          await startRun(id, { text, images: [] }, body)
+          const projected = messagesV2(id) ?? []
+          const user = [...projected].reverse().find((message) => message.type === "user")
+          return respond(user ?? null)
         }
 
-        const tuiAction = /^\/tui\/(append-prompt|submit-prompt|clear-prompt|execute-command|show-toast|publish|select-session|open-help|open-sessions|open-themes|open-models|control\/response)$/.exec(
-          path,
-        )
-        if (tuiAction && request.method === "POST") return respond(false)
         if (path === "/tui/control/next" && request.method === "GET") {
-          return withCors(new Response(null, { status: 204 }), origin, cors)
+          try {
+            return respond(await nextTuiRequest(request.signal))
+          } catch (error) {
+            if ((error as Error).name === "AbortError") return withCors(new Response(null, { status: 204 }), origin, cors)
+            throw error
+          }
+        }
+        if (path === "/tui/control/response" && request.method === "POST") {
+          submitTuiResponse(await readJsonValue(request))
+          return respond(true)
+        }
+
+        const tuiAction =
+          /^\/tui\/(append-prompt|submit-prompt|clear-prompt|execute-command|show-toast|publish|select-session|open-help|open-sessions|open-themes|open-models)$/.exec(
+            path,
+          )
+        if (tuiAction && request.method === "POST") {
+          const action = tuiAction[1] as string
+          const body = await readJson(request)
+          const textField = (record: Record<string, unknown>, field: string): string => {
+            const value = record[field]
+            if (typeof value !== "string" || value.length === 0) {
+              throw new ServerError(400, "tui_payload_invalid", `${field} 가 필요하다`)
+            }
+            return value
+          }
+          const toastPayload = (record: Record<string, unknown>): Record<string, unknown> => {
+            const variant = record.variant
+            if (variant !== "info" && variant !== "success" && variant !== "warning" && variant !== "error") {
+              throw new ServerError(400, "tui_payload_invalid", "variant 가 올바르지 않다")
+            }
+            const duration = record.duration
+            if (duration !== undefined && (typeof duration !== "number" || !Number.isInteger(duration) || duration < 1)) {
+              throw new ServerError(400, "tui_payload_invalid", "duration 이 올바르지 않다")
+            }
+            return {
+              message: textField(record, "message"),
+              variant,
+              duration: duration ?? 5000,
+              ...(typeof record.title === "string" ? { title: record.title } : {}),
+            }
+          }
+          switch (action) {
+            case "append-prompt":
+              publish("tui.prompt.append", { text: textField(body, "text") })
+              break
+            case "submit-prompt":
+              publish("tui.command.execute", { command: "prompt.submit" })
+              break
+            case "clear-prompt":
+              publish("tui.command.execute", { command: "prompt.clear" })
+              break
+            case "open-help":
+              publish("tui.command.execute", { command: "help.show" })
+              break
+            case "open-sessions":
+            case "open-themes":
+              publish("tui.command.execute", { command: "session.list" })
+              break
+            case "open-models":
+              publish("tui.command.execute", { command: "model.list" })
+              break
+            case "execute-command":
+              publish("tui.command.execute", { command: TUI_COMMAND_ALIASES[textField(body, "command")] })
+              break
+            case "show-toast":
+              publish("tui.toast.show", toastPayload(body))
+              break
+            case "publish": {
+              const type = textField(body, "type")
+              const raw = body.properties
+              if (raw !== undefined && (typeof raw !== "object" || raw === null || Array.isArray(raw))) {
+                throw new ServerError(400, "tui_payload_invalid", "properties 는 객체여야 한다")
+              }
+              const properties = (raw as Record<string, unknown> | undefined) ?? {}
+              if (type === "tui.prompt.append") publish(type, { text: textField(properties, "text") })
+              else if (type === "tui.command.execute")
+                publish(type, { command: textField(properties, "command") })
+              else if (type === "tui.toast.show") publish(type, toastPayload(properties))
+              else if (type === "tui.session.select") {
+                const sessionID = textField(properties, "sessionID")
+                if (!sessionID.startsWith("ses")) {
+                  throw new ServerError(400, "tui_payload_invalid", "sessionID 가 올바르지 않다")
+                }
+                publish(type, { sessionID })
+              } else throw new ServerError(400, "tui_payload_invalid", `알 수 없는 TUI 이벤트다: ${type}`)
+              break
+            }
+            case "select-session": {
+              const sessionID = textField(body, "sessionID")
+              if (!sessionID.startsWith("ses")) {
+                throw new ServerError(400, "tui_payload_invalid", "sessionID 가 올바르지 않다")
+              }
+              historyInfo(sessionID)
+              publish("tui.session.select", { sessionID })
+              break
+            }
+          }
+          return respond(true)
         }
 
         if (path === "/session" && request.method === "GET") {
