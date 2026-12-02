@@ -247,7 +247,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 | 부분 | 토큰·비용 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 515 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass | next 530 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
