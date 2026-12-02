@@ -464,6 +464,16 @@ describe("croakcode-next cli", () => {
     expect(result.stdout).toContain("사용법")
   })
 
+  test("acp 는 initialize 요청에 응답하고 stdin EOF로 종료한다", async () => {
+    const workspace = makeWorkspace()
+    const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } })
+    const result = await runCli(workspace, ["acp"], { input: request + "\n" })
+    expect(result.code).toBe(0)
+    const response = JSON.parse(result.stdout.trim()) as { id: number; result?: { protocolVersion?: number } }
+    expect(response.id).toBe(1)
+    expect(response.result?.protocolVersion).toBe(1)
+  })
+
   test("--version 은 인증 없이 버전을 출력한다", async () => {
     const workspace = makeWorkspace()
     const result = await runCli(workspace, ["--version"])

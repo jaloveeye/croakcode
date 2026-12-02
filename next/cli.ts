@@ -40,6 +40,7 @@ import { loadSettings } from "./settings"
 import { discoverSkills } from "./skills"
 import { startServer, type ServeHandle } from "./server"
 import { AttachError, createRemoteSession } from "./attach"
+import { AcpError, runAcp } from "./acp"
 
 const USAGE = `사용법: croakcode-next <command> [args]
 
@@ -86,6 +87,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
   web [--port <n>] [--hostname <주소>] [--cors <origin,...>] [--no-open]
                             브라우저용 웹 UI와 API 서버를 연다
                              --no-open 은 브라우저 자동 실행을 끈다
+  acp [--cwd <경로>]
+                            ACP(Agent Client Protocol) 서버를 stdio로 연다
+    --cwd <경로>             작업 디렉터리 (기본: 현재 디렉터리)
   attach <url> [--session <id>|--continue] [--fork]
                             실행 중인 서버의 세션에 붙는다
     --dir, -d <경로>         서버 작업 디렉터리
@@ -229,7 +233,7 @@ function firstUserMessage(filename: string, prompt: string): string {
 
 function safeErrorReason(error: unknown): string {
   if (error instanceof CliError) return `${error.code}: ${error.message}`
-  if (error instanceof SessionError || error instanceof PeerError || error instanceof AttachError) {
+  if (error instanceof SessionError || error instanceof PeerError || error instanceof AttachError || error instanceof AcpError) {
     return `${error.code}: ${error.message}`
   }
   const code = (error as { code?: unknown } | null)?.code
@@ -821,7 +825,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve web attach debug completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models export import agent stats db serve web acp attach debug completion send"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -1440,6 +1444,47 @@ async function commandAttach(argv: string[]): Promise<void> {
   tui.close()
 }
 
+type AcpArgs = {
+  cwd: string
+}
+
+function parseAcpArgs(argv: string[]): AcpArgs {
+  let cwd = process.cwd()
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] as string
+    if (arg === "--cwd") {
+      const value = argv[++index]
+      if (!value) fail("usage", "--cwd 뒤에 경로가 필요하다")
+      cwd = value
+    } else if (arg.startsWith("--cwd=")) {
+      const value = arg.slice("--cwd=".length)
+      if (!value) fail("usage", "--cwd 뒤에 경로가 필요하다")
+      cwd = value
+    } else if (arg === "--print-logs" || arg === "--dangerously-skip-permissions") {
+      // 프로토콜 로그를 stdout에 섞지 않는다. 인자는 받기만 한다.
+    } else if (arg === "--port" || arg === "--hostname") {
+      // 업스트림 호환 인자. next/ ACP는 내부 HTTP 서버를 열지 않는다.
+      if (argv[++index] === undefined) fail("usage", `${arg} 뒤에 값이 필요하다`)
+    } else if (arg.startsWith("--port=") || arg.startsWith("--hostname=")) {
+      // 호환 인자.
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  return { cwd: resolve(cwd) }
+}
+
+async function commandAcp(argv: string[]): Promise<void> {
+  const args = parseAcpArgs(argv)
+  process.env.CROAKCODE_CLIENT = "acp"
+  await runAcp({
+    cwd: args.cwd,
+    version: VERSION,
+    input: process.stdin,
+    output: process.stdout,
+  })
+}
+
 async function commandSend(): Promise<void> {
   fail("usage", "메시지 보내기는 세션 안에서 /send 로 수행한다. 세션을 열려면 session 명령을 사용하라")
 }
@@ -1519,6 +1564,8 @@ function main(argv: string[]): void | Promise<void> {
       return commandServe(rest)
     case "web":
       return commandWeb(rest)
+    case "acp":
+      return commandAcp(rest)
     case "attach":
       return commandAttach(rest)
     case "debug":

@@ -30,7 +30,7 @@
 | 기존 슬래시 명령 | `upstream/packages/opencode/src/command/index.ts` (`init`, `review` + `.croakcode/command/*.md`) |
 | 기존 TUI 기능 | `upstream/packages/opencode/src/cli/cmd/tui/routes/session/index.tsx`, `.../component/prompt/index.tsx` |
 | 기존 resume/run 옵션 | `upstream/packages/opencode/src/cli/cmd/resume.ts`, `.../run.ts` |
-| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/server.ts`, `next/web.ts`, `next/attach.ts`, `next/agents.ts`, `next/chat.ts`, `next/commands.ts`, `next/lsp.ts`, `next/mcp.ts`, `next/plugins.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
+| `next/` 기능 | `next/cli.ts`, `next/session.ts`, `next/server.ts`, `next/web.ts`, `next/attach.ts`, `next/acp.ts`, `next/agents.ts`, `next/chat.ts`, `next/commands.ts`, `next/lsp.ts`, `next/mcp.ts`, `next/plugins.ts`, `next/tui.ts`, `next/store.ts`, `next/scan.ts` |
 
 ## 1. CLI 명령
 
@@ -42,6 +42,7 @@
 | `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB가 있으면 새 세션·메시지를 자동 mirror, `CROAKCODE_LEGACY_WRITE=0`이면 끔) | ✅ |
 | `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async·todo·fork, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
 | `web` | `web [--port <n>] [--hostname <주소>] [--cors <origin,...>] [--no-open]` — 세션 목록·메시지 조회·프롬프트 전송을 제공하는 자체 포함 웹 UI와 API 서버, 브라우저 자동 실행 | △ |
+| `acp` | `acp [--cwd <경로>]` — stdio ndjson JSON-RPC ACP 서버. `initialize`·`session/new/load/resume/list/prompt/cancel/close/fork/set_model`, 이력 재생·이미지/embedded resource 프롬프트 | △ |
 | `attach` | `attach <url> [--session <id>\|--continue] [--fork] [--dir <경로>] [--password <암호>] [--username <이름>] [--tui\|--no-tui]` — 실행 중인 서버 세션에 TUI/REPL로 붙고, 이력·프롬프트·세션 전환·목록·포크·todo·상태를 원격 API로 다룬다 | △ |
 | `export`, `import` | `export [id] [--sanitize] [--format v1\|v2]`, `import <file\|url>` (next/ JSON + upstream v2, 공유 URL; 중복 id는 거부) | △ |
 | `models` | `models [--format table\|json]` — `GET /v1/croak/models`의 별칭·화면 이름·추론 수준·한도, 실패 시 마지막 캐시 | ✅ |
@@ -49,7 +50,7 @@
 | `agent`, `mcp`, `plugin`, `db` | `agent list`, `db path/migrate/<query>`, 세션 `/mcp`·`/plugins` (MCP 서버 도구·리소스·프롬프트, 플러그인 로딩) | △ |
 | `github`, `pr` | 없음 | ✗ |
 | `debug` | `debug paths/info/config/startup/skill`, `debug agent <역할>` (인증 없이 경로·환경·설정 요약·시작 시간·스킬/에이전트 정의 JSON) | △ |
-| `upgrade`, `uninstall`, `generate`, `console`, `acp` | 없음 | ✗ |
+| `upgrade`, `uninstall`, `generate`, `console` | 없음 | ✗ |
 | `stats` | `stats [--days <n>] [--json]` (세션/메시지 집계, 토큰·비용 없음) | △ |
 | (completion) | `completion [bash\|zsh\|fish]` (정적 명령 목록) | △ |
 | — | `sessions`(세션 목록), 세션 내부 `/send`(신규) | ＋ 신규 |
@@ -318,6 +319,13 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 빌드나 CDN 없이 `next/web.ts`에 포함되며, 기본 브라우저를 `xdg-open`으로 연다(`--no-open` 또는 헤드리스
 환경에서는 URL만 출력). 실행 중단(`abort`)·공유 업로드는 아직 지원하지 않는다.
 
+`acp`는 에디터·IDE가 쓰는 ACP(Agent Client Protocol) 서버를 stdio ndjson JSON-RPC로 연다. `initialize`는
+load/list/fork/resume/close 세션 기능과 이미지·embedded context 프롬프트를 알리고, `session/new`는 next/ 이력
+DB에 세션을 만든 뒤 첫 프롬프트에서 지연 시작한다. `session/prompt`는 텍스트·이미지·resource를 기존 세션
+어댑터로 보내고 assistant 메시지를 `session/update` 청크로 돌려준다. `session/load`는 저장 이력을
+`user_message_chunk`/`agent_message_chunk`로 재생하며, `session/list`·`session/fork`·`session/close`·
+`session/set_model`을 지원한다. 도구 호출은 기존 게이트 정책을 그대로 따르고, ACP 권한 요청 UI는 아직 없다.
+
 `attach`는 실행 중인 서버의 세션에 붙는다. TTY에서는 기존 TUI를 원격 어댑터로 구동하고, 비TTY에서는 라인
 REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 세션을 이어가며, 인자가 없으면 새 세션을 만든다.
 `--fork`는 `--session`/`--continue`와 함께 쓸 때 원본을 보존한 복제 세션에 붙는다. Basic 인증은
@@ -332,7 +340,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **473 pass / 0 fail** | next CLI·store·export v2/공유 URL import·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP·web UI·attach 원격 세션·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **481 pass / 0 fail** | next CLI·store·export v2/공유 URL import·fsafe·gate permit·scan·shell·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·정책·에이전트·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP·web UI·attach 원격 세션·ACP 서버·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** | 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -367,8 +375,8 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
    permission.ask/command/tool 훅, experimental.compacting/autocontinue, 플러그인 도구, config 모델 목록 반영) 완료.
 7. **CLI 명령 전반**: `session list/delete`, `export`/`import`(next/ JSON + upstream v2 + 공유 URL),
    `agent list`, `models`, `stats`, `db`, `completion` 완료. MCP 서버 일반화와 `.croakcode` 플러그인 로딩도 완료.
-   `debug paths/info/config/startup/skill`·`debug agent`, `serve` 헤드리스 HTTP API, 자체 포함 `web` UI, 원격 `attach`까지 완료.
-   남음: `acp`, `providers`, `github`/`pr`, `upgrade`/`uninstall`/`generate`/`console`, `serve`의 실행 중단·공유.
+   `debug paths/info/config/startup/skill`·`debug agent`, `serve` 헤드리스 HTTP API, 자체 포함 `web` UI, 원격 `attach`, stdio `acp`까지 완료.
+   남음: `providers`, `github`/`pr`, `upgrade`/`uninstall`/`generate`/`console`, `serve`의 실행 중단·공유.
 
 대안: `next/`를 `upstream/`에 통합해 세션 메시징·TUI 기능만 기존 코어에 얹는 경로.
 이 경우 "동일 사용성"은 자연히 확보되고, `next/` 신규 기능은 이식 대상이 된다.
