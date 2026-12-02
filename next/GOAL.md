@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-02 |
 | 기준 커밋 | `0f5a8eb` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 530 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 533 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -116,7 +116,7 @@
 | `plugin` | 없음(로더만) | 없음 | `plugin <module>` 설치 CLI 없음 |
 | `db` | `db path/migrate/query` | 부분~동등 | 읽기 전용 쿼리 |
 | `export` / `import` | `export` / `import` | 부분~동등 | v1/v2/공유 URL 지원, 세부 옵션 차이 |
-| `stats` | `stats` | 부분 | 토큰·비용·도구·모델·프로젝트별 집계 없음 |
+| `stats` | `stats` | 부분~동등 | 프로젝트별 집계 없음 |
 | `debug` | `debug paths/info/config/startup/skill/agent` | 부분 | 일부 진단만 |
 | `completion` | `completion` | 부분 | 정적 목록 |
 | `pr` | `pr` | 부분 | 체크아웃·세션 시작은 가능 |
@@ -244,10 +244,10 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 | 바이너리 | `croakcode` (upstream release) | `croakcode-next` | 없음 | 기존 배포 대체 아님 |
 | upgrade/uninstall | 있음 | 없음 | 없음 | 업그레이드·제거 경로 없음 |
 | generate/console | 있음 | 없음 | 없음 | SDK 생성·계정 콘솔 없음 |
-| stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 | 부분 | 토큰·비용 없음 |
+| stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별 | 부분~동등 | 프로젝트별 집계 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 530 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass | next 533 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -279,7 +279,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 - [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, `$EDITOR`, `!` 셸 모드, 메시지 액션
 - [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
 - [ ] CLI: `mcp`, `plugin`, `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
-- [ ] GitHub: App 토큰 교환·코멘트/PR 게시. `stats`: 토큰·비용·도구·모델별
+- [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. 프로젝트별 집계는 남음
+- [ ] GitHub: App 토큰 교환·코멘트/PR 게시
 - [ ] 확장: 플러그인 훅 전체, 스킬의 슬래시 명령 등록, config 기반 명령
 
 ### P2 — 정리/배포
@@ -301,6 +302,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문도 들어갔지
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-02 | stats | `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 `model`/`usage`/`cost`를 저장하고 `stats`·`stats --json`이 합산. 서버 요청 직렬화에서 통계 메타데이터를 제외(`next/chat.ts`) | `bun run test:next` 533 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | `0f5a8eb` | P0 서버 API 마감: `/auth/:id` PUT/DELETE와 `~/.config/croak/auth.json` 저장(`next/provider-auth.ts`), `/tui/*` 인프로세스 제어 큐·SSE 이벤트 발행(`next/tui-control.ts`), v2 세션/메시지/모델을 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션 적용(`next/v2.ts`), 이를 `next/server.ts`에 연결 | `bun run test:next` 530 pass / 0 fail, `bun run build:next` 통과 |
 | 2026-12-02 | `fe58725` | 최초 작성: 실행 모델·도구·CLI·슬래시·세션·TUI·서버·인증·확장·배포 현황과 P0/P1/P2 로드맵 정리 | 문서 기록 기준 next 481 pass, 루트 179 pass, e2e TUI 통과(이 문서 작성 시 재실행하지 않음) |
 | 2026-12-02 | `92f83ea` | P0: `opencode.json` `permission`/`command` 연결(규칙 별칭·와일드카드·apply_patch 경로 추출, deny/ask/allow), 설정 명령 우선순위, 서버 SSE `/event`·파일/검색·공급자 조회/인증 삭제·TUI 제어·v2 세션/모델/공급자 경로와 세션 이벤트 발행. 공급자/모델은 gate 단일 공급자 범위와 추론 수준(variant) 지원을 문서화. 코드: `next/permissions.ts`, `next/config.ts`, `next/commands.ts`, `next/session.ts`, `next/server.ts` | `bun run test:next` 530 pass / 0 fail, `bun run build:next` 통과 |

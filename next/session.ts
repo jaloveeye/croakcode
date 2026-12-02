@@ -961,6 +961,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     baseURL: process.env.LITELLM_BASE_URL,
     connection: "gate",
     onEvent: (event) => runEvent(plugins, event),
+    costFor: (usage, model) => estimateCost(usage, modelCost(model)),
   })
 
   const renderInbound = (message: InboundMessage) => {

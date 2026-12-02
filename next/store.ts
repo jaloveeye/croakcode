@@ -1153,9 +1153,39 @@ export type HistoryStats = {
   runs: number
   sessionsByStatus: Record<string, number>
   sessionsByAgent: Record<string, number>
+  /** 저장된 assistant 메시지의 토큰 합계. total 은 input + output 이다. */
+  tokens: {
+    input: number
+    output: number
+    reasoning: number
+    cacheRead: number
+    cacheWrite: number
+    total: number
+  }
+  /** 저장된 assistant 메시지의 USD 비용 합계. */
+  cost: number
+  /** assistant 메시지의 tool_calls 이름별 호출 수. */
+  tools: Record<string, number>
+  /** 모델 별칭별 assistant 메시지 수·토큰·비용. */
+  models: Record<string, { messages: number; tokens: number; cost: number }>
   earliest: number | null
   latest: number | null
   days: number | null
+}
+
+/** 이력 JSON 한 건에서 토큰/도구/모델 집계에 필요한 값만 안전하게 읽는다. */
+function usageOf(body: Record<string, unknown>): { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number } {
+  const raw = isRecord(body.usage) ? body.usage : {}
+  const cache = isRecord(raw.cache) ? raw.cache : {}
+  const num = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0
+  return {
+    input: num(raw.input),
+    output: num(raw.output),
+    reasoning: num(raw.reasoning),
+    cacheRead: num(cache.read),
+    cacheWrite: num(cache.write),
+  }
 }
 
 /** next/ DB의 세션/메시지 집계. days를 주면 최근 N일만 센다. */
@@ -1196,6 +1226,51 @@ export function statsHistory(days?: number): HistoryStats {
     ).n
     const statuses: Record<string, number> = {}
     const agents: Record<string, number> = {}
+    const tools: Record<string, number> = {}
+    const models: Record<string, { messages: number; tokens: number; cost: number }> = {}
+    const tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    let cost = 0
+    const bodies = db
+      .query(
+        `SELECT m.body AS body FROM messages m
+           JOIN sessions s ON s.id = m.session_id
+          WHERE s.kind IN ('session', 'run') AND s.updated_at >= ?`,
+      )
+      .all(cutoff) as Array<{ body: string }>
+    for (const row of bodies) {
+      let body: Record<string, unknown>
+      try {
+        const parsed: unknown = JSON.parse(row.body)
+        if (!isRecord(parsed)) continue
+        body = parsed
+      } catch {
+        continue
+      }
+      if (body.role !== "assistant") continue
+      const usage = usageOf(body)
+      tokens.input += usage.input
+      tokens.output += usage.output
+      tokens.reasoning += usage.reasoning
+      tokens.cacheRead += usage.cacheRead
+      tokens.cacheWrite += usage.cacheWrite
+      const messageCost = typeof body.cost === "number" && Number.isFinite(body.cost) && body.cost > 0 ? body.cost : 0
+      cost += messageCost
+      const model = typeof body.model === "string" && body.model.length > 0 ? body.model : null
+      if (model) {
+        const entry = (models[model] ??= { messages: 0, tokens: 0, cost: 0 })
+        entry.messages += 1
+        entry.tokens += usage.input + usage.output
+        entry.cost += messageCost
+      }
+      if (Array.isArray(body.tool_calls)) {
+        for (const call of body.tool_calls) {
+          if (!isRecord(call) || !isRecord(call.function)) continue
+          const name = call.function.name
+          if (typeof name === "string" && name.length > 0) tools[name] = (tools[name] ?? 0) + 1
+        }
+      }
+    }
+    tokens.total = tokens.input + tokens.output
     let runs = 0
     let earliest: number | null = null
     let latest: number | null = null
@@ -1213,6 +1288,10 @@ export function statsHistory(days?: number): HistoryStats {
       runs,
       sessionsByStatus: statuses,
       sessionsByAgent: agents,
+      tokens,
+      cost,
+      tools,
+      models,
       earliest,
       latest,
       days: days ?? null,

@@ -54,7 +54,7 @@
 | `github`, `pr` | `pr <번호> [--branch <이름>] [--no-session] [--agent <역할>] [--model <별칭>]` — `gh pr checkout`, cross-repo 포크 원격·추적, PR 본문 공유 URL import 후 재개. `github install [--path] [--command] [--force] [--stdout]` — 코멘트 트리거 워크플로 생성, `github run [--event] [--event-name] [--prompt] [--mentions] [--dry-run]` — `/croak`·`/oc`·`/opencode` 코멘트를 프롬프트로 실행 | △ GitHub App 토큰 교환·코멘트/PR 게시는 없음 |
 | `debug` | `debug paths/info/config/startup/skill`, `debug agent <역할>` (인증 없이 경로·환경·설정 요약·시작 시간·스킬/에이전트 정의 JSON) | △ |
 | `upgrade`, `uninstall`, `generate`, `console` | 없음 | ✗ |
-| `stats` | `stats [--days <n>] [--json]` (세션/메시지 집계, 토큰·비용 없음) | △ |
+| `stats` | `stats [--days <n>] [--json]` (세션/메시지/역할 + 토큰·비용·도구·모델별 집계, 프로젝트별 없음) | △ |
 | (completion) | `completion [bash\|zsh\|fish]` (정적 명령 목록) | △ |
 | — | `sessions`(세션 목록), 세션 내부 `/send`(신규) | ＋ 신규 |
 | — | (참고) standalone `send` 명령은 의도적 비활성(안내만 출력) | ✗ |
@@ -387,7 +387,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **530 pass / 0 fail** (2026-12-02 재실행) | next CLI·store·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
+| `bun run test:next` | **533 pass / 0 fail** (2026-12-02 재실행) | next CLI·chat wire·store·stats 토큰/비용/도구/모델·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

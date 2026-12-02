@@ -18,6 +18,7 @@ import {
   listHistory,
   loadHistory,
   openDb,
+  statsHistory,
 } from "./store"
 import type { Message } from "./chat"
 
@@ -128,6 +129,47 @@ describe("history store", () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]?.id).toBe(id)
     expect(rows[0]?.messages).toBe(2)
+  })
+
+  test("stats 는 assistant 메시지의 토큰·비용·도구·모델을 집계한다", () => {
+    const store = createHistoryStore(root, undefined, "build")
+    store.persist(msg("user", "해줘"))
+    store.persist({
+      role: "assistant",
+      content: null,
+      model: "croak",
+      usage: { input: 100, output: 20, reasoning: 5, cache: { read: 30, write: 10 } },
+      cost: 0.0015,
+      tool_calls: [
+        { id: "c1", type: "function", function: { name: "bash", arguments: "{}" } },
+        { id: "c2", type: "function", function: { name: "read", arguments: "{}" } },
+      ],
+    })
+    store.persist({
+      role: "assistant",
+      content: "끝",
+      model: "other",
+      usage: { input: 40, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: 0.0005,
+    })
+    store.persist(msg("tool", "ok"))
+    store.setStatus("closed")
+    store.close()
+
+    const stats = statsHistory()
+    expect(stats.messages).toBe(4)
+    expect(stats.tokens).toEqual({
+      input: 140,
+      output: 30,
+      reasoning: 5,
+      cacheRead: 30,
+      cacheWrite: 10,
+      total: 170,
+    })
+    expect(stats.cost).toBeCloseTo(0.002)
+    expect(stats.tools).toEqual({ bash: 1, read: 1 })
+    expect(stats.models.croak).toEqual({ messages: 1, tokens: 120, cost: 0.0015 })
+    expect(stats.models.other).toEqual({ messages: 1, tokens: 50, cost: 0.0005 })
   })
 
   test("이미지 첨부도 이력에 왕복 저장된다", () => {

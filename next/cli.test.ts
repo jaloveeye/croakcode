@@ -1070,10 +1070,22 @@ exit 1
     seedHistory(workspace)
     const result = await runCli(workspace, ["stats", "--json"])
     expect(result.code).toBe(0)
-    const stats = JSON.parse(result.stdout) as { sessions: number; messages: number; sessionsByStatus: Record<string, number> }
+    const stats = JSON.parse(result.stdout) as {
+      sessions: number
+      messages: number
+      sessionsByStatus: Record<string, number>
+      tokens: { total: number }
+      cost: number
+      tools: Record<string, number>
+      models: Record<string, number>
+    }
     expect(stats.sessions).toBe(1)
     expect(stats.messages).toBe(2)
     expect(stats.sessionsByStatus.closed).toBe(1)
+    expect(stats.tokens.total).toBe(0)
+    expect(stats.cost).toBe(0)
+    expect(stats.tools).toEqual({})
+    expect(stats.models).toEqual({})
   })
 
   test("db path/query/migrate 가 동작한다", async () => {

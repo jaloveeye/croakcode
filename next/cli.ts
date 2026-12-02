@@ -942,6 +942,17 @@ function commandStats(argv: string[]): void {
   if (statuses.length > 0) process.stdout.write(`상태 ${statuses.map(([key, value]) => `${key}=${value}`).join(" ")}\n`)
   const agents = Object.entries(stats.sessionsByAgent).sort(([a], [b]) => a.localeCompare(b))
   if (agents.length > 0) process.stdout.write(`역할 ${agents.map(([key, value]) => `${key}=${value}`).join(" ")}\n`)
+  process.stdout.write(
+    `토큰 입력 ${stats.tokens.input}  출력 ${stats.tokens.output}  합계 ${stats.tokens.total}` +
+      `  (추론 ${stats.tokens.reasoning}, 캐시 읽기 ${stats.tokens.cacheRead}, 쓰기 ${stats.tokens.cacheWrite})\n`,
+  )
+  process.stdout.write(`비용 $${stats.cost.toFixed(6)}\n`)
+  const tools = Object.entries(stats.tools).sort(([a], [b]) => a.localeCompare(b))
+  if (tools.length > 0) process.stdout.write(`도구 ${tools.map(([key, value]) => `${key}=${value}`).join(" ")}\n`)
+  const models = Object.entries(stats.models).sort(([a], [b]) => a.localeCompare(b))
+  for (const [model, value] of models) {
+    process.stdout.write(`모델 ${model}  응답 ${value.messages}  토큰 ${value.tokens}  비용 $${value.cost.toFixed(6)}\n`)
+  }
 }
 
 async function commandModels(argv: string[]): Promise<void> {

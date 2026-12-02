@@ -16,6 +16,12 @@ export type Message = {
   images?: ImageAttachment[]
   tool_calls?: Call[]
   tool_call_id?: string
+  /** 이 응답을 만든 모델 별칭. 통계의 모델별 집계에 쓴다. */
+  model?: string
+  /** 이 응답의 토큰 사용량. 통계의 토큰 집계에 쓴다. */
+  usage?: TokenUsage
+  /** 이 응답의 USD 비용. 가격표를 아는 모델이면 채운다. */
+  cost?: number
 }
 
 type WireContentPart =
@@ -25,6 +31,10 @@ type WireContentPart =
 /** 내부 Message 를 OpenAI 호환 요청 본문으로 바꾼다. 이미지는 user content 파트로 펼친다. */
 export function toWireMessage(message: Message): Record<string, unknown> {
   const { images, ...rest } = message
+  // model/usage/cost 는 저장·통계용 메타데이터이므로 서버 요청에는 보내지 않는다.
+  delete rest.model
+  delete rest.usage
+  delete rest.cost
   if (message.role !== "user" || !images?.length) return rest
   const parts: WireContentPart[] = []
   if (typeof message.content === "string" && message.content.length > 0) {
@@ -507,6 +517,9 @@ export async function chatTurn(
       role: "assistant",
       content: result.text.length > 0 ? result.text : null,
       tool_calls: result.calls.length > 0 ? result.calls : undefined,
+      model: modelID,
+      usage: result.usage,
+      ...(plugin?.costFor ? { cost: plugin.costFor(result.usage, modelID) } : {}),
     }
     history.push(assistant)
     if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage }

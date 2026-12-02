@@ -139,6 +139,8 @@ export type ChatPluginContext = {
   message?: unknown
   /** 세션 이벤트를 플러그인 `event` 훅으로 보낸다. */
   onEvent?: (event: PluginEvent) => void | Promise<void>
+  /** 모델/사용량을 USD 비용으로 바꾼다. 이력에 비용을 남겨 stats 집계에 쓴다. */
+  costFor?: (usage: import("./chat").TokenUsage, model: string) => number
 }
 
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/
