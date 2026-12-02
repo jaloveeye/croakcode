@@ -289,6 +289,8 @@ export async function completion(
     plugin?: ChatPluginContext
     /** 첫 스트림 청크가 도착했을 때. step-start 이벤트 타이밍에 쓴다. */
     onFirst?: () => void
+    /** 실행 중단 신호. 요청과 스트림 읽기를 함께 취소한다. */
+    signal?: AbortSignal
   },
 ): Promise<{ text: string; reasoning: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
@@ -314,7 +316,7 @@ export async function completion(
 
   let response: Response
   try {
-    response = await gate.post("/v1/chat/completions", body, ids, TIMEOUT_MS, pluginHeaders)
+    response = await gate.post("/v1/chat/completions", body, ids, TIMEOUT_MS, pluginHeaders, options?.signal)
   } catch (error) {
     const status = (error as { status?: unknown }).status
     if (typeof status === "number") throw httpError(status)
@@ -358,9 +360,13 @@ export async function chatTurn(
   reasoning?: string,
   plugin?: ChatPluginContext,
   parallel?: (call: Call) => boolean,
+  signal?: AbortSignal,
 ): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null }> {
   const history = [...messages]
   let reasoningText = ""
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw new DOMException("aborted", "AbortError")
+  }
   // 마지막 라운드의 사용량이 다음 요청의 맥락 크기에 가장 가깝다.
   let lastUsage: TokenUsage | null = null
   const emit = async (event: PluginEvent) => {
@@ -388,6 +394,7 @@ export async function chatTurn(
     })
   }
   for (let round = 0; round < maxRounds; round++) {
+    throwIfAborted()
     const messageID = `msg_${randomUUID()}`
     const created = Date.now()
     let stepStarted = false
@@ -425,6 +432,7 @@ export async function chatTurn(
       reasoning,
       plugin,
       onFirst,
+      signal,
     })
     if (result.reasoning.trim()) {
       reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning
@@ -480,6 +488,7 @@ export async function chatTurn(
         while (true) {
           const index = next++
           if (index >= parallelCalls.length) return
+          throwIfAborted()
           contents[index] = await execute(parallelCalls[index]!)
         }
       }
@@ -491,6 +500,7 @@ export async function chatTurn(
       }
     } else {
       for (const call of result.calls) {
+        throwIfAborted()
         history.push({ role: "tool", content: await execute(call), tool_call_id: call.id })
       }
     }

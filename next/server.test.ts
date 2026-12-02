@@ -200,6 +200,42 @@ describe("serve API", () => {
     expect(status[id]).toMatchObject({ type: "idle" })
   })
 
+  test("abort 는 실행 중인 프롬프트를 취소하고 true 를 돌려준다", async () => {
+    const hanging: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      post(route, _body, _ids, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("aborted", "AbortError")),
+            { once: true },
+          )
+        })
+      },
+    }
+    const server = await serve({ gate: hanging })
+    const created = await createSession(server)
+    const id = created.id as string
+
+    const pending = request(server, `/session/${id}/message`, "POST", {
+      parts: [{ type: "text", text: "오래 걸리는 작업" }],
+    })
+    await sleep(50)
+    const abort = await request(server, `/session/${id}/abort`, "POST")
+    expect(abort.status).toBe(200)
+    expect(await abort.json()).toBe(true)
+    expect((await pending).status).toBe(200)
+
+    let status: Json = {}
+    for (let i = 0; i < 100; i++) {
+      status = (await (await request(server, "/session/status")).json()) as Json
+      if ((status[id] as Json | undefined)?.type === "idle") break
+      await sleep(25)
+    }
+    expect(status[id]).toMatchObject({ type: "idle" })
+  })
+
   test("fork는 지정한 지점까지만 복제한다", async () => {
     const server = await serve()
     const created = await createSession(server)

@@ -265,6 +265,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   const username = options.username ?? process.env.CROAKCODE_SERVER_USERNAME ?? "croakcode"
   const gate = options.gate
   const active = new Map<string, Promise<Array<Record<string, unknown>>>>()
+  const aborters = new Map<string, () => boolean>()
+  const cancelRequested = new Set<string>()
   const lastErrors = new Map<string, string>()
 
   const output = new Writable({
@@ -307,12 +309,16 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         onReplace: (messages, reason) => store.replace(messages, reason),
         onAgent: (name) => store.setAgent(name),
       })
+      aborters.set(id, () => session?.abort() ?? false)
+      if (cancelRequested.delete(id)) session.abort()
       await session.handleLine(text)
       store.setStatus("idle")
     } catch (error) {
       store.setStatus("error")
       throw error
     } finally {
+      aborters.delete(id)
+      cancelRequested.delete(id)
       if (session) await session.interrupt()
       store.close()
     }
@@ -584,7 +590,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
 
         const abort = /^\/session\/([^/]+)\/abort$/.exec(path)
         if (abort && request.method === "POST") {
-          return fail(501, "abort_unsupported", "실행 중단은 아직 지원하지 않는다")
+          const id = decodePart(abort[1] as string)
+          const stop = aborters.get(id)
+          if (stop) stop()
+          else if (active.has(id)) cancelRequested.add(id)
+          return respond(true)
         }
 
         const session = /^\/session\/([^/]+)$/.exec(path)

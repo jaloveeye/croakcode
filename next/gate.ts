@@ -31,6 +31,8 @@ export type Gate = {
     timeoutMs: number,
     /** 플러그인이 추가한 헤더. 보호 헤더는 mergePluginHeaders가 버린다. */
     headers?: Record<string, string>,
+    /** 사용자가 실행을 중단할 때 요청도 함께 취소한다. */
+    signal?: AbortSignal,
   ): Promise<Response>
   /** 로그인 토큰이 필요한 읽기 요청(모델 목록 등). */
   get?(route: string, timeoutMs: number): Promise<Response>
@@ -233,6 +235,7 @@ export function openGate(): Gate {
     identity: Identity,
     timeoutMs: number,
     headers?: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<Response> => {
     const url = routeUrl(origin, route)
     const token = await freshToken()
@@ -250,7 +253,7 @@ export function openGate(): Gate {
       headers: values,
       body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
     }
     if (ca) init.tls = { ca }
     return await fetch(url, init as RequestInit)

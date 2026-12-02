@@ -318,10 +318,11 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       "  /model [별칭]          모델 조회·변경",
       "  /agent [역할]          에이전트 조회·변경",
       "  /status                세션 상태",
+      "  /abort                 진행 중인 응답 중단",
       "  /dir                   서버 작업 디렉터리",
       "  /help                  이 도움말",
       "  /quit                  연결 종료",
-      "그 밖의 입력은 프롬프트로 보낸다. 이미지·undo/redo/compact/abort는 원격에서 지원하지 않는다.",
+      "그 밖의 입력은 프롬프트로 보낸다. 이미지·undo/redo/compact는 원격에서 지원하지 않는다.",
     ]) {
       emit(line)
     }
@@ -408,6 +409,11 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
         return
       case "status":
         await showStatus()
+        return
+      case "abort":
+        if (!info) throw new AttachError("session_missing", "세션이 선택되지 않았다")
+        await call(`/session/${encodeURIComponent(info.id)}/abort`, { method: "POST" })
+        emit("(중단 요청)")
         return
       case "dir":
         if (info?.directory) emit(info.directory)

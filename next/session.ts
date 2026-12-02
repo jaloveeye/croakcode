@@ -632,6 +632,8 @@ export type Session = {
   stop(): Promise<void>
   /** 외부 신호로 입력을 닫는다. */
   interrupt(): Promise<void>
+  /** 진행 중인 모델 요청만 취소한다(세션은 유지). */
+  abort(): boolean
   /** 테스트용: 한 줄 입력 처리의 결과를 기다린다. */
   handleLine(line: string): Promise<void>
   /** 다음 사용자 메시지에 붙일 이미지를 추가한다. */
@@ -710,6 +712,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let pendingImages: ImageAttachment[] = []
   // /undo 로 잘라낸 이력. 새 대화를 시작하면 비운다.
   const redoStack: Message[][] = []
+  // 진행 중인 모델 요청. /abort·원격 중단·ACP cancel 이 즉시 취소한다.
+  let activeAbort: AbortController | null = null
   let current: InboundMessage | null = null
   let todos: Todo[] = []
   let skills: Skill[] | null = null
@@ -1697,6 +1701,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         undefined,
         pluginContext(child),
         (call) => call.function.name === "task",
+        activeAbort?.signal,
       )
       const text = result.text.trim()
       const firstLine = text.split("\n")[0]?.slice(0, 120) || "(결과 없음)"
@@ -1712,6 +1717,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<void> => {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
     redoStack.length = 0
+    const controller = new AbortController()
+    activeAbort = controller
     inbox.setStatus("busy")
     syncStatus("busy")
     try {
@@ -1740,6 +1747,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         reasoning,
         pluginContext(activeAgent),
         (call) => call.function.name === "task",
+        controller.signal,
       )
       if (result.usage) {
         lastUsage = result.usage
@@ -1759,9 +1767,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (result.reasoning.trim()) emitReasoning(result.reasoning)
       emit(`(나) ${result.text}`)
     } catch (error) {
-      const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
-      emit(`(오류) ${reason}`)
+      if (controller.signal.aborted) emit("(중단됨)")
+      else {
+        const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
+        emit(`(오류) ${reason}`)
+      }
     } finally {
+      if (activeAbort === controller) activeAbort = null
       inbox.setStatus("idle")
       syncStatus("idle")
       await announceIdle()
@@ -2567,6 +2579,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     ]
       .filter(Boolean)
       .join("\n")
+    const controller = new AbortController()
+    activeAbort = controller
     try {
       const compacting = await runSessionCompacting(plugins, { sessionID: inbox.info.id })
       const system = compacting.prompt ?? ["너는 대화 압축기다. 간결한 한국어 요약만 출력한다.", ...compacting.context].join("\n\n")
@@ -2583,6 +2597,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         undefined,
         undefined,
         pluginContext(activeAgent),
+        undefined,
+        controller.signal,
       )
       const summary = result.text.trim().slice(0, 8_000)
       if (!summary) {
@@ -2626,9 +2642,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       )
       emit(`이전 대화 ${older.length}개를 요약하고 최근 ${recent.length}개를 남겼다.`)
     } catch (error) {
-      const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
-      emit(`오류: 대화를 압축하지 못했다: ${reason}`)
+      if (controller.signal.aborted) emit("(중단됨)")
+      else {
+        const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
+        emit(`오류: 대화를 압축하지 못했다: ${reason}`)
+      }
     } finally {
+      if (activeAbort === controller) activeAbort = null
       inbox.setStatus("idle")
       syncStatus("idle")
     }
@@ -2685,6 +2705,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     ].join("\n")
 
     redoStack.length = 0
+    const controller = new AbortController()
+    activeAbort = controller
     inbox.setStatus("busy")
     syncStatus("busy")
     emit(`(명령 위임) /${command.name}: ${child.name}`)
@@ -2703,6 +2725,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         model === activeModel ? (activeReasoning ?? undefined) : undefined,
         pluginContext(child),
         (call) => call.function.name === "task",
+        controller.signal,
       )
       const text = result.text.trim()
       const messages: Message[] = [
@@ -2723,9 +2746,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit(`(명령 완료) /${command.name}: ${firstLine}`)
       if (text) emitBlock(text)
     } catch (error) {
-      const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
-      emit(`오류: /${command.name} 명령을 실행하지 못했다: ${reason}`)
+      if (controller.signal.aborted) emit("(중단됨)")
+      else {
+        const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
+        emit(`오류: /${command.name} 명령을 실행하지 못했다: ${reason}`)
+      }
     } finally {
+      if (activeAbort === controller) activeAbort = null
       inbox.setStatus("idle")
       syncStatus("idle")
       await announceIdle()
@@ -3023,10 +3050,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     },
     // 외부 신호(SIGINT 등)로 입력을 닫아 루프를 끝낸다.
     async interrupt() {
+      activeAbort?.abort()
       lineQueue?.close()
       await shutdown()
       await loop
       await closed
+    },
+    abort() {
+      if (!activeAbort) return false
+      activeAbort.abort()
+      return true
     },
     handleLine,
     attach(images: ImageAttachment[]) {

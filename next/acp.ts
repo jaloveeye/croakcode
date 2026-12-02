@@ -432,9 +432,6 @@ export class AcpServer {
       throw new AcpError(-32603, error instanceof Error ? error.message : String(error))
     } finally {
       this.active.delete(id)
-      if (active.cancelled && state) {
-        state.session = null
-      }
     }
   }
 
@@ -444,10 +441,7 @@ export class AcpServer {
     const active = this.active.get(id)
     if (!active) return {}
     active.cancelled = true
-    const state = this.sessions.get(id)
-    const session = state?.session
-    if (state) state.session = null
-    await session?.interrupt().catch(() => {})
+    await this.sessions.get(id)?.session?.abort()
     return {}
   }
 

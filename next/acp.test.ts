@@ -180,6 +180,38 @@ describe("acp", () => {
     expect(output.messages).toEqual([])
   })
 
+  test("session/cancel 은 진행 중인 프롬프트를 cancelled 로 끝낸다", async () => {
+    const hanging = new AcpServer({
+      cwd: root,
+      version: "test",
+      output,
+      gate: {
+        publicKey: null as unknown as Gate["publicKey"],
+        post(route, _body, _ids, _timeout, _headers, signal) {
+          if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+          return new Promise<Response>((_resolve, reject) => {
+            signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("aborted", "AbortError")),
+              { once: true },
+            )
+          })
+        },
+      },
+    })
+    const created = (await hanging.request("session/new", { cwd: root, mcpServers: [] })) as Json
+    const sessionId = created.sessionId as string
+    const pending = hanging.request("session/prompt", {
+      sessionId,
+      prompt: [{ type: "text", text: "멈추지 않는 작업" }],
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await hanging.request("session/cancel", { sessionId })
+    const result = (await pending) as Json
+    expect(result.stopReason).toBe("cancelled")
+    await hanging.close()
+  })
+
   test("stdin 이 닫히면 runAcp 가 정리되고 끝난다", async () => {
     const { runAcp } = await import("./acp")
     const input = new PassThrough()

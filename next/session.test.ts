@@ -2337,3 +2337,36 @@ rl.on("close", () => process.exit(0))
     expect(out.join("")).toContain("프로젝트 신뢰 필요")
   })
 })
+
+describe("chat abort", () => {
+  test("abort 는 진행 중인 모델 요청을 취소하고 세션을 유지한다", async () => {
+    let aborted = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      post(route, _body, _ids, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              aborted += 1
+              reject(new DOMException("aborted", "AbortError"))
+            },
+            { once: true },
+          )
+        })
+      },
+    }
+    const out: string[] = []
+    const session = await openWith("abort-chat", out, { gate })
+
+    const turn = session.handleLine("오래 걸리는 작업")
+    await sleep(30)
+    expect(session.abort()).toBe(true)
+    await turn
+
+    expect(aborted).toBe(1)
+    expect(out.join("")).toContain("(중단됨)")
+    expect(session.abort()).toBe(false)
+  })
+})

@@ -40,7 +40,7 @@
 | `run` | `run <filename> [prompt]` | △ read 전용 |
 | `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|--session <id>\|--list\|--fork] [--max-count <n>] [--fork [--at <n>]] [--agent <역할>] [--model <별칭>]` (run·기존 croakcode DB 이력 포함) | △ |
 | `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB가 있으면 새 세션·메시지를 자동 mirror, `CROAKCODE_LEGACY_WRITE=0`이면 끔) | ✅ |
-| `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async·todo·fork, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
+| `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async·abort·todo·fork, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
 | `web` | `web [--port <n>] [--hostname <주소>] [--cors <origin,...>] [--no-open]` — 세션 목록·메시지 조회·프롬프트 전송을 제공하는 자체 포함 웹 UI와 API 서버, 브라우저 자동 실행 | △ |
 | `acp` | `acp [--cwd <경로>]` — stdio ndjson JSON-RPC ACP 서버. `initialize`·`session/new/load/resume/list/prompt/cancel/close/fork/set_model`, 이력 재생·이미지/embedded resource 프롬프트 | △ |
 | `attach` | `attach <url> [--session <id>\|--continue] [--fork] [--dir <경로>] [--password <암호>] [--username <이름>] [--tui\|--no-tui]` — 실행 중인 서버 세션에 TUI/REPL로 붙고, 이력·프롬프트·세션 전환·목록·포크·todo·상태를 원격 API로 다룬다 | △ |
@@ -312,26 +312,28 @@ well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·�
 `--port 0`으로 임시 포트를 받을 수 있다. `CROAKCODE_SERVER_PASSWORD`(사용자 이름은
 `CROAKCODE_SERVER_USERNAME`, 기본 `croakcode`)가 있으면 `Authorization: Basic` 또는 `?auth_token=`을
 요구하며 `/global/health`와 루트(`/`) UI만 인증 없이 연다. `POST /session/:id/message`와 `/prompt_async`는 text 파트만
-받고, 프롬프트는 CLI와 같은 8 KiB로 제한한다. 서버가 시작된 cwd 밖 세션 생성은 거부한다.
+받고, 프롬프트는 CLI와 같은 8 KiB로 제한한다. `POST /session/:id/abort`는 실행 중인 모델 요청을 즉시 취소하고
+`true`를 돌려준다. 서버가 시작된 cwd 밖 세션 생성은 거부한다.
 
 `web`은 같은 서버에 자체 포함 웹 UI를 붙인다. 루트(`/`)에서 세션 목록·검색·생성, 메시지/도구 결과 조회,
 프롬프트 전송을 제공하고, 브라우저에는 Basic 인증 정보를 `sessionStorage`로만 보관한다. UI 자산은 외부
 빌드나 CDN 없이 `next/web.ts`에 포함되며, 기본 브라우저를 `xdg-open`으로 연다(`--no-open` 또는 헤드리스
-환경에서는 URL만 출력). 실행 중단(`abort`)·공유 업로드는 아직 지원하지 않는다.
+환경에서는 URL만 출력). 실행 중단은 `POST /session/:id/abort`로 지원하며, 공유 업로드는 아직 지원하지 않는다.
 
 `acp`는 에디터·IDE가 쓰는 ACP(Agent Client Protocol) 서버를 stdio ndjson JSON-RPC로 연다. `initialize`는
 load/list/fork/resume/close 세션 기능과 이미지·embedded context 프롬프트를 알리고, `session/new`는 next/ 이력
 DB에 세션을 만든 뒤 첫 프롬프트에서 지연 시작한다. `session/prompt`는 텍스트·이미지·resource를 기존 세션
 어댑터로 보내고 assistant 메시지를 `session/update` 청크로 돌려준다. `session/load`는 저장 이력을
 `user_message_chunk`/`agent_message_chunk`로 재생하며, `session/list`·`session/fork`·`session/close`·
-`session/set_model`을 지원한다. 도구 호출은 기존 게이트 정책을 그대로 따르고, ACP 권한 요청 UI는 아직 없다.
+`session/set_model`을 지원한다. `session/cancel`은 진행 중인 모델 요청만 취소하고 세션은 유지한다. 도구 호출은
+기존 게이트 정책을 그대로 따르고, ACP 권한 요청 UI는 아직 없다.
 
 `attach`는 실행 중인 서버의 세션에 붙는다. TTY에서는 기존 TUI를 원격 어댑터로 구동하고, 비TTY에서는 라인
 REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 세션을 이어가며, 인자가 없으면 새 세션을 만든다.
 `--fork`는 `--session`/`--continue`와 함께 쓸 때 원본을 보존한 복제 세션에 붙는다. Basic 인증은
 `--password`/`--username`(없으면 `CROAKCODE_SERVER_PASSWORD`/`CROAKCODE_SERVER_USERNAME`)을 쓴다. 원격 명령은
 `/sessions`, `/session`, `/new`, `/fork`, `/refresh`, `/todos`, `/models`, `/agents`, `/model`, `/agent`,
-`/status`, `/dir`, `/help`, `/quit`이며, 이미지 첨부·undo/redo/compact/abort는 서버 API가 없어 안내만 한다.
+`/status`, `/abort`, `/dir`, `/help`, `/quit`이며, 이미지 첨부·undo/redo/compact는 서버 API가 없어 안내만 한다.
 
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
 거부하고, 심볼릭 링크를 건너뛰며, 목록/검색 건수와 출력 바이트를 상한으로 자른다(`next/scan.ts`).
