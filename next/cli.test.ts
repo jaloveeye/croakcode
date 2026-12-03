@@ -505,6 +505,13 @@ describe("croakcode-next cli", () => {
     expect(result.stdout).toContain("사용법")
   })
 
+  test("upgrade --help 는 인증 없이 사용법을 보여 준다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["upgrade", "--help"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("upgrade [--check] [--json]")
+  })
+
   test("uninstall --dry-run 은 제거 대상을 보여 주고 파일을 남긴다", async () => {
     const workspace = makeWorkspace()
     const data = join(workspace, ".data", "croakcode-next")

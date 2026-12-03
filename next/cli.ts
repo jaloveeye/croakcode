@@ -29,6 +29,7 @@ import {
 } from "./store"
 import { startSession, SessionError } from "./session"
 import { formatSize, planUninstall, removeUninstallTargets } from "./uninstall"
+import { check as checkUpdate, install as installUpdate } from "./update"
 import { AGENT_PERMISSIONS, AgentError, createAgentFile, listAgents, resolveAgent } from "./agents"
 import { loadConfig } from "./config"
 import { DEFAULT_MODEL, listModels } from "./models"
@@ -179,6 +180,11 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --keep-data, -d         세션 데이터를 남긴다
     --dry-run               제거 대상만 보여 주고 바꾸지 않는다
     --force, -f             확인 질문 없이 제거한다
+  upgrade [--check] [--json]
+                            croak-gate 릴리스 매니페스트를 확인하고 설치본을 갱신한다
+    --check                 확인만 하고 설치하지 않는다
+    --json                  확인 결과를 JSON으로 출력한다(설치하지 않음)
+                             릴리스 설치본(~/.local/share/croakcode)에서만 설치할 수 있다
   stats [--days <n>] [--project <경로>] [--json]
                             세션/메시지 사용량과 프로젝트별 집계를 보여준다
   db path                   next/ DB 파일 경로를 출력한다
@@ -1713,6 +1719,47 @@ function commandAgent(argv: string[]): void {
     return
   }
   fail("usage", "agent list|create 만 지원한다")
+}
+
+function commandUpgrade(argv: string[]): Promise<void> | void {
+  let checkOnly = false
+  let json = false
+  for (const arg of argv) {
+    if (arg === "--check") checkOnly = true
+    else if (arg === "--json") {
+      json = true
+      checkOnly = true
+    } else if (arg === "--help" || arg === "-h") {
+      process.stdout.write(USAGE + "\n")
+      return
+    } else fail("usage", "알 수 없는 인자다. --help를 참고하라")
+  }
+  return checkUpdate({ force: true, version: VERSION })
+    .then(async (status) => {
+      if (json) {
+        process.stdout.write(
+          JSON.stringify({
+            current: VERSION,
+            latest: status.manifest.latest,
+            minimum: status.manifest.minimum,
+            kind: status.kind,
+          }) + "\n",
+        )
+        return
+      }
+      if (status.kind === "current") {
+        process.stdout.write("현재 최신 버전입니다.\n")
+        return
+      }
+      const label = status.kind === "required" ? "필수" : "선택"
+      process.stdout.write(`croakcode ${status.manifest.latest} 업데이트(${label})를 받는다.\n`)
+      if (checkOnly) return
+      const result = await installUpdate(status.manifest)
+      process.stdout.write(
+        result.restartRequired ? "업데이트를 받았다. croakcode를 다시 실행하라.\n" : `업데이트를 마쳤다: ${result.installed}\n`,
+      )
+    })
+    .catch((error) => fail("update", error instanceof Error ? error.message : String(error)))
 }
 
 function commandUninstall(argv: string[]): Promise<void> | void {
@@ -3525,6 +3572,8 @@ function main(argv: string[]): void | Promise<void> {
       return commandPlugin(rest)
     case "mcp":
       return commandMcp(rest)
+    case "upgrade":
+      return commandUpgrade(rest)
     case "uninstall":
       return commandUninstall(rest)
     case "stats":
