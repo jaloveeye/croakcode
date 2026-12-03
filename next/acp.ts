@@ -539,6 +539,7 @@ export class AcpServer {
       tui: noopTui(),
       history,
       title: loaded.title ?? undefined,
+      modelTitle: true,
       agent: state.agent,
       model: state.model,
       onAppend: (message) => {

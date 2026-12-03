@@ -211,6 +211,8 @@ export type SessionOptions = {
   onTitle?: (title: string) => void
   /** 이어가는 세션의 기존 제목. 있으면 자동 제목을 만들지 않는다. */
   title?: string
+  /** 첫 턴 뒤 모델에게 한 줄 제목을 요약시킨다. 실패하면 첫 요청 문장으로 대체한다. */
+  modelTitle?: boolean
   /** 지정하면 라인 REPL 대신 전체화면 TUI로 출력/입력을 처리한다. */
   tui?: Tui
   /** 테스트용: question 도구의 사용자 입력을 주입할 수 있다. */
@@ -945,6 +947,43 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   if (listPeers().some((p) => p.info.name === heldName)) {
     throw new SessionError("name_taken", `이미 사용 중인 세션 이름이다: ${heldName}`)
   }
+  /**
+   * 첫 대화를 짧은 제목으로 요약한다. 세션 대화 이력과 분리된 단발 요청을 써서
+   * 제목 생성이 대화·도구 상태에 영향을 주지 않게 한다.
+   */
+  const summarizeTitle = async (userText: string, assistantText: string, model: string, signal: AbortSignal) => {
+    const excerpt = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 1500)
+    const result = await chatTurn(
+      getGate(),
+      { sid: inbox.info.id, rid: `title_${randomUUID()}` },
+      [
+        {
+          role: "system",
+          content:
+            "너는 개발 대화의 제목을 만드는 도우미다. 사용자의 의도가 드러나는 한국어 한 줄 제목만 출력한다. " +
+            "따옴표, 마크다운, 마침표, '제목:' 접두사는 쓰지 않는다.",
+        },
+        {
+          role: "user",
+          content: `사용자: ${excerpt(userText)}\n도우미: ${excerpt(assistantText)}\n\n제목:`,
+        },
+      ],
+      [],
+      async () => "",
+      1,
+      model,
+      undefined,
+      undefined,
+      undefined,
+      signal,
+    )
+    const line = result.text
+      .split("\n")
+      .map((part) => part.trim())
+      .find(Boolean)
+    return normalizeTitle((line ?? "").replace(/^제목\s*[:：-]\s*/, ""))
+  }
+
   /** 제목을 바꾸고 TUI·저장소에 반영한다. 빈 제목은 무시한다. */
   const applyTitle = (raw: string): string | null => {
     const title = normalizeTitle(raw)
@@ -1945,7 +1984,22 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       // 첫 사용자 턴이 끝나면 제목이 없을 때 첫 요청에서 한 줄 제목을 만든다.
       if (!sessionTitle && history.filter((message) => message.role === "user").length === 1) {
         const first = history.find((message) => message.role === "user")
-        if (first && typeof first.content === "string") applyTitle(first.content)
+        if (first && typeof first.content === "string") {
+          let title = ""
+          if (options.modelTitle) {
+            try {
+              title = await summarizeTitle(
+                first.content,
+                result.text,
+                useModel,
+                AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+              )
+            } catch {
+              // 모델 요약 실패는 첫 요청 문장 제목으로 대체한다.
+            }
+          }
+          applyTitle(title || first.content)
+        }
       }
     } catch (error) {
       if (controller.signal.aborted) emit("(중단됨)")

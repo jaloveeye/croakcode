@@ -1212,6 +1212,50 @@ describe("session history", () => {
     expect(titles.at(-1)).toBe("새 제목")
   })
 
+  test("모델 제목 요약을 쓰고 실패하면 첫 요청 문장으로 대체한다", async () => {
+    const bodies: CapturedBody[] = []
+    const titles: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? textEvents("응답") : textEvents("제목: 모델이 만든 제목\n설명은 버린다"),
+    )
+    const session = await openWith("title-model", [], {
+      gate,
+      onTitle: (title) => titles.push(title),
+      modelTitle: true,
+    })
+
+    await session.handleLine("결제 모듈을 정리해 줘")
+
+    expect(titles).toEqual(["모델이 만든 제목"])
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]?.messages[1]?.content).toContain("사용자: 결제 모듈을 정리해 줘")
+    expect(bodies[1]?.messages[1]?.content).toContain("도우미: 응답")
+  })
+
+  test("모델 제목 요약이 실패해도 첫 요청 문장으로 제목을 만든다", async () => {
+    const bodies: CapturedBody[] = []
+    const titles: string[] = []
+    let calls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        bodies.push(raw as CapturedBody)
+        if (calls++ === 0) return sse(textEvents("응답"))
+        throw new Error("title model down")
+      },
+    }
+    const session = await openWith("title-model-fail", [], {
+      gate,
+      onTitle: (title) => titles.push(title),
+      modelTitle: true,
+    })
+
+    await session.handleLine("검색 성능을 개선해 줘")
+
+    expect(titles).toEqual(["검색 성능을 개선해 줘"])
+  })
+
   test("저장된 제목이 있으면 첫 턴 뒤에도 자동 제목을 만들지 않는다", async () => {
     const out: string[] = []
     const titles: string[] = []
@@ -1546,6 +1590,7 @@ async function openWith(
     onReplace?: (messages: Message[]) => void
     onTitle?: (title: string) => void
     title?: string
+    modelTitle?: boolean
     ask?: Ask
   },
 ): Promise<Session> {
@@ -1564,6 +1609,7 @@ async function openWith(
     onAgent: options.onAgent,
     onTitle: options.onTitle,
     title: options.title,
+    modelTitle: options.modelTitle,
     ask: options.ask,
   })
   opened.push(session)

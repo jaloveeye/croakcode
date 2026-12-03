@@ -705,6 +705,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         gate: gate ?? openGate(),
         history: loaded.messages.filter((message) => message.role !== "system"),
         title: loaded.title ?? undefined,
+        modelTitle: true,
         agent,
         model,
         ask: async (prompt) => {

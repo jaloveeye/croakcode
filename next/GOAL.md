@@ -20,7 +20,7 @@
 | 배포 대체 | 기존 `croakcode` 바이너리를 실제로 대체할 수 있는가 | 25~30% |
 
 **현재 한 줄 결론:** 표면 기능은 상당히 갖췄고 `run`·서버/ACP 셸 승인·지시문·커스텀 에이전트까지 연결했지만,
-장기 세션 자동 압축과 첫 메시지 기반 자동 제목이 들어갔지만 모델 요약 제목·워크스페이스·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
+장기 세션 자동 압축과 모델 요약 자동 제목이 들어갔지만 모델 요약 제목·워크스페이스·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
 
 ## 1. 갱신 규칙 (필수)
 
@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-03 |
 | 기준 커밋 | `513c674` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 605 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 607 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -149,7 +149,7 @@
 | 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 + `/context` 런타임 맥락 한도/압축 비율, `/title [제목]` | 부분 | 세션 항목의 깊이 차이 |
 | 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound` | 신규 | 기존에 없던 기능 |
 
-슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하고 첫 사용자 메시지에서 제목을 만들지만, 모델이 다듬는 요약 제목·워크스페이스·전용 승인 대화상자·공급자 전환의 깊이는 아직 따라오지 않았다.
+슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하고 첫 사용자 턴 뒤 모델이 제목을 요약하고 실패하면 첫 메시지로 대체하지만, 워크스페이스·전용 승인 대화상자·공급자 전환의 깊이는 아직 따라오지 않았다.
 
 ## 7. 세션 / 영속 / 복구
 
@@ -163,12 +163,12 @@
 | undo/redo | 메시지 + 파일 스냅샷 revert | 메시지 이력 + 도구가 바꾼 파일 스냅샷 revert | 부분 | 셸·외부 변경, 비텍스트/대용량 파일은 제외 |
 | 세션 공유 | croakcode는 외부 업로드 거부 | 동일하게 거부 | 의도적 | 기존 정책과 동일 |
 | export/import | v1/v2/공유 URL | 지원 | 부분~동등 | 세부 포맷 차이 |
-| 세션 제목/요약 | 모델이 대화를 요약해 자동 생성 | 첫 사용자 메시지에서 한 줄 제목을 자동 생성해 `sessions.db`·TUI 사이드바·CLI 목록·v2/export·fork·legacy mirror에 반영하고 `/title [제목]`으로 수동 변경 | 부분 | 모델 요약 제목이 아니라 첫 메시지 기반, 자동 대화 요약은 `/compact`에만 있음 |
+| 세션 제목/요약 | 모델이 대화를 요약해 자동 생성 | 첫 사용자 턴 뒤 모델에 제목 요약을 요청해 `sessions.db`·TUI 사이드바·CLI 목록·v2/export·fork·legacy mirror에 반영하고, 요약 실패 시 첫 메시지로 대체한다. `/title [제목]` 수동 변경 | 동등에 가까움 | 제목 요약은 세션 모델을 재사용하며 별도 소형 모델 라우팅은 없음 |
 | 프로젝트/워크스페이스 | 프로젝트·worktree·workspace | cwd 단일 | 없음 | 멀티 프로젝트·워크스페이스 없음 |
 | 세션 간 메시징 | 없음 | 있음 | 신규 | — |
 
 세션은 기본기는 상당히 갖췄고, `/undo`는 이제 메시지 이력과 함께 도구가 바꾼 파일도 되돌린다.
-맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 모델 요약 제목·워크스페이스다.
+맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 워크스페이스다.
 
 ## 8. TUI
 
@@ -258,7 +258,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 모델 요약 제목, 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 5개 CLI 명령, 배포 전환 |
+| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 5개 CLI 명령, 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -278,7 +278,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] 세션: 파일 스냅샷 기반 undo/revert — 도구가 바꾼 파일의 턴 이전 상태를 남기고 `/undo`/`/redo`가 복원·삭제
 - [x] 세션: 자동 압축 — `contextLimit`(`252K`/`1M`)과 `compaction.at`(기본 80%) 기준, 성공 턴 뒤 자동 실행(`next/config.ts`, `next/session.ts`, 테스트)
 - [x] 세션: 자동 제목 — 첫 사용자 메시지에서 한 줄 제목을 만들어 저장하고 사이드바·세션 목록·v2/export·fork·legacy mirror에 반영, `/title [제목]` 수동 변경 (`next/session.ts`, `next/store.ts`, 테스트)
-- [ ] 세션: 모델 요약 제목, 프로젝트/워크스페이스
+- [x] 세션: 모델 요약 제목 — 첫 턴 뒤 모델에 한 줄 제목을 요약시키고 실패 시 첫 메시지로 대체 (`next/session.ts`, 테스트)
+- [ ] 세션: 프로젝트/워크스페이스
 - [x] TUI `!` 셸 모드: `!명령 [인자...]`을 argv로 파싱해 TUI/REPL 승인·permit 경로로 실행(파이프·리다이렉션 없음)
 - [x] TUI `$EDITOR`: `$VISUAL`/`$EDITOR`로 현재 입력을 편집(Ctrl+X)하고 결과를 입력줄에 반영
 - [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, 메시지 액션
@@ -309,6 +310,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-03 | session-model-title | 첫 사용자 턴 뒤 모델에 사용자·도우미 발췌를 보내 한 줄 제목을 요약시키고, 15초 타임아웃·오류 시 첫 사용자 문장으로 대체한다. 제목 요청은 도구·플러그인 이벤트 없이 별도 요청으로 보내 대화 이력을 건드리지 않으며 CLI run·session/resume·서버·ACP 세션에 연결한다(`next/session.ts`, `next/cli.ts`, `next/server.ts`, `next/acp.ts`, 테스트) | `bun run test:next` 607 pass / 0 fail, `bun run build:next` 통과, 모델 요약 제목·요약 실패 대체·기존 첫 메시지 제목/저장 제목 유지 테스트 통과 |
 | 2026-12-03 | stats-projects | `stats`에 cwd별 프로젝트 집계와 `--project <경로>` 필터를 추가한다. 프로젝트별 세션·메시지·실행·토큰·비용·도구·모델을 `stats --json`의 `projects`에 담고, 표 출력에도 프로젝트 요약 줄을 낸다(`next/store.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 605 pass / 0 fail, `bun run build:next` 통과, cwd별 집계·프로젝트 필터·CLI JSON/표 테스트 통과 |
 | 2026-12-03 | session-auto-title | 세션 자동 제목: 첫 사용자 턴이 끝나면 메시지 텍스트에서 한 줄 제목을 만들어 `sessions.db`의 `title` 컬럼에 저장하고 TUI 사이드바·`session list`·v2 세션/export·fork·legacy `session.title` mirror에 반영한다. 저장된 제목이 있으면 자동 생성을 건너뛰고, `/title [제목]`으로 수동 변경한다. 새 세션 생성 API의 제목도 같은 컬럼에 저장하며 서버 검색은 id·title·cwd를 본다(`next/session.ts`, `next/store.ts`, `next/legacy_write.ts`, `next/server.ts`, `next/cli.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 604 pass / 0 fail, `bun run build:next` 통과, 첫 턴 자동 제목·`/title` 수동 변경·저장 제목 유지·store/export/fork/list 제목·search title·TUI 사이드바 제목 테스트 통과 |
 | 2026-12-03 | context-compaction | 맥락 한도와 자동 압축 설정: `croakcode.json`/`opencode.json`의 `contextLimit`이 `252K`/`1M`/숫자를 받아 모델 메타데이터 한도보다 우선하고, `compaction.auto`(기본 true)·`compaction.at`(0~1 또는 `80%`, 기본 0.8) 비율을 넘으면 성공 턴 뒤 자동 압축한다. 세션 중에는 `/context [한도] [비율]`로 한도/비율을 바꾸고, `/context auto on|off`, `/context reset`으로 자동 압축과 설정값 복귀를 제어한다. 실패 턴·이미 진행 중인 압축은 건너뛰고 사이드바와 같은 토큰 합계를 쓴다(`next/config.ts`, `next/session.ts`, `next/session.test.ts`, `next/config.test.ts`) | `bun run test:next` 601 pass / 0 fail, `bun run build:next` 통과, 252K/1M 파싱·잘못된 비율 무시·자동 압축 실행/임계 미달/auto=false·contextLimit 우선·`/context` 런타임 적용/reset 테스트 통과 |

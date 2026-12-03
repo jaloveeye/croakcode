@@ -535,6 +535,7 @@ async function runAgent(
       cwd,
       agent,
       model,
+      modelTitle: true,
       input: new PassThrough(),
       output,
       ask: async (question) => (options.approveShell && question.startsWith("shell 승인 필요") ? "y" : ""),
@@ -2702,6 +2703,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     onAgent: options.onAgent,
     onTitle: options.onTitle,
     title: options.title,
+    modelTitle: true,
     input: process.stdin,
     output: process.stdout,
   }
