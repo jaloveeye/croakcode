@@ -13,6 +13,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 type FakeSession = Session & {
   lines: string[]
   interrupts: number
+  cycles: Array<1 | -1>
   images: Array<{ mime: string; data: string; size: number; filename?: string }>
 }
 
@@ -22,6 +23,7 @@ function fakeSession(): FakeSession {
   const s = {
     lines,
     images,
+    cycles: [] as Array<1 | -1>,
     interrupts: 0,
     handleLine(line: string) {
       lines.push(line)
@@ -31,6 +33,9 @@ function fakeSession(): FakeSession {
     interrupt() {
       s.interrupts += 1
       return Promise.resolve()
+    },
+    cycleAgent(direction: 1 | -1 = 1) {
+      s.cycles.push(direction)
     },
     attach(next: FakeSession["images"]) {
       images.push(...next)
@@ -385,6 +390,36 @@ describe("tui 설정", () => {
     open.send("\x14")
     await sleep(10)
     expect(open.session.lines).toEqual(["/thinking"])
+  })
+
+  test("Tab 은 다음 에이전트 역할로 바꾼다", async () => {
+    open = harness()
+    open.send("\t")
+    await sleep(10)
+    expect(open.session.cycles).toEqual([1])
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("agentCycle=false 면 Tab 은 역할을 바꾸지 않고 입력에 들어간다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: defaultKeybinds(), agentCycle: false },
+    })
+    open.send("\tx")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.cycles).toEqual([])
+    expect(open.session.lines).toEqual(["\tx"])
+  })
+
+  test("agent_cycle 키바인드를 none 으로 두면 Tab 은 입력에 들어간다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), agent_cycle: "none" } },
+    })
+    open.send("\tx")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.cycles).toEqual([])
+    expect(open.session.lines).toEqual(["\tx"])
   })
 
   test("which-key 닫기 키는 패널 밖에서 일반 입력을 먹지 않는다", async () => {

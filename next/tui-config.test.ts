@@ -77,6 +77,13 @@ describe("tui-config 키바인드", () => {
     expect(config.keybinds.input_editor).toBe("ctrl+x")
     expect("no_such_action" in config.keybinds).toBe(false)
   })
+
+  test("에이전트 역할 전환은 기본 Tab이며 agentCycle 로 끌 수 있다", () => {
+    expect(defaultKeybinds().agent_cycle).toBe("tab")
+    expect(parseTuiConfig({}).agentCycle).toBe(true)
+    expect(parseTuiConfig({ agentCycle: false }).agentCycle).toBe(false)
+    expect(parseTuiConfig({ keybinds: { agent_cycle: "none" } }).keybinds.agent_cycle).toBe("none")
+  })
 })
 
 describe("tui-config 파일", () => {

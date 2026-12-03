@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-03 |
-| 기준 커밋 | `5c7772b` + 이번 작업 트리 |
+| 기준 커밋 | `b6fe4b3` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 590 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 595 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -184,6 +184,7 @@
 | 셸 모드 `!` | 지원 | 지원 — `!명령 [인자...]`을 argv로 파싱해 기존 셸 승인·permit 경로로 실행. 파이프·리다이렉션 없음 | 부분~동등 | 셸 연산자·변수 확장 없음 |
 | 승인 UI | 도구 실행 전 승인 | TUI/REPL 텍스트 승인 + 게이트 permit (셸 임의 명령), 서버 `/permission`·ACP `session/request_permission`·`run --yes` | 부분 | 전용 승인 대화상자·세밀한 영속 규칙 없음 |
 | 사이드바 | 있음 | 세션·모델·비용·MCP·LSP·todo·수정 파일 | 부분~동등 | — |
+| 에이전트 순환 | Tab으로 다음/이전 역할 | Tab(설정 가능)으로 subagent를 건너뛰고 primary/all 역할 순환. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`으로 해제 | 부분~동등 | 이전 역할 단축키 없음 |
 | which-key | 있음 | 전체 키바인드 패널 | 동등 | — |
 | 테마/키바인드 | `tui.json`, 테마 | 9개 내장 + 사용자 테마 | 부분~동등 | — |
 | diff 뷰어 | 있음 | `/diff`, 색상 | 부분 | 구문 강조·대화상자 연동 차이 |
@@ -307,6 +308,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-03 | tab-agent-cycle | Tab 역할 전환과 on/off: TUI `agent_cycle` 키바인드(기본 `tab`)가 `Session.cycleAgent`로 subagent를 건너뛰고 primary/all 역할을 순환한다. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`이면 Tab이 입력 문자로 남는다. which-key에서도 비활성 항목을 숨긴다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 595 pass / 0 fail, `bun run build:next` 통과, Tab 순환·비활성 시 입력 유지·순환 순서/역방향·subagent 제외 테스트 통과 |
 | 2026-12-03 | file-snapshot-undo | `/undo`/`/redo`가 대화 이력과 함께 도구가 바꾼 파일도 되돌린다. 사용자 턴마다 첫 변경 전 파일 상태를 `snapshots/<영속 세션 id>.json`(cwd 일치 시에만 적용, 50턴/8MB 제한)에 원자적으로 저장하고, `write`·`edit`·`apply_patch`(이동 포함)의 대상 경로를 수집한다. 재개 세션은 DB 세션 id를 스냅샷 키로 넘겨 프로세스를 다시 열어도 undo가 이어진다. undo는 이후 턴 스냅샷을 최신 턴부터 복원하고 그 턴에서 새로 만든 파일은 지우며, redo용으로 현재 파일 상태를 따로 보관한다. cwd 밖·비밀 경로·심볼릭 링크는 기존 fsafe 검증으로 거부하고 바이너리/쓰기 상한(64KiB) 초과 파일은 건너뛴다. `/compact`는 턴 번호가 바뀌므로 스냅샷을 비운다(`next/snapshot.ts`, `next/session.ts`, 테스트) | `bun run test:next` 590 pass / 0 fail, `bun run build:next` 통과, 기존 파일 복원·새 파일 삭제·redo 재적용·재시작 후 undo·턴 스냅샷 영속/cwd 불일치·경로/바이너리 제한 단위 테스트 통과 |
 | 2026-12-03 | mcp-hardening | MCP 보안·견고성 후속: 프로젝트 설정 탐색을 repo root에서 멈추고 repo 밖·world-writable 경로는 `unsafe`로 건너뛴다. 인증 저장소는 파일 잠금(오래된 lock 회수)으로 read-modify-write를 보호하고 원자적으로 쓴다. 레거시 SSE는 이벤트 단위로 크기를 제한해 keepalive 누적이 요청 상한으로 오인되지 않게 한다. OAuth 콜백의 잘못된 state는 해당 요청만 거부하고 인증은 계속 대기하며, IPv6 콜백 호스트와 callbackPort를 검증한다. `mcp` CLI 출력은 서버 유래 제어문자를 지우고, `mcp add`는 전송 방식과 맞지 않는 옵션 조합을 거부한다(`next/mcp.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 580 pass / 0 fail, `bun run build:next` 통과, repo 경계/unsafe 경로·stale lock·SSE keepalive·state 재시도·제어문자/옵션 단위 테스트 통과 |
 | 2026-12-02 | mcp-cli | MCP CLI: `mcp add/list/auth/logout/debug`. `mcp add`는 local/remote 서버를 프로젝트 `.croakcode/mcp.json`(기본) 또는 `--global`/`--file` 설정에 원자적으로 쓰고 기존 래퍼/항목을 보존하며 `--force`로 교체한다. `list`는 설정·연결·OAuth·도구/리소스/프롬프트 수를 표/JSON으로, `auth [list]`는 토큰 원문 없이 자격 증명 상태와 PKCE 인증을, `logout`은 저장 자격 증명 삭제를, `debug`는 URL·토큰 유무·만료·연결 상태를 진단한다. 함께 레거시 SSE endpoint 핸드셰이크에 설정 타임아웃을 적용하고, `CROAKCODE_DISABLE_GLOBAL_MCP=1`일 때 전역 경로가 상향 탐색으로 다시 읽히지 않게 했다(`next/mcp.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 575 pass / 0 fail, `bun run build:next` 통과, MCP 설정 쓰기·SSE 타임아웃·전역 비활성 단위, CLI add/list/auth/debug/logout e2e 통과 |

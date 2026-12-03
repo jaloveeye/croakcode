@@ -663,6 +663,8 @@ export type Session = {
   attachments(): ImageAttachment[]
   /** 현재까지 표시된 출력 버퍼(테스트용). */
   transcript(): string[]
+  /** 다음/이전 primary 역할로 바꾼다(기본 다음). */
+  cycleAgent(direction?: 1 | -1): void
 }
 
 type LineQueue = {
@@ -2353,6 +2355,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit(`${tool}: ${denied ? "껐다" : "켰다"} (이 세션에만 적용)`)
   }
 
+  const chooseAgent = (next: AgentDefinition): void => {
+    activeAgent = next
+    try {
+      options.onAgent?.(next.name)
+    } catch {
+      // 역할 저장 실패가 세션을 막지 않는다
+    }
+    emit(`에이전트: ${next.name} — ${next.description}`)
+    emit(`이 역할의 도구: ${agentTools(next, 0).map(toolName).join(", ")}`)
+    syncStatus()
+  }
+
   const agentsCommand = (nameText: string): void => {
     if (!nameText) {
       emit(`현재 에이전트: ${activeAgent.name}`)
@@ -2370,15 +2384,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit(`오류: ${(error as Error).message}`)
       return
     }
-    activeAgent = next
-    try {
-      options.onAgent?.(next.name)
-    } catch {
-      // 역할 저장 실패가 세션을 막지 않는다
-    }
-    emit(`에이전트: ${next.name} — ${next.description}`)
-    emit(`이 역할의 도구: ${agentTools(next, 0).map(toolName).join(", ")}`)
-    syncStatus()
+    chooseAgent(next)
+  }
+
+  /** Tab 역할 전환. subagent 역할은 건너뛰고 primary/all 역할만 순환한다. */
+  const cycleAgent = (direction: 1 | -1 = 1): void => {
+    const selectable = listAgents(cwd).filter((agent) => agent.mode !== "subagent")
+    if (selectable.length === 0) return
+    const current = selectable.findIndex((agent) => agent.name === activeAgent.name)
+    const index = current === -1 ? (direction > 0 ? -1 : 0) : current
+    const next = selectable[(index + direction + selectable.length) % selectable.length]
+    if (next) chooseAgent(next)
   }
 
   const loadKnownModels = async (): Promise<string | null> => {
@@ -3298,6 +3314,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     },
     attachments: () => [...pendingImages],
     transcript: () => [...lines],
+    cycleAgent,
   }
 
   emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound} 에이전트: ${activeAgent.name}`)

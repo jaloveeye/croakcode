@@ -279,7 +279,7 @@ rename으로 원자적으로 쓴다.
 | 기존 croakcode TUI | `next/` TUI | 상태 |
 |---|---|---|
 | 풀스크린 대화 UI | 자체 풀스크린(상태줄·로그·입력줄) | △ 단순 |
-| 모델/에이전트 전환 | `/agents`로 에이전트 전환(모델 전환 없음) | △ |
+| 모델/에이전트 전환 | `/agents`로 에이전트를 바꾸고, Tab(설정 가능)으로 subagent를 건너뛰며 primary/all 역할을 순환한다. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`이면 Tab은 입력 문자로 남는다 | △ 이전 역할 단축키 없음 |
 | thinking 모드 | `reasoning_content`/`reasoning` 스트림을 모아 `(사고: 제목)` 헤더로 표시하고, `/thinking` 또는 `display_thinking` 키바인드(기본 `none`)로 본문 펼침/접힘을 전환한다. 선택은 설정 파일에 유지된다 | △ 스트리밍 표시 없음 |
 | 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI/REPL에 명령 argv와 `[y/N]` 질문을 보여 주고, 승인한 경우에만 permit 후 실행한다. 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다 | △ 전용 대화상자 없음 |
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
@@ -290,7 +290,7 @@ rename으로 원자적으로 쓴다.
 | 편집 컨텍스트 | `write`·`edit`·`apply_patch` 결과에 파일 경로·요약과 바뀐 줄 앞뒤 3줄 unified diff(최대 120줄/64KiB)를 붙이고 TUI에 추가/삭제 색상으로 표시 | △ |
 | 프롬프트 stash | Ctrl+S 보관·Ctrl+P 복원·Ctrl+O 목록(JSONL, 최대 50개, 재시작 유지) | △ |
 | 이미지 첨부/붙여넣기, 클립보드 | `/image <경로>\|list\|clear`, Ctrl+V 클립보드(png/jpeg/gif/webp, 5MiB, 메시지당 4개) — 다음 메시지에 `image_url` 파트로 전송 | △ |
-| 테마/키바인드 설정 | `tui.json`(기본: `~/.local/share/croakcode-next/tui.json`, `CROAKCODE_TUI_CONFIG`로 변경) — 9개 내장 테마, `colors` 토큰 override, 동작별 `keybinds` 교체, JSON 주석 허용. `themes/*.json`은 업스트림 `defs`+`theme` 형식과 dark/light 변형을 읽고 내장 테마를 덮어쓴다 | ✅ |
+| 테마/키바인드 설정 | `tui.json`(기본: `~/.local/share/croakcode-next/tui.json`, `CROAKCODE_TUI_CONFIG`로 변경) — 9개 내장 테마, `colors` 토큰 override, 동작별 `keybinds` 교체, `agentCycle` on/off, JSON 주석 허용. `themes/*.json`은 업스트림 `defs`+`theme` 형식과 dark/light 변형을 읽고 내장 테마를 덮어쓴다 | ✅ |
 | 마우스/로그 스크롤 | 마우스 캡처(SGR), 휠·PgUp/PgDn로 로그와 뷰어 스크롤, 새 로그가 와도 보던 위치 유지. 왼쪽 버튼 드래그로 화면 텍스트를 선택하면 반전 표시 후 클립보드로 복사한다(OSC 52 + pbcopy/clip/wl-copy/xclip/xsel). `mouse: false` 또는 `CROAKCODE_DISABLE_MOUSE`로 해제 | ✅ |
 | 세션 공유 명령 | `/share`·`/unshare` 슬래시 명령과 `session_share`/`session_unshare` 키바인드(기본 `none`). 업스트림 croakcode와 같이 외부 업로드는 거부 | ✅ |
 | 플러그인 시스템 | `.croakcode`/설정 `plugin` 로더·훅·도구, `/plugins`, 요청 변환/셸 환경/완료/dispose 훅, `auth`/`provider` 훅·`auth.loader` 옵션, `plugin` 설치 CLI(JSONC 패치·`--global`/`--force`) | △ 확장 훅 구현, 공급자 모델 라우팅·TUI 플러그인 로더 없음 |

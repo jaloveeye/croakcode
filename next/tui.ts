@@ -199,6 +199,7 @@ export function createTui(
   const config = options.config ?? loadTuiConfig()
   const theme = resolveTheme(config.theme, config.colors, config.themes)
   const keybinds = config.keybinds
+  const agentCycle = config.agentCycle !== false
   const state = {
     theme,
     width: stdout.columns || 80,
@@ -241,6 +242,7 @@ export function createTui(
     for (const entry of keybindActions()) {
       const binding = keybinds[entry.action]
       if (!binding || binding.trim().toLowerCase() === "none") continue
+      if (entry.action === "agent_cycle" && !agentCycle) continue
       lines.push(`${binding.padEnd(18)} ${entry.description}`)
     }
     return lines
@@ -673,6 +675,9 @@ export function createTui(
       case "messages_page_down":
         state.logScroll = Math.max(0, state.logScroll - Math.max(1, state.height - 3))
         return
+      case "agent_cycle":
+        state.session?.cycleAgent()
+        return
       case "session_share":
         void state.session?.handleLine("/share")
         return
@@ -715,6 +720,7 @@ export function createTui(
   const handleEditKey = (sequence: string): boolean => {
     const action = matchAction(keyFromSequence(sequence), keybinds, EDITOR_ACTIONS)
     if (!action) return false
+    if (action === "agent_cycle" && !agentCycle) return false
     runEditAction(action)
     return true
   }

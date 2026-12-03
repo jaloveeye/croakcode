@@ -1946,6 +1946,28 @@ describe("agent roles", () => {
     expect(bodies[0]?.messages[0]?.content).toContain("planner")
   })
 
+  test("cycleAgent 는 subagent 를 건너뛰고 다음/이전 역할로 순환한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const changed: string[] = []
+    const session = await openWith("agent-cycle", out, {
+      gate: scriptGate(bodies, () => textEvents("응답")),
+      onAgent: (name) => changed.push(name),
+    })
+
+    session.cycleAgent()
+    expect(session.transcript().join("")).toContain("에이전트: planner")
+    expect(changed).toEqual(["planner"])
+
+    session.cycleAgent(-1)
+    expect(session.transcript().join("")).toContain("에이전트: orchestrator")
+    expect(changed).toEqual(["planner", "orchestrator"])
+
+    session.cycleAgent(-1)
+    expect(session.transcript().join("")).toContain("에이전트: product-planner")
+    expect(changed).toEqual(["planner", "orchestrator", "product-planner"])
+  })
+
   test("모르는 역할은 시작과 /agents 모두에서 거부된다", async () => {
     const input = new PassThrough()
     await expect(
