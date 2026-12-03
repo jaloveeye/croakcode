@@ -207,6 +207,10 @@ export type SessionOptions = {
   model?: string
   /** `/agents <역할>`로 역할을 바꿀 때 호출된다(이력 영속용). */
   onAgent?: (name: string) => void
+  /** 처음 만든 세션 제목(자동/수동)이 정해질 때 호출된다(이력 영속용). */
+  onTitle?: (title: string) => void
+  /** 이어가는 세션의 기존 제목. 있으면 자동 제목을 만들지 않는다. */
+  title?: string
   /** 지정하면 라인 REPL 대신 전체화면 TUI로 출력/입력을 처리한다. */
   tui?: Tui
   /** 테스트용: question 도구의 사용자 입력을 주입할 수 있다. */
@@ -619,6 +623,14 @@ function normalizeName(raw: string): string {
   return name
 }
 
+/** 자동/수동 세션 제목을 한 줄로 정리한다. 비면 빈 문자열. */
+function normalizeTitle(raw: string): string {
+  let text = raw.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ").trim()
+  text = text.replace(/^["'`]+|["'`]+$/g, "").trim()
+  if (text.length > 60) text = `${text.slice(0, 59).trimEnd()}…`
+  return text
+}
+
 function hasPolicyDeny(sid: string, tool: string): boolean {
   // 관리 정책 파일은 이 프로토타입이 해석하지 못하므로 fail-closed로 막는다.
   if (process.env.CROAKCODE_ADMIN_POLICY_FILE) return true
@@ -798,6 +810,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   let lineQueue: LineQueue | null = null
   let pendingQuestion: ((answer: string) => void) | null = null
+  // 세션 제목. 저장된 제목으로 시작하고, 없으면 첫 턴에서 만든다.
+  let sessionTitle = normalizeTitle(options.title ?? "")
 
   /** TUI는 다음 handleLine 입력을, REPL은 입력 큐의 다음 줄을 질문 답으로 쓴다. */
   const askUser = async (prompt: string): Promise<string> => {
@@ -838,6 +852,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     options.tui.setStatus({
       name: heldName,
+      title: sessionTitle || undefined,
       inbound,
       activity: activity ?? (inbox.info.status === "busy" ? "busy" : "idle"),
       peers,
@@ -929,6 +944,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let heldName = normalizeName(options.name)
   if (listPeers().some((p) => p.info.name === heldName)) {
     throw new SessionError("name_taken", `이미 사용 중인 세션 이름이다: ${heldName}`)
+  }
+  /** 제목을 바꾸고 TUI·저장소에 반영한다. 빈 제목은 무시한다. */
+  const applyTitle = (raw: string): string | null => {
+    const title = normalizeTitle(raw)
+    if (!title) return null
+    sessionTitle = title
+    try {
+      options.onTitle?.(title)
+    } catch {
+      // 이력 저장 실패가 대화를 막지 않는다.
+    }
+    syncStatus()
+    return title
   }
   const inbox: Inbox = await openInbox({ name: heldName, cwd, token })
   const snapshotID = options.snapshotID?.trim() || inbox.info.id
@@ -1914,6 +1942,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (result.reasoning.trim()) emitReasoning(result.reasoning)
       emit(`(나) ${result.text}`)
       succeeded = true
+      // 첫 사용자 턴이 끝나면 제목이 없을 때 첫 요청에서 한 줄 제목을 만든다.
+      if (!sessionTitle && history.filter((message) => message.role === "user").length === 1) {
+        const first = history.find((message) => message.role === "user")
+        if (first && typeof first.content === "string") applyTitle(first.content)
+      }
     } catch (error) {
       if (controller.signal.aborted) emit("(중단됨)")
       else {
@@ -3189,7 +3222,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         await shutdown()
         return
       case "help":
-        emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
+        emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /title [제목], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리], /diff [--staged] [경로...]")
         emit("이미지: /image <경로> [list|clear] — 다음 메시지에 붙일 이미지를 모은다 (TUI: Ctrl+V)")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
@@ -3309,6 +3342,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           return
         }
         emit(await sendTo(target, text))
+        return
+      }
+      case "title": {
+        if (!argText.trim()) {
+          emit(`(제목) ${sessionTitle || "아직 없다"}`)
+          return
+        }
+        const title = applyTitle(argText)
+        emit(title ? `제목 변경: ${title}` : "제목이 비어 있다")
         return
       }
       case "rename": {

@@ -466,6 +466,8 @@ describe("tui 설정", () => {
 
 describe("tui 사이드바", () => {
   const status = {
+    name: "s-1234",
+    title: "맥락 제목",
     sessionId: "s-1234",
     agent: "orchestrator",
     cwd: "/work/project",
@@ -494,7 +496,7 @@ describe("tui 사이드바", () => {
   }
 
   test("Ctrl+B 로 사이드바를 열어 세션·작업 공간·수정 파일을 보여준다", async () => {
-    open = harness({ width: 100, height: 36 })
+    open = harness({ width: 100, height: 42 })
     open.tui.setStatus(status)
     await sleep(30)
     expect(open.frame()).not.toContain("Workspace")
@@ -502,6 +504,7 @@ describe("tui 사이드바", () => {
     open.send("\x02") // Ctrl+B
     await sleep(30)
     const frame = open.frame()
+    expect(frame).toContain("맥락 제목")
     expect(frame).toContain("s-1234")
     expect(frame).toContain("Session")
     expect(frame).toContain("model    croak/low")

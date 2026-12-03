@@ -207,7 +207,7 @@ describe("attach", () => {
     expect(remote.info()?.id).not.toBe(created.id)
     await remote.loadHistory()
     expect(lines.some((line) => line === "[user] 남길 기록")).toBe(true)
-    expect(remote.info()?.title).toBe("남길 기록")
+    expect(remote.info()?.title).toBe("보호된 세션")
   })
 
   test("비TTY에서 attach CLI가 라인 REPL로 동작한다", async () => {

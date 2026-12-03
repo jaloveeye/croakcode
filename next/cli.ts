@@ -544,6 +544,7 @@ async function runAgent(
       },
       onReplace: (messages, reason) => store.replace(messages, reason),
       onAgent: (name) => store.setAgent(name),
+      onTitle: (title) => store.setTitle(title),
     })
   } catch (error) {
     store.setStatus("error", (error as Error).message)
@@ -641,6 +642,7 @@ async function commandSession(argv: string[]): Promise<void> {
       onAppend: (message) => store.persist(message),
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
+      onTitle: (title) => store.setTitle(title),
       forceTui,
       forceNoTui,
     })
@@ -673,11 +675,12 @@ function printHistoryTable(rows: ReturnType<typeof listHistory>): void {
     process.stdout.write("저장된 세션이 없다.\n")
     return
   }
-  process.stdout.write("ID\tSTATUS\tUPDATED\tMESSAGES\tAGENT\tCWD\n")
+  process.stdout.write("ID\tTITLE\tSTATUS\tUPDATED\tMESSAGES\tAGENT\tCWD\n")
   for (const row of rows) {
     const when = new Date(row.updatedAt || row.createdAt).toISOString()
+    const title = (row.title ?? "-").replace(/\s+/g, " ").slice(0, 40)
     process.stdout.write(
-      `${row.id}\t${row.status}\t${when}\t${row.messages}\t${row.agent ?? "-"}\t${row.cwd || "-"}\n`,
+      `${row.id}\t${title}\t${row.status}\t${when}\t${row.messages}\t${row.agent ?? "-"}\t${row.cwd || "-"}\n`,
     )
   }
 }
@@ -711,6 +714,7 @@ function commandSessionList(argv: string[]): void {
       JSON.stringify(
         rows.map((row) => ({
           id: row.id,
+          title: row.title,
           status: row.status,
           updated: row.updatedAt,
           created: row.createdAt,
@@ -2662,6 +2666,8 @@ type LaunchOptions = {
   onAppend?: (message: Message) => void
   onReplace?: (messages: Message[]) => void
   onAgent?: (name: string) => void
+  onTitle?: (title: string) => void
+  title?: string
   forceTui: boolean
   forceNoTui: boolean
 }
@@ -2678,6 +2684,8 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     onAppend: options.onAppend,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
+    onTitle: options.onTitle,
+    title: options.title,
     input: process.stdin,
     output: process.stdout,
   }
@@ -2847,6 +2855,8 @@ async function commandResume(argv: string[]): Promise<void> {
       onAppend: (message) => store.persist(message),
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
+      onTitle: (title) => store.setTitle(title),
+      title: target.title ?? undefined,
       forceTui,
       forceNoTui,
     })

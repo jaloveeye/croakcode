@@ -452,7 +452,7 @@ function seedHistory(workspace: string): string {
   const prevData = process.env.XDG_DATA_HOME
   process.env.XDG_DATA_HOME = join(workspace, ".data")
   try {
-    const store = createHistoryStore(workspace)
+    const store = createHistoryStore(workspace, undefined, undefined, { title: "시드 세션" })
     store.persist({ role: "user", content: "안녕" } as Message)
     store.persist({ role: "assistant", content: "반가워" } as Message)
     store.setStatus("closed")
@@ -580,13 +580,16 @@ describe("croakcode-next cli", () => {
     const table = await runCli(workspace, ["session", "list"])
     expect(table.code).toBe(0)
     expect(table.stdout).toContain(id)
+    expect(table.stdout).toContain("TITLE")
+    expect(table.stdout).toContain("시드 세션")
     expect(table.stdout).toContain("STATUS")
 
     const json = await runCli(workspace, ["session", "list", "--format", "json", "--max-count", "1"])
     expect(json.code).toBe(0)
-    const rows = JSON.parse(json.stdout) as Array<{ id: string; messages: number; agent: string | null }>
+    const rows = JSON.parse(json.stdout) as Array<{ id: string; title: string | null; messages: number; agent: string | null }>
     expect(rows).toHaveLength(1)
     expect(rows[0]?.id).toBe(id)
+    expect(rows[0]?.title).toBe("시드 세션")
     expect(rows[0]?.messages).toBe(2)
   })
 
@@ -1369,7 +1372,7 @@ exit 1
     expect(data.info.id).toBe(id)
     expect(data.info.projectID).toBe("next")
     expect(data.info.directory).toBe(workspace)
-    expect(data.info.title).toBe("안녕")
+    expect(data.info.title).toBe("시드 세션")
     expect(data.messages).toHaveLength(2)
     expect(data.messages[0]?.info.role).toBe("user")
     expect(data.messages[0]?.parts[0]).toMatchObject({ type: "text", text: "안녕" })
@@ -1994,7 +1997,7 @@ exit 1
 
       const legacy = new Database(join(workspace, ".data", "croakcode", "croakcode.db"), { readonly: true })
       try {
-        const session = legacy.query("SELECT id FROM session WHERE title = ?").get("자동 미러") as { id: string } | null
+        const session = legacy.query("SELECT id FROM session WHERE title = ?").get("새 세션 질문") as { id: string } | null
         expect(session).not.toBeNull()
         const messages = legacy
           .query("SELECT data FROM message WHERE session_id = ? ORDER BY time_created, id")

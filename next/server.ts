@@ -691,12 +691,10 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
     const before = loaded.messages.length
     const agent = promptAgent(body, loaded.cwd) ?? loaded.agent ?? undefined
     const model = promptModel(body)
-    const store = createHistoryStore(
-      loaded.cwd,
-      id,
-      agent,
-      legacyOptions(id, `server-${id.replace(/^ses_/, "").slice(0, 8)}`),
-    )
+    const store = createHistoryStore(loaded.cwd, id, agent, {
+      ...(legacyOptions(id, `server-${id.replace(/^ses_/, "").slice(0, 8)}`) ?? {}),
+      title: loaded.title ?? undefined,
+    })
     let session: Session | null = null
     try {
       session = await startSession({
@@ -706,6 +704,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         output,
         gate: gate ?? openGate(),
         history: loaded.messages.filter((message) => message.role !== "system"),
+        title: loaded.title ?? undefined,
         agent,
         model,
         ask: async (prompt) => {
@@ -739,6 +738,10 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         },
         onAgent: (name) => {
           store.setAgent(name)
+          publishSession(id)
+        },
+        onTitle: (title) => {
+          store.setTitle(title)
           publishSession(id)
         },
       })
@@ -1420,9 +1423,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           const out: Array<Record<string, unknown>> = []
           for (const row of rows) {
             if (directory && resolve(row.cwd) !== resolve(cwd, directory)) continue
-            if (search && !`${row.id} ${row.cwd}`.toLowerCase().includes(search)) continue
             const info = exportHistoryV2(row.id)?.info
-            if (info) out.push(info)
+            if (!info) continue
+            // 제목 컬럼이 생기기 전 세션은 첫 사용자 텍스트에서 파생한 제목으로도 찾는다.
+            if (search && !`${row.id} ${row.title ?? ""} ${String(info.title ?? "")} ${row.cwd}`.toLowerCase().includes(search)) continue
+            out.push(info)
             if (out.length >= limit) break
           }
           return respond(out)
@@ -1433,7 +1438,10 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           const targetCwd = sessionCwd(body, cwd)
           const agent = promptAgent(body, targetCwd)
           const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 200) : `세션 ${new Date().toISOString()}`
-          const store = createHistoryStore(targetCwd, undefined, agent, newLegacyOptions(title))
+          const store = createHistoryStore(targetCwd, undefined, agent, {
+            ...(newLegacyOptions(title) ?? {}),
+            title,
+          })
           try {
             store.setStatus("idle")
           } finally {

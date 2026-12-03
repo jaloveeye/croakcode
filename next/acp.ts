@@ -538,6 +538,7 @@ export class AcpServer {
           prompt.startsWith("shell 승인 필요") ? this.askShellApproval(state.id, prompt) : ""),
       tui: noopTui(),
       history,
+      title: loaded.title ?? undefined,
       agent: state.agent,
       model: state.model,
       onAppend: (message) => {
@@ -567,6 +568,13 @@ export class AcpServer {
         state.agent = name
         try {
           state.store.setAgent(name)
+        } catch {
+          // 이력 저장 실패가 대화를 막지 않는다.
+        }
+      },
+      onTitle: (title) => {
+        try {
+          state.store.setTitle(title)
         } catch {
           // 이력 저장 실패가 대화를 막지 않는다.
         }

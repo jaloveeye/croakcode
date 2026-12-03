@@ -131,6 +131,21 @@ describe("history store", () => {
     expect(rows[0]?.messages).toBe(2)
   })
 
+  test("세션 제목을 저장하고 내보내기·목록·fork 에 반영한다", () => {
+    const store = createHistoryStore(root, undefined, undefined, { title: "처음 제목" })
+    store.persist(msg("user", "안녕"))
+    store.setTitle("바뀐 제목")
+    store.close()
+
+    expect(loadHistory(store.id)?.title).toBe("바뀐 제목")
+    expect(listHistory().find((row) => row.id === store.id)?.title).toBe("바뀐 제목")
+    expect(exportHistoryV2(store.id)?.info.title).toBe("바뀐 제목")
+
+    const forked = forkHistory(store.id, root)
+    expect(forked.title).toBe("바뀐 제목")
+    expect(loadHistory(forked.id)?.title).toBe("바뀐 제목")
+  })
+
   test("stats 는 assistant 메시지의 토큰·비용·도구·모델을 집계한다", () => {
     const store = createHistoryStore(root, undefined, "build")
     store.persist(msg("user", "해줘"))

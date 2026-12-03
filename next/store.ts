@@ -19,6 +19,11 @@ function ensureColumn(db: Database, table: string, column: string, ddl: string):
   if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`)
 }
 
+/** 세션 제목을 한 줄로 정리한다. 제어문자·개행은 공백으로 바꾼다. */
+function cleanTitle(raw: string): string {
+  return raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)
+}
+
 /** sessions.db 를 열고 (없으면 만들고) 스키마를 보장한다. 구버전 DB는 컬럼을 추가해 마이그레이션한다. */
 export function openDb(): Database {
   const dir = dataDir()
@@ -37,6 +42,7 @@ export function openDb(): Database {
   ensureColumn(db, "sessions", "updated_at", "updated_at INTEGER NOT NULL DEFAULT 0")
   ensureColumn(db, "sessions", "parent_id", "parent_id TEXT")
   ensureColumn(db, "sessions", "agent", "agent TEXT")
+  ensureColumn(db, "sessions", "title", "title TEXT")
   return db
 }
 
@@ -121,6 +127,8 @@ export function createStore(): Store {
 export type HistoryStore = {
   id: string
   persist(body: Message): void
+  /** 자동/수동 세션 제목을 저장한다. */
+  setTitle(title: string): void
   /** 이력 전체를 주어진 메시지로 교체한다(/undo·/redo·/compact). */
   replace(messages: Message[], reason?: LegacyReplaceReason): void
   setStatus(status: SessionStatus): void
@@ -139,6 +147,8 @@ export type HistoryStoreOptions = {
   legacyParentId?: string | null
   /** legacy 세션을 새로 만들 때 함께 기록할 기존 이력. */
   legacySeed?: Message[]
+  /** next/ 세션의 초기 제목. */
+  title?: string
 }
 
 /**
@@ -182,7 +192,7 @@ export function createHistoryStore(
     try {
       writer = createLegacyWriter(options.legacyFile, sessionId, cwd, agent, {
         createSession: options.legacyCreate,
-        title: options.legacyTitle,
+        title: options.legacyTitle ?? options.title,
         parentId: options.legacyParentId,
       })
       if (writer.created && options.legacySeed?.length) {
@@ -196,6 +206,9 @@ export function createHistoryStore(
   const clear = db.query("DELETE FROM messages WHERE session_id = ?")
   const status = db.query("UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?")
   const role = db.query("UPDATE sessions SET agent = ?, updated_at = ? WHERE id = ?")
+  const titleUpdate = db.query("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
+  const initialTitle = options.title ? cleanTitle(options.title) : ""
+  if (initialTitle) titleUpdate.run(initialTitle, now, sessionId)
   return {
     id: sessionId,
     persist(body: Message) {
@@ -203,6 +216,15 @@ export function createHistoryStore(
       seq += 1
       try {
         writer?.persist(body)
+      } catch {
+        // legacy 기록 실패가 대화를 막지 않는다.
+      }
+    },
+    setTitle(title) {
+      const next = cleanTitle(title)
+      titleUpdate.run(next, Date.now(), sessionId)
+      try {
+        writer?.setTitle(next)
       } catch {
         // legacy 기록 실패가 대화를 막지 않는다.
       }
@@ -246,6 +268,7 @@ export type HistorySource = "next" | "legacy"
 
 export type HistoryMeta = {
   id: string
+  title: string | null
   status: string
   cwd: string
   createdAt: number
@@ -259,6 +282,7 @@ export type HistoryMeta = {
 
 export type LoadedHistory = {
   id: string
+  title: string | null
   status: string
   cwd: string
   messages: Message[]
@@ -273,7 +297,7 @@ function listNextHistory(limit: number): HistoryMeta[] {
   try {
     return db
       .query(
-        `SELECT s.id, s.status, COALESCE(s.cwd, '') AS cwd, s.created_at AS createdAt, s.updated_at AS updatedAt,
+        `SELECT s.id, s.title, s.status, COALESCE(s.cwd, '') AS cwd, s.created_at AS createdAt, s.updated_at AS updatedAt,
                 (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS messages,
                 s.kind AS kind, s.parent_id AS parentId, s.agent AS agent
            FROM sessions s
@@ -294,7 +318,7 @@ function listLegacyHistory(limit: number): HistoryMeta[] {
   try {
     const rows = db
       .query(
-        `SELECT s.id, COALESCE(s.directory, '') AS cwd, s.time_created AS createdAt, s.time_updated AS updatedAt,
+        `SELECT s.id, s.title, COALESCE(s.directory, '') AS cwd, s.time_created AS createdAt, s.time_updated AS updatedAt,
                 (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id) AS messages
            FROM session s
           ORDER BY s.time_updated DESC
@@ -307,6 +331,7 @@ function listLegacyHistory(limit: number): HistoryMeta[] {
       kind: "session",
       parentId: null,
       agent: null,
+      title: typeof row.title === "string" && row.title.trim() ? cleanTitle(row.title) : null,
       source: "legacy",
     }))
   } catch {
@@ -333,11 +358,12 @@ function loadNextHistory(id: string): LoadedHistory | null {
   try {
     const row = db
       .query(
-        `SELECT id, status, COALESCE(cwd, '') AS cwd, kind, parent_id AS parentId, agent
+        `SELECT id, title, status, COALESCE(cwd, '') AS cwd, kind, parent_id AS parentId, agent
            FROM sessions WHERE id = ? AND kind IN ('session', 'run')`,
       )
       .get(id) as {
       id: string
+      title: string | null
       status: string
       cwd: string
       kind: HistoryKind
@@ -479,13 +505,14 @@ function loadLegacyHistory(id: string): LoadedHistory | null {
   try {
     const row = db
       .query(
-        `SELECT id, COALESCE(directory, '') AS cwd, time_created AS createdAt, time_updated AS updatedAt
+        `SELECT id, title, COALESCE(directory, '') AS cwd, time_created AS createdAt, time_updated AS updatedAt
            FROM session WHERE id = ?`,
       )
-      .get(id) as { id: string; cwd: string; createdAt: number; updatedAt: number } | null
+      .get(id) as { id: string; title: string | null; cwd: string; createdAt: number; updatedAt: number } | null
     if (!row) return null
     return {
       id: row.id,
+      title: typeof row.title === "string" && row.title.trim() ? cleanTitle(row.title) : null,
       status: "closed",
       cwd: row.cwd,
       messages: legacyMessages(db, id),
@@ -525,8 +552,8 @@ export function importLegacyHistory(id: string, cwd?: string): LoadedHistory | n
     const now = Date.now()
     db.transaction(() => {
       db.query(
-        "INSERT OR IGNORE INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id) VALUES (?, 'closed', NULL, 'session', ?, ?, ?, NULL)",
-      ).run(legacy.id, cwd ?? legacy.cwd, now, now)
+        "INSERT OR IGNORE INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, title) VALUES (?, 'closed', NULL, 'session', ?, ?, ?, NULL, ?)",
+      ).run(legacy.id, cwd ?? legacy.cwd, now, now, legacy.title)
       const existing = db.query("SELECT 1 AS found FROM messages WHERE session_id = ? LIMIT 1").get(id)
       if (existing) return
       const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
@@ -559,8 +586,8 @@ export function forkHistory(id: string, cwd?: string, agent?: string, atMessage?
   try {
     db.transaction(() => {
       db.query(
-        "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, agent) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?, ?)",
-      ).run(forkedId, targetCwd, now, now, source.id, targetAgent)
+        "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, agent, title) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?, ?, ?)",
+      ).run(forkedId, targetCwd, now, now, source.id, targetAgent, source.title)
       const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
       for (const [seq, message] of messages.entries()) insert.run(forkedId, seq, JSON.stringify(message))
     })()
@@ -569,6 +596,7 @@ export function forkHistory(id: string, cwd?: string, agent?: string, atMessage?
   }
   return {
     id: forkedId,
+    title: source.title,
     status: "running",
     cwd: targetCwd,
     messages,
@@ -640,6 +668,7 @@ export function exportHistory(id: string, sanitize = false): ExportData | null {
       kind: loaded.kind,
       parentId: loaded.parentId,
       agent: loaded.agent,
+      title: loaded.title,
     },
     messages: sanitize ? loaded.messages.map(redactExportMessage) : loaded.messages,
   }
@@ -817,7 +846,7 @@ export function exportHistoryV2(id: string, sanitize = false): ExportV2Data | nu
   const times = historyTimes(id)
   const cwd = loaded.cwd || process.cwd()
   const agent = loaded.agent ?? "orchestrator"
-  const title = firstUserText(messages) ?? `세션 ${loaded.id}`
+  const title = loaded.title?.trim() || firstUserText(messages) || `세션 ${loaded.id}`
   return {
     version: 2,
     info: {
@@ -1063,13 +1092,14 @@ function insertImportedHistory(
   const parentId =
     typeof info.parentId === "string" ? info.parentId : typeof info.parentID === "string" ? info.parentID : null
   const agent = typeof info.agent === "string" ? info.agent : null
+  const title = typeof info.title === "string" && info.title.trim() ? cleanTitle(info.title) : null
   const db = openDb()
   try {
     const now = Date.now()
     db.transaction(() => {
       db.query(
-        "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, agent) VALUES (?, 'closed', NULL, ?, ?, ?, ?, ?, ?)",
-      ).run(id, kind, cwd, now, now, parentId, agent)
+        "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, parent_id, agent, title) VALUES (?, 'closed', NULL, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(id, kind, cwd, now, now, parentId, agent, title)
       const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
       for (const [seq, message] of messages.entries()) insert.run(id, seq, JSON.stringify(message))
     })()

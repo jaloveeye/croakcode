@@ -54,6 +54,8 @@ function colorEnabled(stdout: NodeJS.WriteStream): boolean {
 
 export type Status = {
   name: string
+  /** 세션 제목(자동/수동). 없으면 이름을 그대로 쓴다. */
+  title?: string
   inbound: string
   activity: "idle" | "busy"
   peers: number
@@ -250,7 +252,9 @@ export function createTui(
 
   const sidebarLines = (): SidebarLine[] => {
     const s = state.status
-    const lines: SidebarLine[] = [{ text: s.name, bold: true }]
+    const heading = s.title || s.name
+    const lines: SidebarLine[] = [{ text: heading, bold: true }]
+    if (s.title && s.title !== s.name) lines.push({ text: s.name, muted: true })
     if (s.sessionId) lines.push({ text: s.sessionId, muted: true })
     lines.push({ text: "" })
     lines.push({ text: "Session", bold: true })

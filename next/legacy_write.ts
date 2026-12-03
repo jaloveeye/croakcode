@@ -96,6 +96,8 @@ export type LegacyWriter = {
   replace(messages: Message[], reason?: LegacyReplaceReason): void
   /** 이후 assistant 메시지에 기록할 에이전트 역할을 바꾼다. */
   setAgent(agent: string): void
+  /** legacy 세션 제목을 바꾼다. */
+  setTitle(title: string): void
   close(): void
 }
 
@@ -441,6 +443,11 @@ export function createLegacyWriter(
         author = next
         if (sessionColumns.has("agent")) {
           db.query("UPDATE session SET agent = ? WHERE id = ?").run(next, sessionId)
+        }
+      },
+      setTitle(title) {
+        if (sessionColumns.has("title")) {
+          db.query("UPDATE session SET title = ? WHERE id = ?").run(title, sessionId)
         }
       },
       close() {

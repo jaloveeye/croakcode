@@ -868,8 +868,10 @@ describe("serve API 동등 표면", () => {
     expect((await request(server, "/api/session?cursor=broken")).status).toBe(400)
     expect((await request(server, "/api/session?cursor=broken&order=asc")).status).toBe(400)
 
-    const searched = (await (await request(server, "/api/session?search=안녕")).json()) as Json
+    const searched = (await (await request(server, "/api/session?search=v2")).json()) as Json
     expect((searched.items as Json[]).map((item) => item.id)).toContain(id)
+    const contentSearch = (await (await request(server, "/api/session?search=안녕")).json()) as Json
+    expect(contentSearch.items).toEqual([])
     const emptySearch = (await (await request(server, "/api/session?search=없는제목")).json()) as Json
     expect(emptySearch.items).toEqual([])
     const rooted = (await (await request(server, "/api/session?roots=true")).json()) as Json

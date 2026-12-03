@@ -1189,6 +1189,46 @@ describe("session history", () => {
     expect(next).toHaveLength(6)
   })
 
+  test("첫 턴 뒤 첫 사용자 메시지로 제목을 만들고 /title 로 바꾼다", async () => {
+    const out: string[] = []
+    const titles: string[] = []
+    const session = await openWith("title-auto", out, {
+      gate: textGate("응답"),
+      onTitle: (title) => titles.push(title),
+    })
+
+    await session.handleLine("맥락 한도를 조정해 줘")
+    expect(titles).toEqual(["맥락 한도를 조정해 줘"])
+
+    out.length = 0
+    await session.handleLine("/title")
+    expect(out.join("")).toContain("(제목) 맥락 한도를 조정해 줘")
+
+    await session.handleLine("/title 새 제목")
+    expect(titles.at(-1)).toBe("새 제목")
+
+    // 두 번째 턴부터는 자동 제목이 기존 제목을 덮어쓰지 않는다.
+    await session.handleLine("다음 질문")
+    expect(titles.at(-1)).toBe("새 제목")
+  })
+
+  test("저장된 제목이 있으면 첫 턴 뒤에도 자동 제목을 만들지 않는다", async () => {
+    const out: string[] = []
+    const titles: string[] = []
+    const session = await openWith("title-resume", out, {
+      gate: textGate("응답"),
+      title: "이어가는 제목",
+      onTitle: (title) => titles.push(title),
+    })
+
+    await session.handleLine("새 질문")
+    expect(titles).toEqual([])
+
+    out.length = 0
+    await session.handleLine("/title")
+    expect(out.join("")).toContain("(제목) 이어가는 제목")
+  })
+
   test("/context 로 맥락 한도와 자동 압축 비율을 바꾸고 되돌린다", async () => {
     const out: string[] = []
     const session = await openWith("context-command", out, { gate: textGate("응답") })
@@ -1504,6 +1544,8 @@ async function openWith(
     snapshotID?: string
     onAppend?: (message: Message) => void
     onReplace?: (messages: Message[]) => void
+    onTitle?: (title: string) => void
+    title?: string
     ask?: Ask
   },
 ): Promise<Session> {
@@ -1520,6 +1562,8 @@ async function openWith(
     onAppend: options.onAppend,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
+    onTitle: options.onTitle,
+    title: options.title,
     ask: options.ask,
   })
   opened.push(session)

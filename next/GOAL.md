@@ -20,7 +20,7 @@
 | 배포 대체 | 기존 `croakcode` 바이너리를 실제로 대체할 수 있는가 | 25~30% |
 
 **현재 한 줄 결론:** 표면 기능은 상당히 갖췄고 `run`·서버/ACP 셸 승인·지시문·커스텀 에이전트까지 연결했지만,
-장기 세션 자동 압축은 비율 설정으로 들어갔지만 자동 제목·워크스페이스·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
+장기 세션 자동 압축과 첫 메시지 기반 자동 제목이 들어갔지만 모델 요약 제목·워크스페이스·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
 
 ## 1. 갱신 규칙 (필수)
 
@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-03 |
-| 기준 커밋 | `b6fe4b3` + 이번 작업 트리 |
+| 기준 커밋 | `513c674` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 595 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 604 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -108,7 +108,7 @@
 | 기본 TUI | 무인자 실행(TTY) → `session` TUI | 동등 | 비TTY는 사용법 출력 |
 | `run` | `run [--format text\|json] [--agent] [--model] [--attach] [--yes] <프롬프트>` + 기존 `run <file>` 호환 | 부분~동등 | 권한 규칙·MCP/플러그인 옵션 차이 |
 | `resume` | `resume` | 부분 | `--prompt`, `--model`, `--dangerously-skip-permissions` 등 없음 |
-| `session` | `session list/timeline/delete` | 부분~동등 | 세션 목록·삭제·타임라인은 있음 |
+| `session` | `session list/timeline/delete` | 부분~동등 | 세션 목록(제목 포함)·삭제·타임라인은 있음 |
 | `models` | `models` | 부분~동등 | 게이트·플러그인 config/provider 모델, 공급자 라우팅은 gate 고정 |
 | `providers` | `providers/auth list/login/logout` | 부분~동등 | gate 단일 공급자, 플러그인 auth/provider 훅 로그인·목록 지원 |
 | `agent` | `agent list` (내장 + 프로젝트/전역 `.md` + 설정 정의) | 부분~동등 | `agent create` 없음 |
@@ -146,10 +146,10 @@
 | 스킬 명령 | 스킬을 명령으로 등록 | `/skills` 조회·`skill` 도구·`/<스킬명>` 실행(같은 이름 명령 우선) | 동등 | — |
 | 인증 | `/login`, `/logout`, `/whoami` | 동일 | 동등 | gate 한정 |
 | 모델/에이전트 | `/model`, `/agents` | 동일 | 부분~동등 | 모델 변형·공급자 전환 없음 |
-| 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 + `/context` 런타임 맥락 한도/압축 비율 | 부분 | 세션 항목의 깊이 차이 |
+| 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 + `/context` 런타임 맥락 한도/압축 비율, `/title [제목]` | 부분 | 세션 항목의 깊이 차이 |
 | 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound` | 신규 | 기존에 없던 기능 |
 
-슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하지만 자동 제목/요약·워크스페이스·전용 승인 대화상자·공급자 전환의 깊이는 아직 따라오지 않았다.
+슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하고 첫 사용자 메시지에서 제목을 만들지만, 모델이 다듬는 요약 제목·워크스페이스·전용 승인 대화상자·공급자 전환의 깊이는 아직 따라오지 않았다.
 
 ## 7. 세션 / 영속 / 복구
 
@@ -163,12 +163,12 @@
 | undo/redo | 메시지 + 파일 스냅샷 revert | 메시지 이력 + 도구가 바꾼 파일 스냅샷 revert | 부분 | 셸·외부 변경, 비텍스트/대용량 파일은 제외 |
 | 세션 공유 | croakcode는 외부 업로드 거부 | 동일하게 거부 | 의도적 | 기존 정책과 동일 |
 | export/import | v1/v2/공유 URL | 지원 | 부분~동등 | 세부 포맷 차이 |
-| 세션 제목/요약 | 자동 생성 | 이름 기반 | 없음 | 자동 title/summary 없음 |
+| 세션 제목/요약 | 모델이 대화를 요약해 자동 생성 | 첫 사용자 메시지에서 한 줄 제목을 자동 생성해 `sessions.db`·TUI 사이드바·CLI 목록·v2/export·fork·legacy mirror에 반영하고 `/title [제목]`으로 수동 변경 | 부분 | 모델 요약 제목이 아니라 첫 메시지 기반, 자동 대화 요약은 `/compact`에만 있음 |
 | 프로젝트/워크스페이스 | 프로젝트·worktree·workspace | cwd 단일 | 없음 | 멀티 프로젝트·워크스페이스 없음 |
 | 세션 간 메시징 | 없음 | 있음 | 신규 | — |
 
 세션은 기본기는 상당히 갖췄고, `/undo`는 이제 메시지 이력과 함께 도구가 바꾼 파일도 되돌린다.
-맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 자동 제목/워크스페이스다.
+맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 모델 요약 제목·워크스페이스다.
 
 ## 8. TUI
 
@@ -182,7 +182,7 @@
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
 | 셸 모드 `!` | 지원 | 지원 — `!명령 [인자...]`을 argv로 파싱해 기존 셸 승인·permit 경로로 실행. 파이프·리다이렉션 없음 | 부분~동등 | 셸 연산자·변수 확장 없음 |
 | 승인 UI | 도구 실행 전 승인 | TUI/REPL 텍스트 승인 + 게이트 permit (셸 임의 명령), 서버 `/permission`·ACP `session/request_permission`·`run --yes` | 부분 | 전용 승인 대화상자·세밀한 영속 규칙 없음 |
-| 사이드바 | 있음 | 세션·모델·비용·MCP·LSP·todo·수정 파일 | 부분~동등 | — |
+| 사이드바 | 있음 | 제목·세션·모델·비용·MCP·LSP·todo·수정 파일 | 부분~동등 | — |
 | 에이전트 순환 | Tab으로 다음/이전 역할 | Tab(설정 가능)으로 subagent를 건너뛰고 primary/all 역할 순환. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`으로 해제 | 부분~동등 | 이전 역할 단축키 없음 |
 | which-key | 있음 | 전체 키바인드 패널 | 동등 | — |
 | 테마/키바인드 | `tui.json`, 테마 | 9개 내장 + 사용자 테마 | 부분~동등 | — |
@@ -201,7 +201,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션·메시지·권한 조회/응답, health/config/path/agent/skill/models, SSE `/event`, `/file`·`/file/content`·`/file/status`, `/find`·`/find/file`·`/find/symbol`, `/provider`·`/provider/auth`·`/provider/:id/oauth/authorize·callback`·`/auth/:id` PUT/DELETE, `/tui/*`(인프로세스 제어 큐 + 이벤트 발행), v2 `/api/session`·`prompt`·`message`·`context`·`wait`·`compact`·`/api/model`·`/api/provider` | 부분~동등 | v2 세션/메시지/모델은 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션을 지원한다. `search` 대상 title은 저장 컬럼이 없어 첫 사용자 텍스트에서 파생한다. `/auth` 자격 증명은 `~/.config/croak/auth.json`에 저장되고 `/provider`의 `connected`/`enabled`에 반영되며, 플러그인 `auth` 훅 OAuth/API 키·`auth.loader` 공급자 옵션과 `provider` 훅 모델도 연결했다. 모델 호출 라우팅은 여전히 게이트 단일 공급자다. TUI 제어 큐·이벤트 발행은 서버에 구현됐으나 이를 소비하는 원격 TUI 클라이언트는 없다 |
+| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션·메시지·권한 조회/응답, health/config/path/agent/skill/models, SSE `/event`, `/file`·`/file/content`·`/file/status`, `/find`·`/find/file`·`/find/symbol`, `/provider`·`/provider/auth`·`/provider/:id/oauth/authorize·callback`·`/auth/:id` PUT/DELETE, `/tui/*`(인프로세스 제어 큐 + 이벤트 발행), v2 `/api/session`·`prompt`·`message`·`context`·`wait`·`compact`·`/api/model`·`/api/provider` | 부분~동등 | v2 세션/메시지/모델은 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션을 지원한다. `search`는 세션 id·title(저장값 또는 첫 사용자 텍스트 파생)·cwd를 대상으로 한다. `/auth` 자격 증명은 `~/.config/croak/auth.json`에 저장되고 `/provider`의 `connected`/`enabled`에 반영되며, 플러그인 `auth` 훅 OAuth/API 키·`auth.loader` 공급자 옵션과 `provider` 훅 모델도 연결했다. 모델 호출 라우팅은 여전히 게이트 단일 공급자다. TUI 제어 큐·이벤트 발행은 서버에 구현됐으나 이를 소비하는 원격 TUI 클라이언트는 없다 |
 | `web` | 본격 웹 UI | 자체 포함 기본 UI | 부분 | 세션·메시지·이미지 전송 중심 |
 | `attach` | 원격 전체 TUI | TUI/REPL + 일부 명령 | 부분 | undo/redo/compact/이미지/승인 없음 |
 | `acp` | ACP 서버 | ACP 메서드 + `session/request_permission` 셸 승인 | 부분~동등 | 전용 승인 대화상자 없음 |
@@ -258,7 +258,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 자동 제목/요약, 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 5개 CLI 명령, 배포 전환 |
+| 단순 미구현 | 모델 요약 제목, 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 5개 CLI 명령, 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -277,7 +277,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 - [x] 세션: 파일 스냅샷 기반 undo/revert — 도구가 바꾼 파일의 턴 이전 상태를 남기고 `/undo`/`/redo`가 복원·삭제
 - [x] 세션: 자동 압축 — `contextLimit`(`252K`/`1M`)과 `compaction.at`(기본 80%) 기준, 성공 턴 뒤 자동 실행(`next/config.ts`, `next/session.ts`, 테스트)
-- [ ] 세션: 자동 제목/요약, 프로젝트/워크스페이스
+- [x] 세션: 자동 제목 — 첫 사용자 메시지에서 한 줄 제목을 만들어 저장하고 사이드바·세션 목록·v2/export·fork·legacy mirror에 반영, `/title [제목]` 수동 변경 (`next/session.ts`, `next/store.ts`, 테스트)
+- [ ] 세션: 모델 요약 제목, 프로젝트/워크스페이스
 - [x] TUI `!` 셸 모드: `!명령 [인자...]`을 argv로 파싱해 TUI/REPL 승인·permit 경로로 실행(파이프·리다이렉션 없음)
 - [x] TUI `$EDITOR`: `$VISUAL`/`$EDITOR`로 현재 입력을 편집(Ctrl+X)하고 결과를 입력줄에 반영
 - [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, 메시지 액션
@@ -308,6 +309,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-03 | session-auto-title | 세션 자동 제목: 첫 사용자 턴이 끝나면 메시지 텍스트에서 한 줄 제목을 만들어 `sessions.db`의 `title` 컬럼에 저장하고 TUI 사이드바·`session list`·v2 세션/export·fork·legacy `session.title` mirror에 반영한다. 저장된 제목이 있으면 자동 생성을 건너뛰고, `/title [제목]`으로 수동 변경한다. 새 세션 생성 API의 제목도 같은 컬럼에 저장하며 서버 검색은 id·title·cwd를 본다(`next/session.ts`, `next/store.ts`, `next/legacy_write.ts`, `next/server.ts`, `next/cli.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 604 pass / 0 fail, `bun run build:next` 통과, 첫 턴 자동 제목·`/title` 수동 변경·저장 제목 유지·store/export/fork/list 제목·search title·TUI 사이드바 제목 테스트 통과 |
 | 2026-12-03 | context-compaction | 맥락 한도와 자동 압축 설정: `croakcode.json`/`opencode.json`의 `contextLimit`이 `252K`/`1M`/숫자를 받아 모델 메타데이터 한도보다 우선하고, `compaction.auto`(기본 true)·`compaction.at`(0~1 또는 `80%`, 기본 0.8) 비율을 넘으면 성공 턴 뒤 자동 압축한다. 세션 중에는 `/context [한도] [비율]`로 한도/비율을 바꾸고, `/context auto on|off`, `/context reset`으로 자동 압축과 설정값 복귀를 제어한다. 실패 턴·이미 진행 중인 압축은 건너뛰고 사이드바와 같은 토큰 합계를 쓴다(`next/config.ts`, `next/session.ts`, `next/session.test.ts`, `next/config.test.ts`) | `bun run test:next` 601 pass / 0 fail, `bun run build:next` 통과, 252K/1M 파싱·잘못된 비율 무시·자동 압축 실행/임계 미달/auto=false·contextLimit 우선·`/context` 런타임 적용/reset 테스트 통과 |
 | 2026-12-03 | tab-agent-cycle | Tab 역할 전환과 on/off: TUI `agent_cycle` 키바인드(기본 `tab`)가 `Session.cycleAgent`로 subagent를 건너뛰고 primary/all 역할을 순환한다. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`이면 Tab이 입력 문자로 남는다. which-key에서도 비활성 항목을 숨긴다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 601 pass / 0 fail, `bun run build:next` 통과, Tab 순환·비활성 시 입력 유지·순환 순서/역방향·subagent 제외 테스트 통과 |
 | 2026-12-03 | file-snapshot-undo | `/undo`/`/redo`가 대화 이력과 함께 도구가 바꾼 파일도 되돌린다. 사용자 턴마다 첫 변경 전 파일 상태를 `snapshots/<영속 세션 id>.json`(cwd 일치 시에만 적용, 50턴/8MB 제한)에 원자적으로 저장하고, `write`·`edit`·`apply_patch`(이동 포함)의 대상 경로를 수집한다. 재개 세션은 DB 세션 id를 스냅샷 키로 넘겨 프로세스를 다시 열어도 undo가 이어진다. undo는 이후 턴 스냅샷을 최신 턴부터 복원하고 그 턴에서 새로 만든 파일은 지우며, redo용으로 현재 파일 상태를 따로 보관한다. cwd 밖·비밀 경로·심볼릭 링크는 기존 fsafe 검증으로 거부하고 바이너리/쓰기 상한(64KiB) 초과 파일은 건너뛴다. `/compact`는 턴 번호가 바뀌므로 스냅샷을 비운다(`next/snapshot.ts`, `next/session.ts`, 테스트) | `bun run test:next` 590 pass / 0 fail, `bun run build:next` 통과, 기존 파일 복원·새 파일 삭제·redo 재적용·재시작 후 undo·턴 스냅샷 영속/cwd 불일치·경로/바이너리 제한 단위 테스트 통과 |
