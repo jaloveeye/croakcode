@@ -9,11 +9,21 @@
  */
 import { spawn, type ChildProcess } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { createServer } from "node:http"
 import { isIP } from "node:net"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve, sep } from "node:path"
 import { configDir } from "./auth"
 
 const CONFIG_MAX_BYTES = 64 * 1024
@@ -72,7 +82,7 @@ export type McpRemoteConfig = {
 
 export type McpServerConfig = McpLocalConfig | McpRemoteConfig
 
-export type McpConfigSkip = { file: string; reason: "untrusted" }
+export type McpConfigSkip = { file: string; reason: "untrusted" | "unsafe" }
 export type McpConfigError = { file: string; message: string }
 
 export type McpConfig = {
@@ -380,13 +390,37 @@ function readConfigFile(file: string): unknown {
   }
 }
 
-type ConfigFile = { file: string; trusted: boolean }
+type ConfigFile = { file: string; trusted: boolean; root?: string }
 
 function globalConfigFiles(): string[] {
   const home = homedir()
   const files = [join(home, ".config", "croakcode", "mcp.json"), join(home, ".croakcode", "mcp.json")]
   if (process.env.CROAK_CONFIG_DIR) files.push(join(configDir(), "mcp.json"))
   return files
+}
+
+/** 프로젝트 설정을 신뢰할 수 있는 상위 경계. 저장소 밖의 상위 디렉터리는 읽지 않는다. */
+function projectRoot(cwd: string): string {
+  let dir = resolve(cwd)
+  while (true) {
+    if (existsSync(join(dir, ".git"))) return dir
+    const parent = dirname(dir)
+    if (parent === dir) return resolve(cwd)
+    dir = parent
+  }
+}
+
+function projectDirs(cwd: string, root: string): string[] {
+  const dirs: string[] = []
+  let dir = resolve(cwd)
+  while (true) {
+    dirs.push(dir)
+    if (dir === root) break
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return dirs.reverse()
 }
 
 function configFiles(cwd: string): ConfigFile[] {
@@ -397,18 +431,15 @@ function configFiles(cwd: string): ConfigFile[] {
   if (!disabled) {
     for (const file of globals) files.push({ file, trusted: true })
   }
-  files.push({ file: join(cwd, ".opencode", "mcp.json"), trusted: false })
-  const ancestors: string[] = []
-  let dir = resolve(cwd)
-  while (true) {
-    ancestors.push(join(dir, ".croakcode", "mcp.json"))
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  for (const file of ancestors.reverse()) {
-    if (disabled && globalSet.has(file)) continue
-    if (!files.some((item) => item.file === file)) files.push({ file, trusted: false })
+  const root = projectRoot(cwd)
+  const current = resolve(cwd)
+  for (const dir of projectDirs(cwd, root)) {
+    const opencode = join(dir, ".opencode", "mcp.json")
+    const croak = join(dir, ".croakcode", "mcp.json")
+    if (dir === current && !(disabled && globalSet.has(opencode))) {
+      files.push({ file: opencode, trusted: false, root })
+    }
+    if (!(disabled && globalSet.has(croak))) files.push({ file: croak, trusted: false, root })
   }
   const explicit = process.env.CROAKCODE_MCP_CONFIG
   if (explicit) {
@@ -416,6 +447,38 @@ function configFiles(cwd: string): ConfigFile[] {
     if (!files.some((item) => item.file === file)) files.push({ file, trusted: true })
   }
   return files
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+function worldWritable(path: string): boolean {
+  try {
+    const stat = statSync(path)
+    return stat.isDirectory() && (stat.mode & 0o002) !== 0
+  } catch {
+    return false
+  }
+}
+
+/** 프로젝트 설정 경로가 repo root 안에 있고, root 부터 설정 디렉터리까지 world-writable 이 아닌지 확인한다. */
+function trustedProjectFile(file: string, root: string): boolean {
+  const base = realPath(dirname(file))
+  const realRoot = realPath(root)
+  if (base !== realRoot && !base.startsWith(`${realRoot}${sep}`)) return false
+  let dir = base
+  while (true) {
+    if (worldWritable(dir)) return false
+    if (dir === realRoot) return true
+    const parent = dirname(dir)
+    if (parent === dir || !parent.startsWith(realRoot)) return false
+    dir = parent
+  }
 }
 
 function entriesOf(raw: unknown, file: string): Record<string, unknown> {
@@ -547,10 +610,14 @@ export function addMcpServer(input: AddMcpServerInput): AddMcpServerResult {
 export function loadMcpConfig(cwd = process.cwd()): McpConfig {
   const config: McpConfig = { servers: {}, files: [], skipped: [], errors: [] }
   const trustProject = process.env.CROAKCODE_TRUST_PROJECT_MCP === "1"
-  for (const { file, trusted } of configFiles(cwd)) {
+  for (const { file, trusted, root } of configFiles(cwd)) {
     if (!existsSync(file)) continue
     if (!trusted && !trustProject) {
       config.skipped.push({ file, reason: "untrusted" })
+      continue
+    }
+    if (!trusted && root && !trustedProjectFile(file, root)) {
+      config.skipped.push({ file, reason: "unsafe" })
       continue
     }
     let raw: unknown
@@ -754,15 +821,71 @@ function readAuthStore(): McpAuthStore {
 function writeAuthStore(store: McpAuthStore): void {
   mkdirSync(configDir(), { recursive: true, mode: 0o700 })
   const file = mcpAuthFile()
-  const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", { mode: 0o600 })
-  renameSync(tmp, file)
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", { mode: 0o600 })
+    renameSync(tmp, file)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw new McpError("auth_store", `MCP 인증 저장소를 쓰지 못했다: ${file} (${messageOf(error)})`)
+  }
+}
+
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    const end = Date.now() + ms
+    while (Date.now() < end) {
+      // Atomics.wait 를 쓸 수 없는 환경의 짧은 대기.
+    }
+  }
+}
+
+const AUTH_LOCK_TIMEOUT_MS = 2_000
+const AUTH_LOCK_STALE_MS = 10_000
+
+/** 여러 croakcode 프로세스가 같은 인증 저장소를 read-modify-write 하지 않도록 잠근다. */
+function withAuthStoreLock<T>(fn: () => T): T {
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 })
+  const lock = `${mcpAuthFile()}.lock`
+  const deadline = Date.now() + AUTH_LOCK_TIMEOUT_MS
+  while (true) {
+    try {
+      writeFileSync(lock, `${process.pid}\n`, { flag: "wx", mode: 0o600 })
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw new McpError("auth_store", `MCP 인증 저장소를 잠그지 못했다: ${lock} (${messageOf(error)})`)
+      }
+      try {
+        const stat = statSync(lock)
+        if (Date.now() - stat.mtimeMs > AUTH_LOCK_STALE_MS) {
+          rmSync(lock, { force: true })
+          continue
+        }
+      } catch {
+        // 잠금이 방금 사라졌으면 다시 시도한다.
+      }
+      if (Date.now() >= deadline) {
+        throw new McpError("auth_store", `MCP 인증 저장소 잠금 시간 초과: ${lock}`)
+      }
+      sleepSync(20 + Math.floor(Math.random() * 30))
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    rmSync(lock, { force: true })
+  }
 }
 
 function mutateAuthStore(fn: (store: McpAuthStore) => void): void {
-  const store = readAuthStore()
-  fn(store)
-  writeAuthStore(store)
+  withAuthStoreLock(() => {
+    const store = readAuthStore()
+    fn(store)
+    writeAuthStore(store)
+  })
 }
 
 function authEntryFor(name: string, url: string): McpAuthEntry | undefined {
@@ -1190,6 +1313,14 @@ type CallbackServer = {
   close(): void
 }
 
+function callbackListenHost(host: string): string {
+  return host.replace(/^\[|\]$/gu, "")
+}
+
+function callbackUrlHost(host: string): string {
+  return isIP(host) === 6 ? `[${host}]` : host
+}
+
 function startCallbackServer(
   host: string,
   port: number,
@@ -1208,8 +1339,16 @@ function startCallbackServer(
     code.catch(() => {})
     let closed = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    const listenHost = callbackListenHost(host)
     const server = createServer((request, response) => {
-      const url = new URL(request.url ?? "/", "http://127.0.0.1")
+      let url: URL
+      try {
+        url = new URL(request.url ?? "/", "http://127.0.0.1")
+      } catch {
+        response.writeHead(400, { "content-type": "text/plain; charset=utf-8" })
+        response.end("Bad request")
+        return
+      }
       if (url.pathname !== path) {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" })
         response.end("Not found")
@@ -1219,10 +1358,9 @@ function startCallbackServer(
       const got = url.searchParams.get("code")
       const gotState = url.searchParams.get("state")
       if (gotState !== state) {
+        // 다른 요청이 인증을 중단시키지 않도록 잘못된 state 는 응답만 하고 계속 기다린다.
         response.writeHead(400, { "content-type": "text/html; charset=utf-8" })
         response.end(OAUTH_HTML(false, "state 값이 올바르지 않다."))
-        rejectCode(new McpError("auth", "OAuth state 가 요청과 다르다"))
-        close()
         return
       }
       if (error || !got) {
@@ -1250,12 +1388,16 @@ function startCallbackServer(
     }, timeout)
     server.on("error", (error) => {
       if (timer) clearTimeout(timer)
-      rejectSetup(new McpError("auth", `OAuth 콜백 서버를 열 수 없다: ${error.message}`))
+      const failure = new McpError("auth", `OAuth 콜백 서버를 열 수 없다: ${error.message}`)
+      rejectSetup(failure)
+      rejectCode(failure)
+      close()
     })
-    server.listen(port, host, () => {
+    server.listen(port, listenHost, () => {
       const address = server.address()
       const actual = typeof address === "object" && address ? address.port : port
-      resolveSetup({ redirectUri: `http://${host}:${actual}${path}`, code, close })
+      const redirectUri = `http://${callbackUrlHost(listenHost)}:${actual}${path}`
+      resolveSetup({ redirectUri, code, close })
     })
   })
 }
@@ -1318,6 +1460,12 @@ export async function beginMcpAuth(name: string, options: BeginMcpAuthOptions = 
   }
   if (server.oauth === false) throw new McpError("config_invalid", `OAuth 가 꺼져 있다: ${name}`)
   const oauth = server.oauth ?? {}
+  if (
+    options.callbackPort !== undefined &&
+    (!Number.isInteger(options.callbackPort) || options.callbackPort < 0 || options.callbackPort > 65535)
+  ) {
+    throw new McpError("config_invalid", "OAuth callbackPort 는 0~65535 사이의 정수여야 한다")
+  }
   const metadata = await discoverOAuth(server.url, server.timeout)
   const entry = authEntryFor(name, server.url)
   const redirect = oauth.redirectUri ? new URL(oauth.redirectUri) : undefined
@@ -1779,7 +1927,6 @@ class SseMcpClient implements Client {
     { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
   >()
   private closed = false
-  private total = 0
   private resolveEndpoint!: () => void
   private rejectEndpoint!: (error: Error) => void
 
@@ -1869,12 +2016,18 @@ class SseMcpClient implements Client {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-        this.total += value.byteLength
-        if (this.total > MAX_SSE_BYTES) throw new McpError("protocol", "MCP SSE 응답이 너무 크다")
         buffer += decoder.decode(value, { stream: true })
         const parsed = sseEvents(buffer)
         buffer = parsed.rest
-        for (const block of parsed.events) this.dispatch(block)
+        if (Buffer.byteLength(buffer) > MAX_SSE_BYTES) {
+          throw new McpError("protocol", "MCP SSE 이벤트가 너무 크다")
+        }
+        for (const block of parsed.events) {
+          if (Buffer.byteLength(block) > MAX_SSE_BYTES) {
+            throw new McpError("protocol", "MCP SSE 이벤트가 너무 크다")
+          }
+          this.dispatch(block)
+        }
       }
       buffer += decoder.decode()
       if (buffer.trim()) this.dispatch(buffer)

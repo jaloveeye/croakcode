@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import {
@@ -254,6 +264,28 @@ describe("mcp config", () => {
     expect(config.files).toEqual([])
   })
 
+  test("상위 탐색은 repo root 에서 멈추고 world-writable 프로젝트 경로는 거부한다", () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const base = tempDir()
+    const repo = join(base, "repo")
+    const nested = join(repo, "pkg", "deep")
+    mkdirSync(join(repo, ".git"), { recursive: true })
+    mkdirSync(nested, { recursive: true })
+    const inside = writeConfig(repo, {
+      servers: { inside: { type: "remote", url: "https://example.com/inside" } },
+    })
+    writeConfig(base, { servers: { outside: { type: "remote", url: "https://example.com/outside" } } })
+
+    const scoped = loadMcpConfig(nested)
+    expect(scoped.files).toEqual([inside])
+    expect(Object.keys(scoped.servers)).toEqual(["inside"])
+
+    chmodSync(dirname(inside), 0o777)
+    const unsafe = loadMcpConfig(nested)
+    expect(unsafe.servers).toEqual({})
+    expect(unsafe.skipped).toContainEqual({ file: inside, reason: "unsafe" })
+  })
+
   test("잘못된 URL·심볼릭 링크·JSON 은 파일/항목 오류로 모은다", () => {
     process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
     const dir = tempDir()
@@ -353,6 +385,18 @@ describe("mcp config write", () => {
     const document = JSON.parse(readFileSync(file, "utf8")) as any
     expect(Object.keys(document.mcp)).toEqual(["legacy", "new"])
     expect(loadMcpConfig(dir).servers.new).toMatchObject({ type: "local", command: ["node", "new.mjs"] })
+  })
+
+  test("오래된 인증 저장소 잠금은 회수하고 새 잠금을 남기지 않는다", () => {
+    const dir = tempDir()
+    process.env.CROAK_CONFIG_DIR = dir
+    const lock = join(dir, "mcp-auth.json.lock")
+    writeFileSync(lock, "stale\n")
+    const old = new Date(Date.now() - 60_000)
+    utimesSync(lock, old, old)
+    removeMcpAuth("remote")
+    expect(existsSync(lock)).toBe(false)
+    expect(JSON.parse(readFileSync(join(dir, "mcp-auth.json"), "utf8"))).toEqual({ version: 1, servers: {} })
   })
 
   test("OAuth 저장 상태 요약은 토큰 원문을 노출하지 않는다", () => {
@@ -741,6 +785,9 @@ describe("mcp oauth", () => {
             start(controller) {
               stream = controller
               controller.enqueue(encoder.encode("event: endpoint\ndata: /messages?session=abc\n\n"))
+              // 오래 살아 있는 SSE 스트림의 keepalive 누적이 요청 상한으로 오인되지 않아야 한다.
+              const keepalive = `: ${"x".repeat(64 * 1024)}\n\n`
+              for (let i = 0; i < 65; i++) controller.enqueue(encoder.encode(keepalive))
             },
           })
           return new Response(body, { headers: { "content-type": "text/event-stream" } })
@@ -1006,6 +1053,73 @@ describe("mcp oauth", () => {
       } finally {
         await runtime.close()
       }
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("잘못된 state 콜백은 인증을 중단시키지 않고 다음 콜백을 기다린다", async () => {
+    const dir = tempDir()
+    process.env.CROAK_CONFIG_DIR = dir
+    let server: ReturnType<typeof Bun.serve>
+    const origin = () => `http://127.0.0.1:${server.port}`
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/mcp") {
+          return new Response("unauthorized", {
+            status: 401,
+            headers: { "www-authenticate": `Bearer resource_metadata="${origin()}/resource"` },
+          })
+        }
+        if (url.pathname === "/resource") return Response.json({ authorization_servers: [origin()] })
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+          return Response.json({
+            authorization_endpoint: `${origin()}/authorize`,
+            token_endpoint: `${origin()}/token`,
+          })
+        }
+        if (url.pathname === "/token") return Response.json({ access_token: "access-token", token_type: "Bearer" })
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const config: McpConfig = {
+      servers: {
+        remote: {
+          type: "remote",
+          url: `${origin()}/mcp`,
+          oauth: { clientId: "client-1" },
+          timeout: 3000,
+        },
+      },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    try {
+      const start = await beginMcpAuth("remote", { config, callbackPort: 0, timeout: 5_000 })
+      const authorization = new URL(start.url)
+      const redirect = new URL(authorization.searchParams.get("redirect_uri") ?? "")
+      const state = authorization.searchParams.get("state") ?? ""
+
+      const wrong = new URL(redirect)
+      wrong.searchParams.set("code", "wrong-code")
+      wrong.searchParams.set("state", "wrong-state")
+      const rejected = await fetch(wrong)
+      expect(rejected.status).toBe(400)
+      await rejected.text()
+
+      const good = new URL(redirect)
+      good.searchParams.set("code", "code-1")
+      good.searchParams.set("state", state)
+      const accepted = await fetch(good)
+      expect(accepted.status).toBe(200)
+      await accepted.text()
+
+      await start.completion
+      expect(mcpAuthStatus("remote", config.servers.remote.url)).toBe("authenticated")
     } finally {
       server.stop(true)
     }

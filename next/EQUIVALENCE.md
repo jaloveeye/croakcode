@@ -191,12 +191,15 @@ MCP 서버는 `.opencode/mcp.json`, 위로 올라가며 찾는 `.croakcode/mcp.j
 `local`(`command` 배열·`environment`/`env`·`timeout`)과 `remote`(`url`·`headers`·`oauth`·`timeout`, https 또는 루프백 http)를
 지원한다. `oauth:false` 로 자동 인증을 끄고, 객체로 `clientId`/`clientSecret`/`scope`/`callbackPort`/`redirectUri`를 준다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을 거부하고 항목 오류는 모아서 알린다. 프로젝트 설정은
 `CROAKCODE_TRUST_PROJECT_MCP=1`이 없으면 읽지 않으며, `CROAKCODE_DISABLE_GLOBAL_MCP=1`은 전역 설정을 끄고
-같은 경로가 상향 탐색에서 프로젝트 설정으로 다시 읽히지도 않게 한다.
+같은 경로가 상향 탐색에서 프로젝트 설정으로 다시 읽히지도 않게 한다. 프로젝트 설정 탐색은 repo root(`.git`이
+있는 곳)에서 멈추고, repo 밖을 가리키는 경로나 root부터 설정 디렉터리까지 world-writable인 경로는 `unsafe`로
+건너뛴다.
 `mcp add`는 기본으로 프로젝트 `.croakcode/mcp.json`에, `--global`이면 로더가 읽는 전역 `mcp.json`에,
 `--file`이면 지정 경로에 원자적으로 쓴다. 기존 `{mcp}`/`{servers}`/`{mcpServers}` 래퍼와 다른 항목을 보존하고
 같은 이름은 `--force` 없이는 거부한다. `mcp list`는 설정·연결·OAuth 상태와 도구/리소스/프롬프트 수를,
 `mcp auth list`·`mcp debug`는 토큰 원문 없이 자격 증명·만료·연결을 보여 준다. `mcp auth <서버>`는 세션 `/mcp auth`와
 같은 PKCE 흐름을 CLI에서 수행하고, `mcp logout`은 `mcp-auth.json`의 해당 서버 자격 증명을 지운다.
+`mcp` CLI의 표·오류 출력은 서버 유래 제어문자를 지우고, `mcp add`는 전송 방식과 맞지 않는 옵션 조합을 거부한다.
 세션 시작 시 설정된 서버에 병렬로 붙어 `tools/list` 도구를 내장·플러그인 도구와 이름이 겹치지 않게 노출하고,
 `tools/call` 결과의 text/image/audio/resource/structuredContent를 모델이 읽을 문자열로 바꾼다. 이어서
 `resources/list`·`prompts/list`를 읽어 `/mcp`에 서버별 개수와 목록을 보여 주고, `/mcp read <서버> <uri>`는
@@ -208,13 +211,17 @@ MCP 호출은 croak-gate의 도구 permit 대상이 아니다. 플러그인 도�
 책임으로 두고, 읽기 전용 역할과 `tester`·`developer-restricted`는 MCP 도구를 받지 않으며 `developer`는
 호출마다 사용자 승인을 받는다. 세션 정책에서 `mcp` 또는 노출된 도구 이름으로 막을 수도 있다.
 원격 서버는 Streamable HTTP를 먼저 시도하고 실패하면 레거시 SSE(`event: endpoint` + 메시지 POST + 스트림 응답)로
-폴백한다. 레거시 SSE endpoint 이 설정한 `timeout` 안에 오지 않으면 그 서버만 실패한다. OAuth는 401 시 `needs_auth`로 표시하고 `/mcp auth <서버>`로 PKCE(S256)·동적 클라이언트 등록·
-로컬 콜백(기본 `127.0.0.1:19876/mcp/oauth/callback`)을 수행한다. 메타데이터는 401 `WWW-Authenticate`의
+폴백한다. 레거시 SSE endpoint 이 설정한 `timeout` 안에 오지 않으면 그 서버만 실패한다. 레거시 SSE는 이벤트와
+미완성 버퍼를 각각 4MB로 제한해 오래 사는 스트림의 keepalive 누적이 요청 상한으로 오인되지 않게 한다. OAuth는 401 시 `needs_auth`로 표시하고 `/mcp auth <서버>`로 PKCE(S256)·동적 클라이언트 등록·
+로컬 콜백(기본 `127.0.0.1:19876/mcp/oauth/callback`)을 수행한다. 콜백의 잘못된 `state`는 그 요청만 400으로
+거부하고 인증은 계속 대기하며, IPv6 콜백 호스트와 `callbackPort` 범위를 검증한다. 메타데이터는 401 `WWW-Authenticate`의
 `resource_metadata` URL을 먼저 쓰고, 없으면 `/.well-known/oauth-protected-resource`와 인증 서버
 well-known(OIDC 포함) 순으로 찾는다. 토큰 요청은 메타데이터·등록 응답의
 `token_endpoint_auth_methods_supported`에 따라 `client_secret_basic`/`client_secret_post`를 고르고,
 인증 방식이 맞지 않아 401 이면 다른 방식으로 한 번 재시도한다. 토큰·클라이언트·토큰 endpoint는 configDir의
-`mcp-auth.json`(mode 600, 서버 URL 함께 저장)에 두고 URL이 바뀌면 재사용하지 않는다.
+`mcp-auth.json`(mode 600, 서버 URL 함께 저장)에 두고 URL이 바뀌면 재사용하지 않는다. `mcp-auth.json` 쓰기는
+`<file>.lock` 잠금(2초 대기, 10초 stale 회수)으로 여러 프로세스의 read-modify-write를 직렬화하고 임시 파일
+rename으로 원자적으로 쓴다.
 만료 60초 전 또는 401에서 refresh token으로 한 번 갱신한다. 인증이 끝나면 그 서버만 현재 세션에서
 자동 재연결하고, `/mcp reconnect <서버>`로 수동 재연결, `/mcp logout <서버>`로 자격 증명 삭제를 한다.
 
@@ -408,7 +415,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **575 pass / 0 fail** (2026-12-02 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지 |
+| `bun run test:next` | **580 pass / 0 fail** (2026-12-03 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증 |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

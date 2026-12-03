@@ -48,10 +48,10 @@
 
 | 항목 | 값 |
 |---|---|
-| 기준일 | 2026-12-02 |
-| 기준 커밋 | `9ee0bf4` + 이번 작업 트리 |
+| 기준일 | 2026-12-03 |
+| 기준 커밋 | `d8c2565` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 575 pass / 0 fail (`bun run test:next`). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 580 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -306,6 +306,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-03 | mcp-hardening | MCP 보안·견고성 후속: 프로젝트 설정 탐색을 repo root에서 멈추고 repo 밖·world-writable 경로는 `unsafe`로 건너뛴다. 인증 저장소는 파일 잠금(오래된 lock 회수)으로 read-modify-write를 보호하고 원자적으로 쓴다. 레거시 SSE는 이벤트 단위로 크기를 제한해 keepalive 누적이 요청 상한으로 오인되지 않게 한다. OAuth 콜백의 잘못된 state는 해당 요청만 거부하고 인증은 계속 대기하며, IPv6 콜백 호스트와 callbackPort를 검증한다. `mcp` CLI 출력은 서버 유래 제어문자를 지우고, `mcp add`는 전송 방식과 맞지 않는 옵션 조합을 거부한다(`next/mcp.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 580 pass / 0 fail, `bun run build:next` 통과, repo 경계/unsafe 경로·stale lock·SSE keepalive·state 재시도·제어문자/옵션 단위 테스트 통과 |
 | 2026-12-02 | mcp-cli | MCP CLI: `mcp add/list/auth/logout/debug`. `mcp add`는 local/remote 서버를 프로젝트 `.croakcode/mcp.json`(기본) 또는 `--global`/`--file` 설정에 원자적으로 쓰고 기존 래퍼/항목을 보존하며 `--force`로 교체한다. `list`는 설정·연결·OAuth·도구/리소스/프롬프트 수를 표/JSON으로, `auth [list]`는 토큰 원문 없이 자격 증명 상태와 PKCE 인증을, `logout`은 저장 자격 증명 삭제를, `debug`는 URL·토큰 유무·만료·연결 상태를 진단한다. 함께 레거시 SSE endpoint 핸드셰이크에 설정 타임아웃을 적용하고, `CROAKCODE_DISABLE_GLOBAL_MCP=1`일 때 전역 경로가 상향 탐색으로 다시 읽히지 않게 했다(`next/mcp.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 575 pass / 0 fail, `bun run build:next` 통과, MCP 설정 쓰기·SSE 타임아웃·전역 비활성 단위, CLI add/list/auth/debug/logout e2e 통과 |
 | 2026-12-02 | plugin-install | `plugin <module>` 설치 CLI: npm 패키지는 데이터 디렉터리 `packages/<spec>` 캐시에 `bun add`(없으면 `npm install`)로 설치하고, 로컬 경로는 파일 URL 로 등록한다. `exports["./server"\|"./tui"]`/`main`/`oc-themes` 매니페스트를 읽어 `croakcode.jsonc`·`tui.jsonc`에 옵션 튜플로 기록하며 `--global`/`--force`와 JSONC 주석 보존, 중복 버전 교체를 지원한다. 설정 `plugin` 항목을 로더가 해석해 실제 엔트리를 import 한다(`next/plugin-install.ts`, `next/plugin-spec.ts`, `next/jsonc-edit.ts`, `next/config.ts`, `next/plugins.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 568 pass / 0 fail, `bun run build:next` 통과, 로컬 경로 플러그인 설치→로드 e2e 통과 |
 | 2026-12-02 | plugin-auth-review | `plugin-auth` 후속 수정: v2 `/api/provider`의 `enabled`를 공급자별 저장 자격 증명으로 계산하고 `/api/provider/:id`가 플러그인 공급자·게이트 별칭도 찾게 한다. 게이트 별칭(`croak`, `croak-gate`) 자격 증명은 정식 id(`litellm-head`)에 저장한다. `provider` 훅에 `models`·`options`·`env`가 채워진 공급자 객체와 `client.auth.get/set`을 넘기고 `auth.loader`의 `getAuth`는 호출 시점 저장소를 다시 읽는다. provider 모델 id는 업스트림처럼 모델 맵 키를 쓰고, 깨진 `auth.methods`는 목록에서 제외하며, 64 KiB를 넘는 `auth.json`은 빈 저장소로 덮어쓰지 않고 쓰기를 거부한다(`next/server.ts`, `next/plugins.ts`, `next/models.ts`, `next/provider-auth.ts`, `next/cli.ts`, `next/session.ts`, 테스트) | `bun run test:next` 551 pass / 0 fail, `bun run build:next` 통과 |

@@ -960,6 +960,71 @@ describe("croakcode-next cli", () => {
     })
   })
 
+  test("mcp add 는 전송 방식과 맞지 않는 옵션을 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const localHeader = await runCli(workspace, [
+      "mcp",
+      "add",
+      "bad",
+      "--command",
+      "node server.mjs",
+      "--header",
+      "Authorization: x",
+      "--global",
+    ])
+    expect(localHeader.code).not.toBe(0)
+    expect(localHeader.stderr).toContain("--header")
+    expect(localHeader.stderr).toContain("--url")
+
+    const localOAuth = await runCli(workspace, [
+      "mcp",
+      "add",
+      "bad",
+      "--command",
+      "node server.mjs",
+      "--oauth",
+      "--global",
+    ])
+    expect(localOAuth.code).not.toBe(0)
+    expect(localOAuth.stderr).toContain("OAuth")
+
+    const remoteEnv = await runCli(workspace, [
+      "mcp",
+      "add",
+      "bad",
+      "--url",
+      "http://127.0.0.1:1/mcp",
+      "--env",
+      "TOKEN=abc",
+      "--global",
+    ])
+    expect(remoteEnv.code).not.toBe(0)
+    expect(remoteEnv.stderr).toContain("--env")
+    expect(remoteEnv.stderr).toContain("--command")
+  })
+
+  test("mcp list 표는 서버가 보낸 제어문자를 출력하지 않는다", async () => {
+    const workspace = makeWorkspace()
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        return new Response("\u001b[31mboom\u001b[0m", { status: 500 })
+      },
+    })
+    try {
+      const url = `http://127.0.0.1:${server.port}/mcp`
+      const add = await runCli(workspace, ["mcp", "add", "remote", "--url", url, "--global", "--json"])
+      expect(add.code).toBe(0)
+      const listed = await runCli(workspace, ["mcp", "list"])
+      expect(listed.code).toBe(0)
+      expect(listed.stdout).toContain("boom")
+      expect(listed.stdout).not.toContain("\u001b")
+    } finally {
+      server.stop(true)
+    }
+  }, 15_000)
+
   test("mcp auth/list/debug/logout 은 저장 토큰을 원문 없이 다룬다", async () => {
     const workspace = makeWorkspace()
     const accessToken = "debug-access-token"
