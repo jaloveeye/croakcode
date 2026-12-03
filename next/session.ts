@@ -29,6 +29,7 @@ import {
 import {
   editFileBounded,
   readFileBounded,
+  resolveInside,
   SafeError,
   validateReadTarget,
   validateWriteTarget,
@@ -54,6 +55,15 @@ import {
   type PeerInfo,
 } from "./peers"
 import { addSub, loadHeld, loadSettings, loadSubs, saveHeld, saveSettings } from "./settings"
+import {
+  captureFile,
+  loadTurnSnapshots,
+  mergeTurnSnapshots,
+  restoreFiles,
+  saveTurnSnapshots,
+  type FileSnapshot,
+  type TurnSnapshot,
+} from "./snapshot"
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { parseShellInput, runShellArgv, validateShellRequest } from "./shell"
@@ -185,6 +195,8 @@ export type SessionOptions = {
   gate?: Gate
   /** 이어갈 대화 이력(재개 시). */
   history?: Message[]
+  /** 파일 스냅샷을 묶을 영속 세션 id. 없으면 받은편지함 id를 쓴다(재개 시 지정). */
+  snapshotID?: string
   /** 새로 생성된 메시지를 받는다(이력 영속용). */
   onAppend?: (message: Message) => void
   /** /undo·/redo·/compact 로 이력 전체가 바뀔 때 호출된다(이력 영속용). */
@@ -735,8 +747,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let history: Message[] = options.history ? [...options.history] : []
   // /image 나 TUI 붙여넣기로 모아 둔 이미지. 다음 사용자 메시지에 함께 보낸다.
   let pendingImages: ImageAttachment[] = []
-  // /undo 로 잘라낸 이력. 새 대화를 시작하면 비운다.
-  const redoStack: Message[][] = []
+  // /undo 로 잘라낸 이력과 되돌리기 전 파일 상태. 새 대화를 시작하면 비운다.
+  type RedoEntry = { messages: Message[]; files: FileSnapshot[]; snapshots: TurnSnapshot[] }
+  const redoStack: RedoEntry[] = []
+  // 이력의 사용자 턴 순번별 파일 스냅샷. /undo 가 도구가 바꾼 파일도 되돌린다.
+  let turnSnapshots: TurnSnapshot[] = []
+  // 진행 중인 사용자 턴에서 처음 건드린 파일의 이전 상태.
+  let currentTurnFiles: Map<string, FileSnapshot> | null = null
   // 진행 중인 모델 요청. /abort·원격 중단·ACP cancel 이 즉시 취소한다.
   let activeAbort: AbortController | null = null
   let current: InboundMessage | null = null
@@ -838,6 +855,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     })
   }
 
+  /** 진행 중인 턴에서 도구가 처음 건드리는 파일의 이전 상태를 보관한다. */
+  const captureForUndo = (rawPath: unknown): void => {
+    if (!currentTurnFiles) return
+    const path = typeof rawPath === "string" ? rawPath.trim() : ""
+    if (!path) return
+    let absolute: string
+    try {
+      absolute = resolveInside(cwd, path)
+    } catch {
+      return
+    }
+    // "./a" 와 "a" 처럼 표기가 달라도 같은 파일은 한 번만 캡처한다.
+    if (currentTurnFiles.has(absolute)) return
+    const snapshot = captureFile(cwd, path)
+    if (snapshot) currentTurnFiles.set(absolute, snapshot)
+  }
+
   /** 도구가 바꾼 파일의 세션 누적 추가/삭제 줄 수를 갱신한다. */
   const recordFileChanges = (changes: Array<{ path: string; before: string; after: string }>) => {
     let touched = false
@@ -891,6 +925,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     throw new SessionError("name_taken", `이미 사용 중인 세션 이름이다: ${heldName}`)
   }
   const inbox: Inbox = await openInbox({ name: heldName, cwd, token })
+  const snapshotID = options.snapshotID?.trim() || inbox.info.id
+  try {
+    turnSnapshots = loadTurnSnapshots(snapshotID, cwd)
+  } catch {
+    // 스냅샷이 깨져도 세션 시작을 막지 않는다
+  }
   todos = loadTodos(inbox.info.id)
   let held = loadHeld(heldName)
   if (history.length > 0) emit(`이전 대화 ${history.length}개 메시지를 이어간다.`)
@@ -1447,6 +1487,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       } catch {
         // 새 파일이거나 읽을 수 없는 기존 파일이면 컨텍스트 없이 쓴다.
       }
+      captureForUndo(filePath)
       const bytes = writeFileBounded(cwd, filePath, content)
       recordFileChanges([{ path: filePath, before, after: content }])
       const context = diffContext(filePath, before, content)
@@ -1487,6 +1528,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         // 읽기 상한을 넘는 파일은 editFileBounded 가 먼저 거부한다.
         beforeRead = false
       }
+      captureForUndo(filePath)
       const count = editFileBounded(cwd, filePath, oldString, newString, replaceAll === true)
       let after = ""
       let afterRead = true
@@ -1711,6 +1753,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
+      for (const hunk of hunks) {
+        captureForUndo(hunk.path)
+        if (hunk.type === "update" && hunk.move_path) captureForUndo(hunk.move_path)
+      }
       const result = applyPatch(cwd, rawPatch)
       recordFileChanges(result.changes)
       const context = patchContext(hunks)
@@ -1809,6 +1855,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<void> => {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
     redoStack.length = 0
+    const turnIndex = history.filter((message) => message.role === "user").length
+    currentTurnFiles = new Map()
     const controller = new AbortController()
     activeAbort = controller
     inbox.setStatus("busy")
@@ -1865,6 +1913,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`(오류) ${reason}`)
       }
     } finally {
+      // 이력에 남은 턴만 스냅샷으로 저장한다. 중단된 턴은 /undo 대상이 아니다.
+      if (currentTurnFiles && currentTurnFiles.size > 0 && history.filter((message) => message.role === "user").length > turnIndex) {
+        turnSnapshots = mergeTurnSnapshots(turnSnapshots, [
+          { turn: turnIndex, files: [...currentTurnFiles.values()] },
+        ])
+        try {
+          saveTurnSnapshots(snapshotID, cwd, turnSnapshots)
+        } catch {
+          // 스냅샷 저장 실패가 대화를 막지 않는다
+        }
+      }
+      currentTurnFiles = null
       if (activeAbort === controller) activeAbort = null
       inbox.setStatus("idle")
       syncStatus("idle")
@@ -2722,6 +2782,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`(플러그인) 압축 자동 계속 판단에 실패해 기본값을 쓴다: ${(error as Error).message}`)
       }
       redoStack.length = 0
+      turnSnapshots = []
+      try {
+        saveTurnSnapshots(snapshotID, cwd, turnSnapshots)
+      } catch {
+        // 스냅샷 정리 실패가 압축을 막지 않는다
+      }
       replaceHistory(
         [
           { role: "user", content: `[이전 대화 요약]\n${summary}` },
@@ -2764,9 +2830,32 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit("되돌릴 대화가 없다.")
       return
     }
-    redoStack.push(history)
+    const remainingTurns = next.filter((message) => message.role === "user").length
+    const snapshots = turnSnapshots.filter((item) => item.turn >= remainingTurns)
+    // 되돌리기 전 현재 파일 상태를 redo 용으로 남긴다.
+    const paths = [...new Set(snapshots.flatMap((item) => item.files.map((file) => file.path)))]
+    const files = paths
+      .map((path) => captureFile(cwd, path))
+      .filter((file): file is FileSnapshot => file !== null)
+    redoStack.push({ messages: history, files, snapshots })
+    const result = restoreFiles(
+      cwd,
+      snapshots.flatMap((item) => item.files),
+    )
+    turnSnapshots = turnSnapshots.filter((item) => item.turn < remainingTurns)
+    try {
+      saveTurnSnapshots(snapshotID, cwd, turnSnapshots)
+    } catch {
+      // 스냅샷 저장 실패가 되돌리기를 막지 않는다
+    }
+    const parts: string[] = []
+    if (result.restored.length > 0) parts.push(`${result.restored.length}개 복원`)
+    if (result.removed.length > 0) parts.push(`${result.removed.length}개 삭제`)
+    if (result.skipped.length > 0) parts.push(`${result.skipped.length}개 건너뜀`)
+    if (result.errors.length > 0) parts.push(`오류 ${result.errors.length}개`)
+    const filesNote = parts.length > 0 ? ` 파일 ${parts.join(", ")}.` : ""
     replaceHistory(next, "undo")
-    emit(`마지막 ${undone}턴을 되돌렸다. /redo 로 복구할 수 있다.`)
+    emit(`마지막 ${undone}턴을 되돌렸다.${filesNote} /redo 로 복구할 수 있다.`)
   }
 
   const redoCommand = (): void => {
@@ -2775,8 +2864,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit("복구할 대화가 없다.")
       return
     }
-    replaceHistory(restored, "redo")
-    emit(`되돌린 대화 ${restored.length}개 메시지를 복구했다.`)
+    const result = restoreFiles(cwd, restored.files)
+    turnSnapshots = mergeTurnSnapshots(turnSnapshots, restored.snapshots)
+    try {
+      saveTurnSnapshots(snapshotID, cwd, turnSnapshots)
+    } catch {
+      // 스냅샷 저장 실패가 복구를 막지 않는다
+    }
+    const parts: string[] = []
+    if (result.restored.length > 0) parts.push(`${result.restored.length}개 복원`)
+    if (result.removed.length > 0) parts.push(`${result.removed.length}개 삭제`)
+    if (result.skipped.length > 0) parts.push(`${result.skipped.length}개 건너뜀`)
+    if (result.errors.length > 0) parts.push(`오류 ${result.errors.length}개`)
+    const filesNote = parts.length > 0 ? ` 파일 ${parts.join(", ")}.` : ""
+    replaceHistory(restored.messages, "redo")
+    emit(`되돌린 대화 ${restored.messages.length}개 메시지를 복구했다.${filesNote}`)
   }
 
   /** `subtask: true` 명령을 하위 에이전트로 실행하고 결과를 대화 이력에 남긴다. */
@@ -2798,6 +2900,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     ].join("\n")
 
     redoStack.length = 0
+    const turnIndex = history.filter((message) => message.role === "user").length
+    currentTurnFiles = new Map()
     const controller = new AbortController()
     activeAbort = controller
     inbox.setStatus("busy")
@@ -2845,6 +2949,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`오류: /${command.name} 명령을 실행하지 못했다: ${reason}`)
       }
     } finally {
+      if (
+        currentTurnFiles &&
+        currentTurnFiles.size > 0 &&
+        history.filter((message) => message.role === "user").length > turnIndex
+      ) {
+        turnSnapshots = mergeTurnSnapshots(turnSnapshots, [
+          { turn: turnIndex, files: [...currentTurnFiles.values()] },
+        ])
+        try {
+          saveTurnSnapshots(snapshotID, cwd, turnSnapshots)
+        } catch {
+          // 스냅샷 저장 실패가 대화를 막지 않는다
+        }
+      }
+      currentTurnFiles = null
       if (activeAbort === controller) activeAbort = null
       inbox.setStatus("idle")
       syncStatus("idle")

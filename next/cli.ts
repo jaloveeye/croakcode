@@ -637,6 +637,7 @@ async function commandSession(argv: string[]): Promise<void> {
       agent: chosenAgent,
       model,
       cwd,
+      snapshotID: store.sessionId,
       onAppend: (message) => store.persist(message),
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
@@ -2656,6 +2657,8 @@ type LaunchOptions = {
   model?: string
   cwd?: string
   history?: Message[]
+  /** 파일 스냅샷을 묶을 영속 세션 id(재개 시 기존 id). */
+  snapshotID?: string
   onAppend?: (message: Message) => void
   onReplace?: (messages: Message[]) => void
   onAgent?: (name: string) => void
@@ -2671,6 +2674,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     model: options.model,
     cwd: options.cwd,
     history: options.history,
+    snapshotID: options.snapshotID,
     onAppend: options.onAppend,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
@@ -2839,6 +2843,7 @@ async function commandResume(argv: string[]): Promise<void> {
       model: model ?? undefined,
       cwd,
       history,
+      snapshotID: target.id,
       onAppend: (message) => store.persist(message),
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),

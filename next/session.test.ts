@@ -1049,6 +1049,47 @@ describe("session history", () => {
     expect(out.join("")).toContain("되돌릴 대화가 없다")
   })
 
+  test("/undo 는 도구가 바꾼 파일을 되돌리고 /redo 는 다시 적용한다", async () => {
+    writeFileSync(join(root, "note.txt"), "원본\n")
+    const out: string[] = []
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("write", { filePath: "note.txt", content: "바뀐 내용\n" })
+      return textEvents("고쳤다")
+    })
+    const session = await openWith("undo-files", out, { gate })
+
+    await session.handleLine("파일을 고쳐")
+    expect(readFileSync(join(root, "note.txt"), "utf8")).toBe("바뀐 내용\n")
+
+    out.length = 0
+    await session.handleLine("/undo")
+    expect(readFileSync(join(root, "note.txt"), "utf8")).toBe("원본\n")
+    expect(out.join("")).toContain("파일 1개 복원")
+
+    out.length = 0
+    await session.handleLine("/redo")
+    expect(readFileSync(join(root, "note.txt"), "utf8")).toBe("바뀐 내용\n")
+    expect(out.join("")).toContain("파일 1개 복원")
+  })
+
+  test("/undo 는 그 턴에서 새로 만든 파일을 지운다", async () => {
+    const out: string[] = []
+    const gate = permitScriptGate([], (body, index) => {
+      if (index === 0) return tool("write", { filePath: "created.txt", content: "새 파일" })
+      return textEvents("만들었다")
+    })
+    const session = await openWith("undo-new-file", out, { gate })
+
+    await session.handleLine("파일을 만들어")
+    expect(existsSync(join(root, "created.txt"))).toBe(true)
+
+    out.length = 0
+    await session.handleLine("/undo")
+    expect(existsSync(join(root, "created.txt"))).toBe(false)
+    expect(out.join("")).toContain("파일 1개 삭제")
+  })
+
   test("/timeline 은 현재 대화의 메시지 순번과 역할을 보여준다", async () => {
     const out: string[] = []
     const session = await openWith("timeline", out, {
@@ -1100,6 +1141,32 @@ describe("session history", () => {
     expect(next[0]?.content).toContain("[이전 대화 요약]")
     expect(next[0]?.content).toContain("핵심 결정과 남은 작업 요약")
     expect(next.slice(2).map((m) => m.content)).toEqual(initial.slice(-4).map((m) => m.content))
+  })
+
+  test("/undo 스냅샷은 세션을 다시 열어도 유지된다", async () => {
+    writeFileSync(join(root, "persisted.txt"), "원본\n")
+    const out: string[] = []
+    const gate = permitScriptGate([], (body, index) => {
+      if (index === 0) return tool("write", { filePath: "persisted.txt", content: "바뀐 내용\n" })
+      return textEvents("고쳤다")
+    })
+    const session = await openWith("undo-persist", out, { gate, snapshotID: "ses_undo_persist" })
+    await session.handleLine("파일을 고쳐")
+    expect(readFileSync(join(root, "persisted.txt"), "utf8")).toBe("바뀐 내용\n")
+    await session.interrupt()
+    opened.splice(opened.indexOf(session), 1)
+
+    const reopened = await openWith("undo-persist", out, {
+      gate: textGate("무시"),
+      snapshotID: "ses_undo_persist",
+      history: [
+        { role: "user", content: "파일을 고쳐" },
+        { role: "assistant", content: "고쳤다" },
+      ],
+    })
+    await reopened.handleLine("/undo")
+    expect(readFileSync(join(root, "persisted.txt"), "utf8")).toBe("원본\n")
+    expect(out.join("")).toContain("파일 1개 복원")
   })
 
   test("짧은 대화는 압축하지 않는다", async () => {
@@ -1269,6 +1336,7 @@ async function openWith(
     gate: Gate
     onAgent?: (name: string) => void
     history?: Message[]
+    snapshotID?: string
     onAppend?: (message: Message) => void
     onReplace?: (messages: Message[]) => void
     ask?: Ask
@@ -1283,6 +1351,7 @@ async function openWith(
     agent: options.agent,
     model: options.model,
     history: options.history,
+    snapshotID: options.snapshotID,
     onAppend: options.onAppend,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
