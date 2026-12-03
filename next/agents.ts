@@ -7,7 +7,8 @@
  * 사용자 정책(`next/policy.ts`)의 교집합으로 결정된다.
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { basename, extname, join, resolve } from "node:path"
 import { loadConfig } from "./config"
 import { dataDir } from "./paths"
@@ -27,6 +28,21 @@ export type AgentDefinition = {
 
 export const MAX_DELEGATION_DEPTH = 3
 export const DEFAULT_AGENT = "orchestrator"
+
+/** `agent create`가 허용/거부를 설정할 수 있는 권한 키. */
+export const AGENT_PERMISSIONS = [
+  "bash",
+  "read",
+  "edit",
+  "glob",
+  "grep",
+  "webfetch",
+  "task",
+  "todowrite",
+  "websearch",
+  "lsp",
+  "skill",
+] as const
 
 /** 하위 에이전트에 넘기지 않는 세션 전용 도구(피어 메시징). */
 export const SESSION_ONLY_TOOLS = ["ListAgents", "SendMessage"]
@@ -241,22 +257,74 @@ function listValue(value: string | undefined): string[] | null {
     .filter(Boolean)
 }
 
-function frontmatter(text: string): { meta: Record<string, string>; body: string } {
+function frontmatter(text: string): {
+  meta: Record<string, string>
+  permission: Record<string, string>
+  body: string
+} {
   const normalized = text.replace(/\r\n/g, "\n")
-  if (!normalized.startsWith("---\n")) return { meta: {}, body: normalized }
+  if (!normalized.startsWith("---\n")) return { meta: {}, permission: {}, body: normalized }
   const end = normalized.indexOf("\n---", 4)
-  if (end < 0) return { meta: {}, body: normalized }
+  if (end < 0) return { meta: {}, permission: {}, body: normalized }
   const header = normalized.slice(4, end)
   const body = normalized.slice(end + 4).replace(/^\n+/, "")
   const meta: Record<string, string> = {}
+  const permission: Record<string, string> = {}
+  let nested = ""
   for (const line of header.split("\n")) {
     if (!line.trim() || line.trimStart().startsWith("#")) continue
+    const child = /^\s+([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line)
+    if (nested && child) {
+      ;(nested === "permission" ? permission : meta)[child[1] as string] = (child[2] as string)
+        .trim()
+        .replace(/^['"]|['"]$/g, "")
+      continue
+    }
     const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line)
     if (!match) continue
     const value = (match[2] as string).trim()
-    meta[match[1] as string] = value.replace(/^['"]|['"]$/g, "")
+    const key = match[1] as string
+    if (!value && (key === "permission" || key === "permissions")) {
+      nested = "permission"
+      continue
+    }
+    nested = ""
+    meta[key] = value.replace(/^['"]|['"]$/g, "")
   }
-  return { meta, body }
+  return { meta, permission, body }
+}
+
+/** upstream `permission` 키를 next 도구 이름으로 펼친다. */
+const PERMISSION_TOOLS: Record<string, string[]> = {
+  bash: ["shell"],
+  shell: ["shell"],
+  read: ["read"],
+  edit: ["write", "edit", "apply_patch"],
+  glob: ["glob"],
+  grep: ["grep"],
+  webfetch: ["webfetch"],
+  websearch: ["websearch"],
+  task: ["task"],
+  todowrite: ["todowrite"],
+  lsp: ["lsp"],
+  skill: ["skill"],
+  question: ["question"],
+  plan: ["plan"],
+  mcp: ["mcp"],
+  repo_clone: ["repo_clone"],
+}
+
+function permissionTools(permission: Record<string, string>): { deny: string[]; ask: string[] } {
+  const deny = new Set<string>()
+  const ask = new Set<string>()
+  for (const [key, action] of Object.entries(permission)) {
+    const tools = PERMISSION_TOOLS[key]
+    if (!tools) continue
+    const target = action === "deny" ? deny : action === "ask" ? ask : null
+    if (!target) continue
+    for (const tool of tools) target.add(tool)
+  }
+  return { deny: [...deny], ask: [...ask] }
 }
 
 function parseAgentFile(path: string): AgentDefinition | null {
@@ -264,7 +332,7 @@ function parseAgentFile(path: string): AgentDefinition | null {
     const stat = statSync(path)
     if (!stat.isFile() || stat.size > MAX_AGENT_FILE_BYTES) return null
     const text = readFileSync(path, "utf8")
-    const { meta, body } = frontmatter(text)
+    const { meta, permission, body } = frontmatter(text)
     const filename = basename(path, extname(path))
     const name = (meta.name ?? filename).trim()
     if (!name || !/^[A-Za-z0-9_.-]+$/.test(name)) return null
@@ -274,15 +342,17 @@ function parseAgentFile(path: string): AgentDefinition | null {
     const modeValue = (meta.mode ?? "all").trim()
     const mode: AgentMode =
       modeValue === "primary" || modeValue === "subagent" || modeValue === "all" ? modeValue : "all"
-    const deny = tools
-      ? KNOWN_AGENT_TOOLS.filter((tool) => !tools.includes(tool))
-      : (listValue(meta.deny) ?? [])
+    const expanded = permissionTools(permission)
+    const deny = new Set(tools ? KNOWN_AGENT_TOOLS.filter((tool) => !tools.includes(tool)) : (listValue(meta.deny) ?? []))
+    for (const tool of expanded.deny) deny.add(tool)
+    const ask = new Set(listValue(meta.ask) ?? [])
+    for (const tool of expanded.ask) ask.add(tool)
     return {
       name,
       description,
       mode,
-      deny,
-      ask: listValue(meta.ask) ?? [],
+      deny: [...deny],
+      ask: [...ask],
       prompt: prompt || description,
     }
   } catch {
@@ -365,4 +435,75 @@ export function agentAllows(agent: AgentDefinition, tool: string): boolean {
 /** 하위 에이전트에 위임할 수 있는지. 역할이 task를 금지하거나 깊이 상한을 넘으면 false. */
 export function canDelegate(agent: AgentDefinition, depth: number): boolean {
   return agentAllows(agent, "task") && depth < MAX_DELEGATION_DEPTH
+}
+
+
+export type CreateAgentOptions = {
+  cwd?: string
+  /** 에이전트 파일을 만들 상위 디렉터리. 기본은 `<cwd>/.croakcode`. */
+  path?: string
+  /** 파일/에이전트 이름. 없으면 설명에서 만든다. */
+  name?: string
+  description: string
+  mode?: AgentMode
+  /** 허용할 권한 키 목록. `undefined`면 전부 허용하고 빈 배열이면 전부 거부한다. */
+  permissions?: string[]
+}
+
+/** 설명에서 안정적인 ASCII 에이전트 이름을 만든다. */
+function agentNameFrom(description: string): string {
+  const slug = description
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "")
+  if (slug) return slug
+  return `agent-${createHash("sha1").update(description).digest("hex").slice(0, 8)}`
+}
+
+/** upstream 형식의 에이전트 markdown을 만든다. 기존 파일은 덮어쓰지 않는다. */
+export function createAgentFile(options: CreateAgentOptions): string {
+  const description = options.description.trim()
+  if (!description) throw new AgentError("agent_description_required", "에이전트 설명이 필요하다")
+  const name = (options.name ?? agentNameFrom(description)).trim()
+  if (!name || !/^[A-Za-z0-9_.-]+$/.test(name)) {
+    throw new AgentError("agent_name_invalid", "에이전트 이름은 영문·숫자·_·.·- 만 쓸 수 있다")
+  }
+  const mode = options.mode ?? "all"
+  if (mode !== "all" && mode !== "primary" && mode !== "subagent") {
+    throw new AgentError("agent_mode_invalid", "에이전트 모드는 all, primary, subagent 중 하나여야 한다")
+  }
+  const selected = options.permissions === undefined ? [...AGENT_PERMISSIONS] : options.permissions
+  const unknown = selected.filter((item) => !(AGENT_PERMISSIONS as readonly string[]).includes(item))
+  if (unknown.length > 0) {
+    throw new AgentError("agent_permission_invalid", `알 수 없는 권한이다: ${unknown.join(", ")}`)
+  }
+  const denied = AGENT_PERMISSIONS.filter((permission) => !selected.includes(permission))
+  const target = resolve(options.cwd ?? process.cwd(), options.path ?? ".croakcode", "agents")
+  const file = join(target, `${name}.md`)
+  if (existsSync(file)) throw new AgentError("agent_exists", `에이전트 파일이 이미 있다: ${file}`)
+  const lines = [
+    "---",
+    `description: ${JSON.stringify(description)}`,
+    `mode: ${mode}`,
+  ]
+  if (denied.length > 0) {
+    lines.push("permission:")
+    for (const permission of denied) lines.push(`  ${permission}: deny`)
+  }
+  lines.push(
+    "---",
+    `You are the ${name} agent. Work in the user's language.`,
+    "",
+    description,
+    "",
+    "Respect project instructions, permissions, approvals and gate policy. Never expose secrets.",
+    "Complete the assigned task and report changes, verification and remaining risks.",
+    "",
+  )
+  mkdirSync(target, { recursive: true })
+  writeFileSync(file, lines.join("\n"), { encoding: "utf8", flag: "wx" })
+  return file
 }

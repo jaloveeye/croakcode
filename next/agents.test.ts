@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -9,6 +9,7 @@ import {
   MAX_DELEGATION_DEPTH,
   agentAllows,
   canDelegate,
+  createAgentFile,
   listAgents,
   resolveAgent,
 } from "./agents"
@@ -95,6 +96,72 @@ describe("agents", () => {
     expect(child).not.toContain("task")
     expect(child).not.toContain("ListAgents")
     expect(child).not.toContain("SendMessage")
+  })
+})
+
+describe("agent create", () => {
+  test("upstream permission frontmatter 를 읽어 금지·승인 도구로 펼친다", () => {
+    const dir = join(root, ".croakcode", "agent")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "reviewer.md"),
+      [
+        "---",
+        "description: 검토 역할",
+        "mode: primary",
+        "permission:",
+        "  bash: deny",
+        "  edit: deny",
+        "  task: ask",
+        "---",
+        "REVIEW PROMPT",
+        "",
+      ].join("\n"),
+    )
+    const agent = resolveAgent("reviewer", root)
+    expect(agent.mode).toBe("primary")
+    expect(agentAllows(agent, "shell")).toBe(false)
+    expect(agentAllows(agent, "write")).toBe(false)
+    expect(agentAllows(agent, "edit")).toBe(false)
+    expect(agentAllows(agent, "apply_patch")).toBe(false)
+    expect(agentAllows(agent, "read")).toBe(true)
+    expect(agent.ask).toContain("task")
+  })
+
+  test("에이전트 파일을 만들고 다시 목록에서 읽으며 덮어쓰지 않는다", () => {
+    const file = createAgentFile({
+      cwd: root,
+      description: "Review API changes and report regressions",
+      name: "api-reviewer",
+      mode: "subagent",
+      permissions: ["read", "grep", "task"],
+    })
+    expect(file).toBe(join(root, ".croakcode", "agents", "api-reviewer.md"))
+    expect(existsSync(file)).toBe(true)
+    const text = readFileSync(file, "utf8")
+    expect(text).toContain("description: \"Review API changes and report regressions\"")
+    expect(text).toContain("mode: subagent")
+    expect(text).toContain("  bash: deny")
+    expect(text).toContain("  edit: deny")
+    expect(text).not.toContain("  read: deny")
+    expect(text).not.toContain("  task: deny")
+
+    const agent = resolveAgent("api-reviewer", root)
+    expect(agent.mode).toBe("subagent")
+    expect(agentAllows(agent, "read")).toBe(true)
+    expect(agentAllows(agent, "task")).toBe(true)
+    expect(agentAllows(agent, "shell")).toBe(false)
+    expect(agentAllows(agent, "write")).toBe(false)
+    expect(() => createAgentFile({ cwd: root, description: "again", name: "api-reviewer" })).toThrow(AgentError)
+  })
+
+  test("한글 설명은 안정적인 해시 이름으로 만들고 잘못된 권한은 거부한다", () => {
+    const file = createAgentFile({ cwd: root, description: "결제 모듈을 검토한다", permissions: [] })
+    expect(file).toMatch(/agent-[0-9a-f]{8}\.md$/)
+    const agent = resolveAgent(file.split("/").at(-1)!.replace(/\.md$/, ""), root)
+    expect(agentAllows(agent, "read")).toBe(false)
+    expect(agentAllows(agent, "shell")).toBe(false)
+    expect(() => createAgentFile({ cwd: root, description: "x", permissions: ["nope"] })).toThrow(AgentError)
   })
 })
 

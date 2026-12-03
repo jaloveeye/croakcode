@@ -1430,6 +1430,64 @@ exit 1
     expect(result.stdout).toContain("product-planner")
   })
 
+  test("agent create 는 프로젝트 에이전트 파일을 만들고 agent list 에 보인다", async () => {
+    const workspace = makeWorkspace()
+    const created = await runCli(workspace, [
+      "agent",
+      "create",
+      "--name",
+      "cli-reviewer",
+      "--description",
+      "Review CLI changes",
+      "--mode",
+      "subagent",
+      "--permissions",
+      "read,grep,task",
+    ])
+    expect(created.code).toBe(0)
+    const file = join(workspace, ".croakcode", "agents", "cli-reviewer.md")
+    expect(created.stdout.trim()).toBe(file)
+    expect(readFileSync(file, "utf8")).toContain("permission:")
+    expect(readFileSync(file, "utf8")).toContain("  bash: deny")
+
+    const listed = await runCli(workspace, ["agent", "list"])
+    expect(listed.code).toBe(0)
+    expect(listed.stdout).toContain("cli-reviewer\tsubagent\tReview CLI changes")
+
+    const again = await runCli(workspace, [
+      "agent",
+      "create",
+      "--name",
+      "cli-reviewer",
+      "--description",
+      "Review CLI changes",
+    ])
+    expect(again.code).not.toBe(0)
+    expect(again.stderr).toContain("agent_exists")
+  })
+
+  test("agent create 는 설명이 없거나 잘못된 모드·권한을 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const noDescription = await runCli(workspace, ["agent", "create", "--name", "x"])
+    expect(noDescription.code).not.toBe(0)
+    expect(noDescription.stderr).toContain("--description")
+
+    const badMode = await runCli(workspace, ["agent", "create", "--description", "x", "--mode", "nope"])
+    expect(badMode.code).not.toBe(0)
+    expect(badMode.stderr).toContain("--mode")
+
+    const badPermission = await runCli(workspace, [
+      "agent",
+      "create",
+      "--description",
+      "x",
+      "--permissions",
+      "read,nope",
+    ])
+    expect(badPermission.code).not.toBe(0)
+    expect(badPermission.stderr).toContain("agent_permission_invalid")
+  })
+
   test("stats 는 세션과 메시지를 집계한다", async () => {
     const workspace = makeWorkspace()
     seedHistory(workspace)

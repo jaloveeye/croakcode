@@ -28,7 +28,7 @@ import {
   statsHistory,
 } from "./store"
 import { startSession, SessionError } from "./session"
-import { listAgents, resolveAgent } from "./agents"
+import { AGENT_PERMISSIONS, AgentError, createAgentFile, listAgents, resolveAgent } from "./agents"
 import { loadConfig } from "./config"
 import { DEFAULT_MODEL, listModels } from "./models"
 import { createTui, type Status } from "./tui"
@@ -168,6 +168,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --global, -g            프로젝트 대신 전역 설정에 등록한다
     --force, -f             같은 패키지의 기존 버전 항목을 교체한다
   agent list                사용 가능한 에이전트 역할을 보여준다
+  agent create --description <설명> [--name <이름>] [--path <디렉터리>]
+      [--mode all|primary|subagent] [--permissions <목록>]
+                            프로젝트 에이전트 markdown을 만든다(기본 .croakcode/agents)
   stats [--days <n>] [--project <경로>] [--json]
                             세션/메시지 사용량과 프로젝트별 집계를 보여준다
   db path                   next/ DB 파일 경로를 출력한다
@@ -1642,10 +1645,66 @@ async function commandMcp(argv: string[]): Promise<void> {
 }
 
 function commandAgent(argv: string[]): void {
-  if (argv.length !== 1 || argv[0] !== "list") fail("usage", "agent list 만 지원한다")
-  for (const agent of listAgents(process.cwd())) {
-    process.stdout.write(`${agent.name}\t${agent.mode}\t${agent.description}\n`)
+  const [sub, ...rest] = argv
+  if (sub === "list") {
+    if (rest.length > 0) fail("usage", "agent list 에는 인자가 없다")
+    for (const agent of listAgents(process.cwd())) {
+      process.stdout.write(`${agent.name}\t${agent.mode}\t${agent.description}\n`)
+    }
+    return
   }
+  if (sub === "create") {
+    let path: string | undefined
+    let name: string | undefined
+    let description: string | undefined
+    let mode: "all" | "primary" | "subagent" | undefined
+    let permissions: string[] | undefined
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i] as string
+      const value = () => {
+        const raw = rest[++i]
+        if (raw === undefined) fail("usage", `${arg} 뒤에 값이 필요하다`)
+        return raw as string
+      }
+      if (arg === "--path") path = value()
+      else if (arg.startsWith("--path=")) path = arg.slice("--path=".length)
+      else if (arg === "--name") name = value()
+      else if (arg.startsWith("--name=")) name = arg.slice("--name=".length)
+      else if (arg === "--description") description = value()
+      else if (arg.startsWith("--description=")) description = arg.slice("--description=".length)
+      else if (arg === "--mode") {
+        const raw = value()
+        if (raw !== "all" && raw !== "primary" && raw !== "subagent") {
+          fail("usage", "--mode 는 all, primary, subagent 중 하나여야 한다")
+        }
+        mode = raw
+      } else if (arg.startsWith("--mode=")) {
+        const raw = arg.slice("--mode=".length)
+        if (raw !== "all" && raw !== "primary" && raw !== "subagent") {
+          fail("usage", "--mode 는 all, primary, subagent 중 하나여야 한다")
+        }
+        mode = raw
+      } else if (arg === "--permissions" || arg === "--tools") {
+        const raw = value()
+        permissions = raw ? raw.split(",").map((item) => item.trim()).filter(Boolean) : [...AGENT_PERMISSIONS]
+      } else if (arg.startsWith("--permissions=") || arg.startsWith("--tools=")) {
+        const raw = arg.slice(arg.indexOf("=") + 1)
+        permissions = raw ? raw.split(",").map((item) => item.trim()).filter(Boolean) : [...AGENT_PERMISSIONS]
+      } else {
+        fail("usage", "알 수 없는 인자다. --help를 참고하라")
+      }
+    }
+    if (!description) fail("usage", "--description <설명> 이 필요하다")
+    try {
+      const file = createAgentFile({ cwd: process.cwd(), path, name, description, mode, permissions })
+      process.stdout.write(file + "\n")
+    } catch (error) {
+      if (error instanceof AgentError) fail(error.code, error.message)
+      throw error
+    }
+    return
+  }
+  fail("usage", "agent list|create 만 지원한다")
 }
 
 function commandStats(argv: string[]): void {

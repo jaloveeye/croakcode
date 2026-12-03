@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-03 |
 | 기준 커밋 | `513c674` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 607 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 612 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -111,7 +111,7 @@
 | `session` | `session list/timeline/delete` | 부분~동등 | 세션 목록(제목 포함)·삭제·타임라인은 있음 |
 | `models` | `models` | 부분~동등 | 게이트·플러그인 config/provider 모델, 공급자 라우팅은 gate 고정 |
 | `providers` | `providers/auth list/login/logout` | 부분~동등 | gate 단일 공급자, 플러그인 auth/provider 훅 로그인·목록 지원 |
-| `agent` | `agent list` (내장 + 프로젝트/전역 `.md` + 설정 정의) | 부분~동등 | `agent create` 없음 |
+| `agent` | `agent list` (내장 + 프로젝트/전역 `.md` + 설정 정의), `agent create` (markdown 생성, 이름·모드·권한 지정) | 동등에 가까움 | 모델이 설정을 생성하는 대화형 흐름 대신 결정적 스캐폴드 |
 | `mcp` | `mcp list/add/auth/logout/debug` | 부분~동등 | `--project` 신뢰 옵트인 필요, OAuth는 원격 서버만 |
 | `plugin` | `plugin <module> [--global] [--force]` (별칭 `plug`) + 설정 로더 | 부분~동등 | npm 설치는 bun/npm CLI 필요, TUI 플러그인 로더 없음 |
 | `db` | `db path/migrate/query` | 부분~동등 | 읽기 전용 쿼리 |
@@ -258,7 +258,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 5개 CLI 명령, 배포 전환 |
+| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 일부 CLI 명령(upgrade/uninstall/generate/console/tui-thread), 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -285,7 +285,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, 메시지 액션
 - [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
-- [ ] CLI: `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
+- [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
+- [ ] CLI: `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. cwd별 프로젝트 집계와 `--project <경로>` 필터를 지원
 - [ ] GitHub: App 토큰 교환·코멘트/PR 게시
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
@@ -310,6 +311,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-03 | agent-create | `agent create` CLI: `--description` 필수, `--name`·`--path`·`--mode`·`--permissions/--tools`를 지원하고 기본 `.croakcode/agents`에 upstream 형식 markdown을 만든다. 기존 파일은 덮어쓰지 않으며 설명에서 안정적인 이름을 만들고, 로더가 `permission:` 중첩 맵의 deny/ask를 next 도구로 펼친다(`next/agents.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 612 pass / 0 fail, `bun run build:next` 통과, 생성·목록 반영·중복 거부·권한 파싱·모드/권한 검증 테스트 통과 |
 | 2026-12-03 | session-model-title | 첫 사용자 턴 뒤 모델에 사용자·도우미 발췌를 보내 한 줄 제목을 요약시키고, 15초 타임아웃·오류 시 첫 사용자 문장으로 대체한다. 제목 요청은 도구·플러그인 이벤트 없이 별도 요청으로 보내 대화 이력을 건드리지 않으며 CLI run·session/resume·서버·ACP 세션에 연결한다(`next/session.ts`, `next/cli.ts`, `next/server.ts`, `next/acp.ts`, 테스트) | `bun run test:next` 607 pass / 0 fail, `bun run build:next` 통과, 모델 요약 제목·요약 실패 대체·기존 첫 메시지 제목/저장 제목 유지 테스트 통과 |
 | 2026-12-03 | stats-projects | `stats`에 cwd별 프로젝트 집계와 `--project <경로>` 필터를 추가한다. 프로젝트별 세션·메시지·실행·토큰·비용·도구·모델을 `stats --json`의 `projects`에 담고, 표 출력에도 프로젝트 요약 줄을 낸다(`next/store.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 605 pass / 0 fail, `bun run build:next` 통과, cwd별 집계·프로젝트 필터·CLI JSON/표 테스트 통과 |
 | 2026-12-03 | session-auto-title | 세션 자동 제목: 첫 사용자 턴이 끝나면 메시지 텍스트에서 한 줄 제목을 만들어 `sessions.db`의 `title` 컬럼에 저장하고 TUI 사이드바·`session list`·v2 세션/export·fork·legacy `session.title` mirror에 반영한다. 저장된 제목이 있으면 자동 생성을 건너뛰고, `/title [제목]`으로 수동 변경한다. 새 세션 생성 API의 제목도 같은 컬럼에 저장하며 서버 검색은 id·title·cwd를 본다(`next/session.ts`, `next/store.ts`, `next/legacy_write.ts`, `next/server.ts`, `next/cli.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 604 pass / 0 fail, `bun run build:next` 통과, 첫 턴 자동 제목·`/title` 수동 변경·저장 제목 유지·store/export/fork/list 제목·search title·TUI 사이드바 제목 테스트 통과 |
