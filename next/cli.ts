@@ -51,6 +51,16 @@ import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, soc
 import { loadSettings } from "./settings"
 import { discoverSkills } from "./skills"
 import { startServer, type ServeHandle } from "./server"
+import { openapiDocument, withCodeSamples } from "./openapi"
+import {
+  ConsoleError,
+  activeAccount,
+  listAccounts,
+  login as consoleLogin,
+  orgsByAccount,
+  removeAccount,
+  setActiveOrg,
+} from "./console"
 import {
   emptyPlugins,
   loadPlugins,
@@ -97,7 +107,8 @@ import {
   type McpServerDraft,
 } from "./mcp"
 
-const USAGE = `사용법: croakcode-next <command> [args]
+const USAGE = `사용법: croakcode-next [project] [options]
+       croakcode-next <command> [args]
 
   run [--format text|json] [--agent <역할>] [--model <별칭>]
       [--attach <이미지>] [--yes] <프롬프트...>
@@ -110,6 +121,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
     --model <별칭>           게이트 모델 별칭 선택 (기본: croak, 세션 안 /model)
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
+    --prompt <문장>          세션을 연 직후 보낼 첫 프롬프트
+    --dangerously-skip-permissions
+                             도구 승인 질문을 자동 승인한다(question 도구 제외)
                              테마/키바인드는 ~/.local/share/croakcode-next/tui.json,
                              사용자 테마는 같은 디렉터리의 themes/*.json
   session list [--max-count <n>] [--format table|json]
@@ -127,6 +141,9 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --name <이름>            세션 이름 (기본: resume-<pid>)
     --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
     --model <별칭>           게이트 모델 별칭 선택(기본: croak)
+    --prompt <문장>          이어간 세션에서 바로 보낼 첫 프롬프트
+    --dangerously-skip-permissions
+                             도구 승인 질문을 자동 승인한다(question 도구 제외)
                              legacy DB가 있으면 새 세션/메시지를 자동으로 함께 기록한다
                              CROAKCODE_LEGACY_WRITE=0이면 이 동기화를 끈다
   models [--format table|json]
@@ -161,6 +178,12 @@ const USAGE = `사용법: croakcode-next <command> [args]
                             저장된 MCP OAuth 자격 증명을 지운다
   mcp debug <이름> [--json]
                             OAuth·토큰·연결 상태를 진단한다(토큰 원문은 숨김)
+  tui-thread [project] [--model <별칭>] [--agent <역할>] [--prompt <문장>]
+      [--continue|--session <id>] [--fork] [--dangerously-skip-permissions]
+                            업스트림 호환 TUI 진입점(프로젝트 경로·이어가기 옵션)
+  generate                  serve API의 OpenAPI 3.1 JSON을 출력한다
+  console <login|logout|switch|orgs|open>
+                            console.croakcode.ai 계정·조직을 관리한다
   sessions                  실행 중인 세션 목록을 보여준다
   export [id] [--sanitize] [--format v1|v2]
                             세션을 JSON으로 내보낸다(기본: 최근, v2: upstream 호환)
@@ -555,7 +578,7 @@ async function runAgent(
       modelTitle: true,
       input: new PassThrough(),
       output,
-      ask: async (question) => (options.approveShell && question.startsWith("shell 승인 필요") ? "y" : ""),
+      ask: async (question) => (options.approveShell && /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(question) ? "y" : ""),
       onAppend: (message) => {
         appended.push(message)
         store.persist(message)
@@ -612,6 +635,8 @@ async function commandSession(argv: string[]): Promise<void> {
   let model: string | undefined
   let forceTui = false
   let forceNoTui = false
+  let prompt: string | undefined
+  let approveShell = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === "--name") {
@@ -630,6 +655,12 @@ async function commandSession(argv: string[]): Promise<void> {
       forceTui = true
     } else if (arg === "--no-tui") {
       forceNoTui = true
+    } else if (arg === "--prompt") {
+      prompt = argv[i + 1] ?? ""
+      if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
+      i++
+    } else if (arg === "--dangerously-skip-permissions") {
+      approveShell = true
     } else {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
     }
@@ -661,6 +692,8 @@ async function commandSession(argv: string[]): Promise<void> {
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
       onTitle: (title) => store.setTitle(title),
+      prompt,
+      approveShell,
       forceTui,
       forceNoTui,
     })
@@ -671,6 +704,338 @@ async function commandSession(argv: string[]): Promise<void> {
   } finally {
     store.close()
   }
+}
+
+
+
+
+function consoleJson(value: unknown): void {
+  process.stdout.write(JSON.stringify(value, null, 2) + "\n")
+}
+
+/** 업스트림 `console` 명령과 같은 계정/조직 관리. */
+async function commandConsole(argv: string[]): Promise<void> {
+  const [sub, ...rest] = argv
+  if (!sub || sub === "--help" || sub === "-h") {
+    process.stdout.write(
+      "사용법: croakcode-next console <login|logout|switch|orgs|open>\n\n" +
+        "  login [url] [--no-browser] [--json]   device code로 콘솔에 로그인한다\n" +
+        "  logout [email] [--json]              계정에서 로그아웃한다\n" +
+        "  switch [--org <id>] [--json]          활성 조직을 바꾼다\n" +
+        "  orgs [--json]                        계정별 조직을 보여준다\n" +
+        "  open [--json]                        활성 콘솔 계정을 브라우저로 연다\n",
+    )
+    return
+  }
+  if (sub === "login") {
+    let url: string | undefined
+    let noBrowser = false
+    let json = false
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i] as string
+      if (arg === "--url") {
+        url = rest[i + 1] ?? ""
+        if (!url) fail("usage", "--url 뒤에 서버 주소가 필요하다")
+        i++
+      } else if (arg.startsWith("--url=")) {
+        url = arg.slice("--url=".length)
+      } else if (arg === "--no-browser") {
+        noBrowser = true
+      } else if (arg === "--json") {
+        json = true
+      } else if (arg.startsWith("-")) {
+        fail("usage", `알 수 없는 console login 옵션이다: ${arg}`)
+      } else if (url === undefined) {
+        url = arg
+      } else {
+        fail("usage", "서버 주소는 하나만 지정할 수 있다")
+      }
+    }
+    try {
+      const account = await consoleLogin({
+        url,
+        noBrowser,
+        log: (line) => process.stderr.write(line + "\n"),
+        open: (target) => openBrowser(target),
+      })
+      if (json) consoleJson(account)
+      else process.stdout.write(`로그인 완료: ${account.email}\n`)
+    } catch (error) {
+      if (error instanceof ConsoleError) fail(`console_${error.code}`, error.message)
+      throw error
+    }
+    return
+  }
+  if (sub === "logout") {
+    let email: string | undefined
+    let json = false
+    for (const arg of rest) {
+      if (arg === "--json") json = true
+      else if (arg.startsWith("-")) fail("usage", `알 수 없는 console logout 옵션이다: ${arg}`)
+      else if (email === undefined) email = arg
+      else fail("usage", "이메일은 하나만 지정할 수 있다")
+    }
+    const accounts = listAccounts()
+    if (accounts.length === 0) {
+      if (json) consoleJson({ removed: null })
+      else process.stdout.write("로그인한 콘솔 계정이 없다\n")
+      return
+    }
+    let target = email ? accounts.find((account) => account.email === email) : undefined
+    if (email && !target) {
+      if (json) consoleJson({ removed: null, error: "not_found", email })
+      else process.stdout.write(`계정을 찾을 수 없다: ${email}\n`)
+      return
+    }
+    if (!target) {
+      if (accounts.length === 1) {
+        target = accounts[0]
+      } else if (process.stdin.isTTY) {
+        process.stderr.write("로그아웃할 계정을 선택하세요:\n")
+        accounts.forEach((account, index) => process.stderr.write(`  ${index + 1}. ${account.email}  ${account.url}\n`))
+        const raw = (await readStdinLine())?.trim() ?? ""
+        const index = Number(raw) - 1
+        if (!Number.isSafeInteger(index) || index < 0 || index >= accounts.length) {
+          fail("usage", "올바른 계정 번호가 아니다")
+        }
+        target = accounts[index]
+      } else {
+        fail("usage", "여러 계정이 있으면 로그아웃할 이메일을 지정하라")
+      }
+    }
+    const removed = removeAccount(target.id)
+    if (json) consoleJson({ removed })
+    else process.stdout.write(`로그아웃: ${removed?.email ?? target.email}\n`)
+    return
+  }
+  if (sub === "orgs") {
+    let json = false
+    for (const arg of rest) {
+      if (arg === "--json") json = true
+      else fail("usage", `알 수 없는 console orgs 옵션이다: ${arg}`)
+    }
+    const groups = await orgsByAccount()
+    if (groups.length === 0) {
+      if (json) consoleJson([])
+      else process.stdout.write("로그인한 콘솔 계정이 없다\n")
+      return
+    }
+    if (json) {
+      consoleJson(groups)
+      return
+    }
+    if (!groups.some((group) => group.orgs.length > 0)) {
+      process.stdout.write("조직이 없다\n")
+      return
+    }
+    const active = activeAccount()
+    for (const group of groups) {
+      for (const org of group.orgs) {
+        const isActive = active?.id === group.account.id && active.active_org_id === org.id
+        process.stdout.write(
+          `  ${isActive ? "●" : " "} ${org.name}  ${group.account.email}  ${group.account.url}  ${org.id}\n`,
+        )
+      }
+    }
+    return
+  }
+  if (sub === "switch") {
+    let orgId: string | undefined
+    let json = false
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i] as string
+      if (arg === "--org") {
+        orgId = rest[i + 1] ?? ""
+        if (!orgId) fail("usage", "--org 뒤에 조직 id가 필요하다")
+        i++
+      } else if (arg.startsWith("--org=")) {
+        orgId = arg.slice("--org=".length)
+      } else if (arg === "--json") {
+        json = true
+      } else {
+        fail("usage", `알 수 없는 console switch 옵션이다: ${arg}`)
+      }
+    }
+    const groups = await orgsByAccount()
+    if (groups.length === 0) {
+      if (json) consoleJson({ switched: null })
+      else process.stdout.write("로그인한 콘솔 계정이 없다\n")
+      return
+    }
+    const choices = groups.flatMap((group) =>
+      group.orgs.map((org) => ({ account: group.account, org })),
+    )
+    if (choices.length === 0) {
+      if (json) consoleJson({ switched: null })
+      else process.stdout.write("조직이 없다\n")
+      return
+    }
+    let selected = orgId ? choices.find((choice) => choice.org.id === orgId) : undefined
+    if (orgId && !selected) fail("usage", `조직을 찾을 수 없다: ${orgId}`)
+    if (!selected) {
+      if (choices.length === 1) {
+        selected = choices[0]
+      } else if (process.stdin.isTTY) {
+        process.stderr.write("전환할 조직을 선택하세요:\n")
+        choices.forEach((choice, index) =>
+          process.stderr.write(`  ${index + 1}. ${choice.org.name} (${choice.account.email})\n`),
+        )
+        const raw = (await readStdinLine())?.trim() ?? ""
+        const index = Number(raw) - 1
+        if (!Number.isSafeInteger(index) || index < 0 || index >= choices.length) {
+          fail("usage", "올바른 조직 번호가 아니다")
+        }
+        selected = choices[index]
+      } else {
+        fail("usage", "여러 조직이 있으면 --org <id>로 지정하라")
+      }
+    }
+    const account = setActiveOrg(selected.account.id, selected.org.id)
+    if (json) consoleJson({ account, org: selected.org })
+    else process.stdout.write(`조직 전환: ${selected.org.name} (${account.email})\n`)
+    return
+  }
+  if (sub === "open") {
+    let json = false
+    for (const arg of rest) {
+      if (arg === "--json") json = true
+      else fail("usage", `알 수 없는 console open 옵션이다: ${arg}`)
+    }
+    const active = activeAccount()
+    if (!active) {
+      if (json) consoleJson({ url: null })
+      else process.stdout.write("활성 콘솔 계정이 없다\n")
+      return
+    }
+    openBrowser(active.url)
+    if (json) consoleJson({ url: active.url })
+    else process.stdout.write(`열었다: ${active.url}\n`)
+    return
+  }
+  fail("usage", `알 수 없는 console 하위 명령이다: ${sub}`)
+}
+
+/** serve API의 OpenAPI 3.1 문서를 stdout에 출력한다. */
+function commandGenerate(argv: string[]): void {
+  if (argv[0] === "--help" || argv[0] === "-h") {
+    process.stdout.write("사용법: croakcode-next generate\n\n  serve API의 OpenAPI 3.1 JSON을 출력한다.\n")
+    return
+  }
+  if (argv.length > 0) fail("usage", "generate 는 인자를 받지 않는다")
+  const document = withCodeSamples(openapiDocument(VERSION))
+  process.stdout.write(JSON.stringify(document, null, 2) + "\n")
+}
+
+/**
+ * 업스트림 `tui-thread`의 next/ 별칭. 별도 Worker 스레드 없이 같은 TUI를 열되,
+ * 프로젝트 경로와 이어가기 옵션을 업스트림과 같은 이름으로 받는다.
+ */
+async function commandTuiThread(argv: string[]): Promise<void> {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(
+      "사용법: croakcode-next tui-thread [project] [options]\n\n" +
+        "  --model, -m <별칭>       게이트 모델 별칭\n" +
+        "  --agent <역할>           에이전트 역할\n" +
+        "  --prompt <문장>          연 직후 보낼 첫 프롬프트\n" +
+        "  --continue, -c           가장 최근 세션을 이어간다\n" +
+        "  --session, -s <id>       지정 세션을 이어간다\n" +
+        "  --fork                   이어갈 세션을 복제한다\n" +
+        "  --tui / --no-tui         전체화면 TUI 강제/해제\n" +
+        "  --dangerously-skip-permissions\n" +
+        "                            도구 승인 질문을 자동 승인한다\n",
+    )
+    return
+  }
+  let project: string | null = null
+  let model: string | null = null
+  let agent: string | null = null
+  let prompt: string | null = null
+  let sessionId: string | null = null
+  let shouldContinue = false
+  let fork = false
+  let forceTui = false
+  let forceNoTui = false
+  let approveShell = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--model" || arg === "-m") {
+      model = argv[i + 1] ?? ""
+      if (!model) fail("usage", "--model 뒤에 모델 별칭이 필요하다")
+      i++
+    } else if (arg.startsWith("--model=")) {
+      model = arg.slice("--model=".length)
+      if (!model) fail("usage", "--model 뒤에 모델 별칭이 필요하다")
+    } else if (arg === "--agent") {
+      agent = argv[i + 1] ?? ""
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
+      i++
+    } else if (arg.startsWith("--agent=")) {
+      agent = arg.slice("--agent=".length)
+      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
+    } else if (arg === "--prompt") {
+      prompt = argv[i + 1] ?? ""
+      if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
+      i++
+    } else if (arg.startsWith("--prompt=")) {
+      prompt = arg.slice("--prompt=".length)
+      if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
+    } else if (arg === "--continue" || arg === "-c") {
+      shouldContinue = true
+    } else if (arg === "--session" || arg === "-s") {
+      sessionId = argv[i + 1] ?? ""
+      if (!sessionId) fail("usage", "--session 뒤에 세션 id가 필요하다")
+      i++
+    } else if (arg.startsWith("--session=")) {
+      sessionId = arg.slice("--session=".length)
+      if (!sessionId) fail("usage", "--session 뒤에 세션 id가 필요하다")
+    } else if (arg === "--fork") {
+      fork = true
+    } else if (arg === "--tui") {
+      forceTui = true
+    } else if (arg === "--no-tui") {
+      forceNoTui = true
+    } else if (arg === "--dangerously-skip-permissions") {
+      approveShell = true
+    } else if (arg === "--select-session") {
+      // 업스트림 내부 옵션. next/는 저장 세션 선택을 TUI 안에서 처리한다.
+    } else if (arg.startsWith("-")) {
+      fail("usage", `알 수 없는 tui-thread 옵션이다: ${arg}`)
+    } else if (project === null) {
+      project = arg
+    } else {
+      fail("usage", "프로젝트 경로는 하나만 지정할 수 있다")
+    }
+  }
+  if (shouldContinue && sessionId) fail("usage", "--continue 와 --session 은 함께 쓸 수 없다")
+  if (fork && !shouldContinue && !sessionId) fail("usage", "--fork 는 --continue 또는 --session 과 함께 써야 한다")
+
+  const base = resolve(process.env.PWD ?? process.cwd())
+  const target = project ? resolve(base, project) : process.cwd()
+  try {
+    if (!statSync(target).isDirectory()) fail("usage", `프로젝트 경로가 디렉터리가 아니다: ${target}`)
+  } catch (error) {
+    if (error instanceof CliError) throw error
+    fail("usage", `프로젝트 경로를 찾을 수 없다: ${target}`)
+  }
+  process.chdir(target)
+
+  const common = [
+    ...(model ? ["--model", model] : []),
+    ...(agent ? ["--agent", agent] : []),
+    ...(prompt ? ["--prompt", prompt] : []),
+    ...(approveShell ? ["--dangerously-skip-permissions"] : []),
+    ...(forceTui ? ["--tui"] : []),
+    ...(forceNoTui ? ["--no-tui"] : []),
+  ]
+  if (shouldContinue || sessionId) {
+    await commandResume([
+      ...(shouldContinue ? ["--last"] : ["--session", sessionId as string]),
+      ...(fork ? ["--fork"] : []),
+      ...common,
+    ])
+    return
+  }
+  await commandSession(common)
 }
 
 
@@ -2817,7 +3182,7 @@ function commandDb(argv: string[]): void {
   }
 }
 
-const COMPLETION_COMMANDS = "run session resume sessions models pr github providers auth export import agent stats db serve web acp attach debug completion send"
+const COMPLETION_COMMANDS = "run session resume sessions models pr github providers auth export import agent stats db serve web acp attach debug completion send generate console tui-thread"
 
 function commandCompletion(argv: string[]): void {
   const shell = argv[0] ?? "bash"
@@ -2865,6 +3230,10 @@ type LaunchOptions = {
   onAgent?: (name: string) => void
   onTitle?: (title: string) => void
   title?: string
+  /** 세션을 연 직후 보낼 첫 프롬프트. */
+  prompt?: string
+  /** `--dangerously-skip-permissions`: 도구 승인 질문을 자동 승인한다. */
+  approveShell?: boolean
   forceTui: boolean
   forceNoTui: boolean
 }
@@ -2884,6 +3253,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     onTitle: options.onTitle,
     title: options.title,
     modelTitle: true,
+    approveShell: options.approveShell,
     input: process.stdin,
     output: process.stdout,
   }
@@ -2894,6 +3264,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     }
     process.on("SIGINT", shutdown)
     process.on("SIGTERM", shutdown)
+    if (options.prompt) await session.handleLine(options.prompt)
     // 입력이 끝나거나 /quit 이 처리될 때까지 기다린다.
     await session.stop()
     return
@@ -2916,6 +3287,8 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))
   const session = await startSession({ ...common, tui })
   tui.start(session)
+  // 첫 프롬프트는 TUI가 입력 처리를 시작한 뒤 보낸다.
+  if (options.prompt) void session.handleLine(options.prompt)
   const shutdown = () => {
     tui.close()
     session.interrupt().finally(() => process.exit(0))
@@ -2944,6 +3317,8 @@ async function commandResume(argv: string[]): Promise<void> {
   let model: string | null = null
   let forceTui = false
   let forceNoTui = false
+  let prompt: string | undefined
+  let approveShell = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === "--last") {
@@ -2982,6 +3357,12 @@ async function commandResume(argv: string[]): Promise<void> {
       forceTui = true
     } else if (arg === "--no-tui") {
       forceNoTui = true
+    } else if (arg === "--prompt") {
+      prompt = argv[i + 1] ?? ""
+      if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
+      i++
+    } else if (arg === "--dangerously-skip-permissions") {
+      approveShell = true
     } else {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
     }
@@ -3055,6 +3436,8 @@ async function commandResume(argv: string[]): Promise<void> {
       onAgent: (next) => store.setAgent(next),
       onTitle: (title) => store.setTitle(title),
       title: target.title ?? undefined,
+      prompt,
+      approveShell,
       forceTui,
       forceNoTui,
     })
@@ -3598,8 +3981,16 @@ function main(argv: string[]): void | Promise<void> {
       return
     case "send":
       return commandSend()
+    case "generate":
+      commandGenerate(rest)
+      return
+    case "console":
+      return commandConsole(rest)
+    case "tui-thread":
+      return commandTuiThread(rest)
     default:
-      fail("usage", "알 수 없는 명령이다. --help를 참고하라")
+      // 업스트림의 `$0 [project]`처럼, 명령이 아닌 첫 인자는 기본 TUI의 프로젝트 경로/옵션이다.
+      return commandTuiThread(args)
   }
 }
 

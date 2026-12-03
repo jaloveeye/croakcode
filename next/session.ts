@@ -220,6 +220,8 @@ export type SessionOptions = {
   tui?: Tui
   /** 테스트용: question 도구의 사용자 입력을 주입할 수 있다. */
   ask?: Ask
+  /** `--dangerously-skip-permissions`: 도구 승인 질문을 자동 승인한다(question 도구 제외). */
+  approveShell?: boolean
 }
 
 
@@ -840,6 +842,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const askUser = async (prompt: string): Promise<string> => {
     for (const line of prompt.split("\n")) emit(line)
     if (options.ask) return options.ask(prompt)
+    if (options.approveShell && /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(prompt)) return "y"
     if (options.tui) {
       return new Promise((resolve) => {
         pendingQuestion = resolve
