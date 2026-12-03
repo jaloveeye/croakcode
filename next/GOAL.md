@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-03 |
 | 기준 커밋 | `513c674` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 604 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
+| `next` 테스트 기록 | 605 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-02 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -116,7 +116,7 @@
 | `plugin` | `plugin <module> [--global] [--force]` (별칭 `plug`) + 설정 로더 | 부분~동등 | npm 설치는 bun/npm CLI 필요, TUI 플러그인 로더 없음 |
 | `db` | `db path/migrate/query` | 부분~동등 | 읽기 전용 쿼리 |
 | `export` / `import` | `export` / `import` | 부분~동등 | v1/v2/공유 URL 지원, 세부 옵션 차이 |
-| `stats` | `stats` | 부분~동등 | 프로젝트별 집계 없음 |
+| `stats` | `stats [--days] [--project] [--json]` | 부분~동등 | 프로젝트별 집계·필터 지원, 기간별 비율·중앙값 없음 |
 | `debug` | `debug paths/info/config/startup/skill/agent` | 부분 | 일부 진단만 |
 | `completion` | `completion` | 부분 | 정적 목록 |
 | `pr` | `pr` | 부분 | 체크아웃·세션 시작은 가능 |
@@ -244,7 +244,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 바이너리 | `croakcode` (upstream release) | `croakcode-next` | 없음 | 기존 배포 대체 아님 |
 | upgrade/uninstall | 있음 | 없음 | 없음 | 업그레이드·제거 경로 없음 |
 | generate/console | 있음 | 없음 | 없음 | SDK 생성·계정 콘솔 없음 |
-| stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별 | 부분~동등 | 프로젝트별 집계 없음 |
+| stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
 | 테스트 | 루트 179 pass | next 575 pass / 0 fail, e2e TUI 통과 (2026-12-02 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
@@ -285,7 +285,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
 - [ ] CLI: `agent create`, `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
-- [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. 프로젝트별 집계는 남음
+- [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. cwd별 프로젝트 집계와 `--project <경로>` 필터를 지원
 - [ ] GitHub: App 토큰 교환·코멘트/PR 게시
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
 - [x] 확장: 플러그인 `auth`/`provider` 훅(CLI/서버 로그인·공급자 목록·모델 병합)과 `plugin` 설치 CLI. 공급자 모델 호출 라우팅은 남음
@@ -309,6 +309,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-03 | stats-projects | `stats`에 cwd별 프로젝트 집계와 `--project <경로>` 필터를 추가한다. 프로젝트별 세션·메시지·실행·토큰·비용·도구·모델을 `stats --json`의 `projects`에 담고, 표 출력에도 프로젝트 요약 줄을 낸다(`next/store.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 605 pass / 0 fail, `bun run build:next` 통과, cwd별 집계·프로젝트 필터·CLI JSON/표 테스트 통과 |
 | 2026-12-03 | session-auto-title | 세션 자동 제목: 첫 사용자 턴이 끝나면 메시지 텍스트에서 한 줄 제목을 만들어 `sessions.db`의 `title` 컬럼에 저장하고 TUI 사이드바·`session list`·v2 세션/export·fork·legacy `session.title` mirror에 반영한다. 저장된 제목이 있으면 자동 생성을 건너뛰고, `/title [제목]`으로 수동 변경한다. 새 세션 생성 API의 제목도 같은 컬럼에 저장하며 서버 검색은 id·title·cwd를 본다(`next/session.ts`, `next/store.ts`, `next/legacy_write.ts`, `next/server.ts`, `next/cli.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 604 pass / 0 fail, `bun run build:next` 통과, 첫 턴 자동 제목·`/title` 수동 변경·저장 제목 유지·store/export/fork/list 제목·search title·TUI 사이드바 제목 테스트 통과 |
 | 2026-12-03 | context-compaction | 맥락 한도와 자동 압축 설정: `croakcode.json`/`opencode.json`의 `contextLimit`이 `252K`/`1M`/숫자를 받아 모델 메타데이터 한도보다 우선하고, `compaction.auto`(기본 true)·`compaction.at`(0~1 또는 `80%`, 기본 0.8) 비율을 넘으면 성공 턴 뒤 자동 압축한다. 세션 중에는 `/context [한도] [비율]`로 한도/비율을 바꾸고, `/context auto on|off`, `/context reset`으로 자동 압축과 설정값 복귀를 제어한다. 실패 턴·이미 진행 중인 압축은 건너뛰고 사이드바와 같은 토큰 합계를 쓴다(`next/config.ts`, `next/session.ts`, `next/session.test.ts`, `next/config.test.ts`) | `bun run test:next` 601 pass / 0 fail, `bun run build:next` 통과, 252K/1M 파싱·잘못된 비율 무시·자동 압축 실행/임계 미달/auto=false·contextLimit 우선·`/context` 런타임 적용/reset 테스트 통과 |
 | 2026-12-03 | tab-agent-cycle | Tab 역할 전환과 on/off: TUI `agent_cycle` 키바인드(기본 `tab`)가 `Session.cycleAgent`로 subagent를 건너뛰고 primary/all 역할을 순환한다. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`이면 Tab이 입력 문자로 남는다. which-key에서도 비활성 항목을 숨긴다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 601 pass / 0 fail, `bun run build:next` 통과, Tab 순환·비활성 시 입력 유지·순환 순서/역방향·subagent 제외 테스트 통과 |

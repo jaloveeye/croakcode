@@ -1443,14 +1443,27 @@ exit 1
       cost: number
       tools: Record<string, number>
       models: Record<string, number>
+      projects: Array<{ cwd: string; sessions: number; messages: number; runs: number }>
     }
     expect(stats.sessions).toBe(1)
     expect(stats.messages).toBe(2)
+    expect(stats.projects).toHaveLength(1)
+    expect(stats.projects[0]).toMatchObject({ cwd: workspace, sessions: 1, messages: 2, runs: 0 })
     expect(stats.sessionsByStatus.closed).toBe(1)
     expect(stats.tokens.total).toBe(0)
     expect(stats.cost).toBe(0)
     expect(stats.tools).toEqual({})
     expect(stats.models).toEqual({})
+
+    const filtered = await runCli(workspace, ["stats", "--project", workspace, "--json"])
+    expect(filtered.code).toBe(0)
+    const filteredStats = JSON.parse(filtered.stdout) as { sessions: number; projects: Array<{ cwd: string }> }
+    expect(filteredStats.sessions).toBe(1)
+    expect(filteredStats.projects.map((project) => project.cwd)).toEqual([workspace])
+
+    const text = await runCli(workspace, ["stats"])
+    expect(text.code).toBe(0)
+    expect(text.stdout).toContain(`프로젝트 ${workspace}`)
   })
 
   test("db path/query/migrate 가 동작한다", async () => {

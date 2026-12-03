@@ -187,6 +187,62 @@ describe("history store", () => {
     expect(stats.models.other).toEqual({ messages: 1, tokens: 50, cost: 0.0005 })
   })
 
+  test("stats 는 cwd 별로 집계하고 프로젝트로 거를 수 있다", () => {
+    const other = join(root, "other")
+    mkdirSync(other, { recursive: true })
+    const first = createHistoryStore(root)
+    first.persist(msg("user", "첫 질문"))
+    first.persist({
+      role: "assistant",
+      content: "첫 응답",
+      model: "croak",
+      usage: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: 0.1,
+      tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }],
+    } as Message)
+    first.setStatus("closed")
+    first.close()
+
+    const second = createHistoryStore(other)
+    second.persist(msg("user", "둘째 질문"))
+    second.persist({
+      role: "assistant",
+      content: "둘째 응답",
+      model: "other",
+      usage: { input: 30, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: 0.2,
+      tool_calls: [{ id: "c2", type: "function", function: { name: "bash", arguments: "{}" } }],
+    } as Message)
+    second.setStatus("closed")
+    second.close()
+
+    const all = statsHistory()
+    expect(all.projects).toHaveLength(2)
+    expect(all.projects.find((project) => project.cwd === root)).toMatchObject({
+      sessions: 1,
+      messages: 2,
+      runs: 0,
+      cost: 0.1,
+      tokens: { input: 100, output: 20, total: 120 },
+      tools: { read: 1 },
+      models: { croak: { messages: 1, tokens: 120, cost: 0.1 } },
+    })
+    expect(all.projects.find((project) => project.cwd === other)).toMatchObject({
+      sessions: 1,
+      messages: 2,
+      cost: 0.2,
+      tokens: { input: 30, output: 10, total: 40 },
+      tools: { bash: 1 },
+    })
+
+    const filtered = statsHistory(undefined, other)
+    expect(filtered.sessions).toBe(1)
+    expect(filtered.messages).toBe(2)
+    expect(filtered.cost).toBeCloseTo(0.2)
+    expect(filtered.projects).toHaveLength(1)
+    expect(filtered.projects[0]?.cwd).toBe(other)
+  })
+
   test("이미지 첨부도 이력에 왕복 저장된다", () => {
     const image = { mime: "image/png", data: "AAAA", size: 3, filename: "dot.png" }
     const store = createHistoryStore(root)

@@ -168,8 +168,8 @@ const USAGE = `사용법: croakcode-next <command> [args]
     --global, -g            프로젝트 대신 전역 설정에 등록한다
     --force, -f             같은 패키지의 기존 버전 항목을 교체한다
   agent list                사용 가능한 에이전트 역할을 보여준다
-  stats [--days <n>] [--json]
-                            세션/메시지 사용량을 집계한다
+  stats [--days <n>] [--project <경로>] [--json]
+                            세션/메시지 사용량과 프로젝트별 집계를 보여준다
   db path                   next/ DB 파일 경로를 출력한다
   db migrate                스키마를 만들거나 보강한다
   db <query> [--format json|tsv]
@@ -1649,6 +1649,7 @@ function commandAgent(argv: string[]): void {
 
 function commandStats(argv: string[]): void {
   let days: number | undefined
+  let project: string | undefined
   let json = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -1665,11 +1666,20 @@ function commandStats(argv: string[]): void {
       const value = Number(arg.slice("--days=".length))
       if (!Number.isSafeInteger(value) || value < 0) fail("usage", "--days 는 0 이상의 정수여야 한다")
       days = value
+    } else if (arg === "--project") {
+      const raw = argv[i + 1]
+      if (!raw) fail("usage", "--project 뒤에 경로가 필요하다")
+      project = resolve(raw)
+      i++
+    } else if (arg.startsWith("--project=")) {
+      const raw = arg.slice("--project=".length)
+      if (!raw) fail("usage", "--project 뒤에 경로가 필요하다")
+      project = resolve(raw)
     } else {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
     }
   }
-  const stats = statsHistory(days)
+  const stats = statsHistory(days, project)
   if (json) {
     process.stdout.write(JSON.stringify(stats, null, 2) + "\n")
     return
@@ -1689,6 +1699,12 @@ function commandStats(argv: string[]): void {
       `  (추론 ${stats.tokens.reasoning}, 캐시 읽기 ${stats.tokens.cacheRead}, 쓰기 ${stats.tokens.cacheWrite})\n`,
   )
   process.stdout.write(`비용 $${stats.cost.toFixed(6)}\n`)
+  for (const project of stats.projects) {
+    process.stdout.write(
+      `프로젝트 ${project.cwd || "(알 수 없음)"}  세션 ${project.sessions}  메시지 ${project.messages}` +
+        `  실행 ${project.runs}  토큰 ${project.tokens.total}  비용 $${project.cost.toFixed(6)}\n`,
+    )
+  }
   const tools = Object.entries(stats.tools).sort(([a], [b]) => a.localeCompare(b))
   if (tools.length > 0) process.stdout.write(`도구 ${tools.map(([key, value]) => `${key}=${value}`).join(" ")}\n`)
   const models = Object.entries(stats.models).sort(([a], [b]) => a.localeCompare(b))

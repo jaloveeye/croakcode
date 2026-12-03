@@ -1198,6 +1198,24 @@ export type HistoryStats = {
   tools: Record<string, number>
   /** 모델 별칭별 assistant 메시지 수·토큰·비용. */
   models: Record<string, { messages: number; tokens: number; cost: number }>
+  /** 작업 디렉터리(cwd)별 집계. 세션 수 내림차순, 같으면 경로순이다. */
+  projects: Array<{
+    cwd: string
+    sessions: number
+    messages: number
+    runs: number
+    tokens: {
+      input: number
+      output: number
+      reasoning: number
+      cacheRead: number
+      cacheWrite: number
+      total: number
+    }
+    cost: number
+    tools: Record<string, number>
+    models: Record<string, { messages: number; tokens: number; cost: number }>
+  }>
   earliest: number | null
   latest: number | null
   days: number | null
@@ -1218,8 +1236,8 @@ function usageOf(body: Record<string, unknown>): { input: number; output: number
   }
 }
 
-/** next/ DB의 세션/메시지 집계. days를 주면 최근 N일만 센다. */
-export function statsHistory(days?: number): HistoryStats {
+/** next/ DB의 세션/메시지 집계. days를 주면 최근 N일만, project(cwd)를 주면 그 디렉터리만 센다. */
+export function statsHistory(days?: number, project?: string): HistoryStats {
   const db = openDb()
   try {
     const cutoff = (() => {
@@ -1231,17 +1249,21 @@ export function statsHistory(days?: number): HistoryStats {
       }
       return Date.now() - days * 24 * 60 * 60 * 1000
     })()
+    const filter = `s.kind IN ('session', 'run') AND s.updated_at >= ?${project === undefined ? "" : " AND s.cwd = ?"}`
+    const params = project === undefined ? [cutoff] : [cutoff, project]
     const rows = db
       .query(
-        `SELECT id, status, kind, agent, created_at AS createdAt, updated_at AS updatedAt
-           FROM sessions
-          WHERE kind IN ('session', 'run') AND updated_at >= ?`,
+        `SELECT s.id, s.status, s.kind, s.agent, COALESCE(s.cwd, '') AS cwd,
+                s.created_at AS createdAt, s.updated_at AS updatedAt
+           FROM sessions s
+          WHERE ${filter}`,
       )
-      .all(cutoff) as Array<{
+      .all(...params) as Array<{
       id: string
       status: string
       kind: HistoryKind
       agent: string | null
+      cwd: string
       createdAt: number
       updatedAt: number
     }>
@@ -1250,9 +1272,9 @@ export function statsHistory(days?: number): HistoryStats {
         .query(
           `SELECT COUNT(*) AS n FROM messages m
              JOIN sessions s ON s.id = m.session_id
-            WHERE s.kind IN ('session', 'run') AND s.updated_at >= ?`,
+            WHERE ${filter}`,
         )
-        .get(cutoff) as { n: number }
+        .get(...params) as { n: number }
     ).n
     const statuses: Record<string, number> = {}
     const agents: Record<string, number> = {}
@@ -1260,13 +1282,41 @@ export function statsHistory(days?: number): HistoryStats {
     const models: Record<string, { messages: number; tokens: number; cost: number }> = {}
     const tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
     let cost = 0
+    const projectMap = new Map<string, HistoryStats["projects"][number]>()
+    const projectOf = (cwd: string): HistoryStats["projects"][number] => {
+      let entry = projectMap.get(cwd)
+      if (!entry) {
+        entry = {
+          cwd,
+          sessions: 0,
+          messages: 0,
+          runs: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          cost: 0,
+          tools: {},
+          models: {},
+        }
+        projectMap.set(cwd, entry)
+      }
+      return entry
+    }
+    for (const row of rows) projectOf(row.cwd).sessions += 1
+    const messageGroups = db
+      .query(
+        `SELECT COALESCE(s.cwd, '') AS cwd, COUNT(*) AS n FROM messages m
+           JOIN sessions s ON s.id = m.session_id
+          WHERE ${filter}
+          GROUP BY s.cwd`,
+      )
+      .all(...params) as Array<{ cwd: string; n: number }>
+    for (const row of messageGroups) projectOf(row.cwd).messages = row.n
     const bodies = db
       .query(
-        `SELECT m.body AS body FROM messages m
+        `SELECT m.body AS body, COALESCE(s.cwd, '') AS cwd FROM messages m
            JOIN sessions s ON s.id = m.session_id
-          WHERE s.kind IN ('session', 'run') AND s.updated_at >= ?`,
+          WHERE ${filter}`,
       )
-      .all(cutoff) as Array<{ body: string }>
+      .all(...params) as Array<{ body: string; cwd: string }>
     for (const row of bodies) {
       let body: Record<string, unknown>
       try {
@@ -1285,18 +1335,32 @@ export function statsHistory(days?: number): HistoryStats {
       tokens.cacheWrite += usage.cacheWrite
       const messageCost = typeof body.cost === "number" && Number.isFinite(body.cost) && body.cost > 0 ? body.cost : 0
       cost += messageCost
+      const projectEntry = projectOf(row.cwd)
+      projectEntry.tokens.input += usage.input
+      projectEntry.tokens.output += usage.output
+      projectEntry.tokens.reasoning += usage.reasoning
+      projectEntry.tokens.cacheRead += usage.cacheRead
+      projectEntry.tokens.cacheWrite += usage.cacheWrite
+      projectEntry.cost += messageCost
       const model = typeof body.model === "string" && body.model.length > 0 ? body.model : null
       if (model) {
         const entry = (models[model] ??= { messages: 0, tokens: 0, cost: 0 })
         entry.messages += 1
         entry.tokens += usage.input + usage.output
         entry.cost += messageCost
+        const projectModel = (projectEntry.models[model] ??= { messages: 0, tokens: 0, cost: 0 })
+        projectModel.messages += 1
+        projectModel.tokens += usage.input + usage.output
+        projectModel.cost += messageCost
       }
       if (Array.isArray(body.tool_calls)) {
         for (const call of body.tool_calls) {
           if (!isRecord(call) || !isRecord(call.function)) continue
           const name = call.function.name
-          if (typeof name === "string" && name.length > 0) tools[name] = (tools[name] ?? 0) + 1
+          if (typeof name === "string" && name.length > 0) {
+            tools[name] = (tools[name] ?? 0) + 1
+            projectEntry.tools[name] = (projectEntry.tools[name] ?? 0) + 1
+          }
         }
       }
     }
@@ -1308,10 +1372,20 @@ export function statsHistory(days?: number): HistoryStats {
       statuses[row.status] = (statuses[row.status] ?? 0) + 1
       const agent = row.agent ?? "orchestrator"
       agents[agent] = (agents[agent] ?? 0) + 1
-      if (row.kind === "run") runs += 1
+      const projectEntry = projectOf(row.cwd)
+      if (row.kind === "run") {
+        runs += 1
+        projectEntry.runs += 1
+      }
       if (earliest === null || row.createdAt < earliest) earliest = row.createdAt
       if (latest === null || row.updatedAt > latest) latest = row.updatedAt
     }
+    const projects = [...projectMap.values()]
+      .map((entry) => {
+        entry.tokens.total = entry.tokens.input + entry.tokens.output
+        return entry
+      })
+      .sort((a, b) => b.sessions - a.sessions || a.cwd.localeCompare(b.cwd))
     return {
       sessions: rows.length,
       messages,
@@ -1322,6 +1396,7 @@ export function statsHistory(days?: number): HistoryStats {
       cost,
       tools,
       models,
+      projects,
       earliest,
       latest,
       days: days ?? null,
