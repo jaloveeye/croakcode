@@ -724,6 +724,7 @@ export function createTui(
     { name: "commands", summary: "사용자 명령·스킬·MCP 프롬프트를 본다" },
     { name: "todos", summary: "세션 할 일 목록을 본다" },
     { name: "timeline", summary: "메시지 타임라인을 본다" },
+    { name: "copy", summary: "마지막 assistant 메시지나 전체 트랜스크립트를 복사한다" },
     { name: "compact", summary: "이전 대화를 요약해 줄인다" },
     { name: "context", summary: "컨텍스트 한도와 사용률을 본다" },
     { name: "undo", summary: "마지막 턴을 되돌린다" },
@@ -758,6 +759,27 @@ export function createTui(
     state.dialog = null
     if (item) dialog.onSelect(item)
     schedule()
+  }
+
+  const copyToClipboard = (text: string | null, label: string, empty: string) => {
+    if (!text) {
+      addLog(empty)
+      return
+    }
+    try {
+      writeClipboard(text)
+      addLog(`${label}를 클립보드에 복사했다.`)
+    } catch {
+      addLog("클립보드에 복사하지 못했다.")
+    }
+  }
+
+  const copyLastAssistant = () => {
+    copyToClipboard(state.session?.lastAssistantText() ?? null, "마지막 assistant 메시지", "복사할 assistant 메시지가 없다.")
+  }
+
+  const copySessionTranscript = () => {
+    copyToClipboard(state.session?.transcriptText() ?? null, "세션 트랜스크립트", "복사할 대화가 없다.")
   }
 
   const submit = () => {
@@ -826,6 +848,17 @@ export function createTui(
     }
     if (command === "/palette") {
       openPalette()
+      return
+    }
+    const copy = /^\/copy(?:\s+(.*))?$/.exec(command)
+    if (copy) {
+      const target = copy[1]?.trim() ?? ""
+      if (target && target !== "last" && target !== "all") {
+        addLog("사용법: /copy [last|all] (기본 all)")
+        return
+      }
+      if (target === "last") copyLastAssistant()
+      else copySessionTranscript()
       return
     }
     void state.session.handleLine(line)
@@ -1048,6 +1081,12 @@ export function createTui(
         return
       case "session_unshare":
         void state.session?.handleLine("/unshare")
+        return
+      case "messages_copy":
+        copyLastAssistant()
+        return
+      case "session_copy":
+        copySessionTranscript()
         return
       case "display_thinking":
         void state.session?.handleLine("/thinking")

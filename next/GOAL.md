@@ -48,10 +48,10 @@
 
 | 항목 | 값 |
 |---|---|
-| 기준일 | 2026-12-03 |
-| 기준 커밋 | `513c674` + 이번 작업 트리 |
+| 기준일 | 2026-12-04 |
+| 기준 커밋 | `998dd51` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 646 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
+| `next` 테스트 기록 | 652 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -176,7 +176,7 @@
 |---|---|---|---|---|
 | 풀스크린 UI | 성숙한 TUI | 자체 TUI | 부분 | 레이아웃·상태 표시 단순 |
 | 마크다운 렌더링 | 마크다운 + 구문 강조 | 여러 줄 응답 분리, 제목/굵게/인라인 코드/링크/인용/목록/구분선 렌더링, 코드 펜스 안 키워드·문자열·숫자·주석 단순 강조(`next/tui.ts`, 테스트) | 부분 | 표·중첩 목록·언어별 정밀 구문 강조 없음 |
-| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 메시지 액션·공급자 전환(로그인만) 없음 |
+| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 메시지 포크/revert·공급자 전환(로그인만) 없음 |
 | 파일 멘션 `@` | 파일 컨텍스트 첨부 | 입력 중 `@질의`로 파일 경로 후보를 최대 6개 보여 주고 방향키·Tab/Enter로 삽입, Esc로 취소(`next/tui.ts`, 테스트) | 부분 | 삽입은 경로 텍스트만이며 파일 내용 자동 첨부·디렉터리 확장·라인 범위는 없음 |
 | 에디터 컨텍스트 | 열린 파일/선택 영역 전달 | 없음 | 없음 | IDE 연동 대화 컨텍스트 없음 |
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
@@ -191,11 +191,11 @@
 | 이미지 첨부 | 붙여넣기/파일 | `/image`, Ctrl+V | 부분 | 클립보드/포맷 세부 차이 |
 | 마우스/선택/복사 | 있음 | SGR, 드래그 선택, OSC52 | 부분~동등 | — |
 | thinking 표시 | 스트리밍 표시 | 요약 헤더 + 펼치기 | 부분 | 스트리밍 표시 없음 |
-| 메시지 뷰어/타임라인 | 대화상자 | `/view`, `/timeline` | 부분 | 대화상자·포크 연동 차이 |
+| 메시지 뷰어/타임라인/복사 | 대화상자·메시지 액션 | `/view`, `/timeline`, `/copy [last\|all]` — 마지막 assistant 메시지나 전체 마크다운 트랜스크립트를 클립보드로 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다 | 부분~동등 | 메시지 포크/revert 연동 차이 |
 | 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI | 부분 | undo/redo/compact/이미지/승인 없음 |
 
 TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드·`$EDITOR` 편집·`@` 파일 경로 멘션·경량 마크다운도
-들어갔고 역할·모델·스킬·MCP·테마·공급자·세션·상태를 목록 대화상자로 다룰 수 있지만, **메시지 액션, 파일 내용 자동 첨부, 전용 승인 UI**가 빠져 있어 기존 사용자가 느끼는 완성도 차이가 크다.
+들어갔고 역할·모델·스킬·MCP·테마·공급자·세션·상태를 목록 대화상자로 다룰 수 있지만, **메시지 포크/revert, 파일 내용 자동 첨부, 전용 승인 UI**가 빠져 있어 기존 사용자가 느끼는 완성도 차이가 크다.
 
 ## 9. 서버 / 웹 / 원격 / IDE
 
@@ -247,7 +247,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 646 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass | next 652 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -258,7 +258,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 액션, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 일부 CLI 명령(generate/console/tui-thread), 배포 전환 |
+| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 일부 CLI 명령(generate/console/tui-thread), 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -287,7 +287,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] TUI 목록 대화상자: `/agents`·`/model`·`/skills`·`/mcp`·`/theme` 입력 시 현재 항목을 표시하고 키보드·휠로 선택한다. 세션 `choices()`가 역할/모델/스킬/MCP 목록을 공급하고 테마는 세션 안에서 즉시 적용한다 (`next/tui.ts`, `next/session.ts`, 테스트)
 - [x] TUI 명령 팔레트: `/palette`·Ctrl+G로 명령 목록을 열고 선택한 명령을 입력줄에 채운다 (`next/tui.ts`, `next/tui-config.ts`, 테스트)
 - [x] TUI 공급자·세션·상태 대화상자: `/providers`(게이트 로그인·자격 증명 상태), `/sessions`(저장 세션 타임라인 뷰어), `/status`(세션·토큰·비용·MCP·LSP·수정 파일)를 읽기 전용 대화상자로 연다 (`next/tui.ts`, `next/session.ts`, 테스트)
-- [ ] TUI: 메시지 액션
+- [x] TUI 메시지 액션: `/copy [last|all]`로 마지막 assistant 메시지나 전체 마크다운 트랜스크립트를 클립보드에 복사하고, `messages_copy`/`session_copy` 키바인드와 팔레트 항목을 추가한다. 세션은 `lastAssistantText()`·`transcriptText()`를 제공하고 비TUI `/copy`는 본문을 출력한다 (`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트)
 - [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
 - [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
@@ -319,6 +319,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
 | 2026-12-03 | e2e-tui-width | E2E PTY 크기를 120x40으로 고정한다. 기본 80열에서는 attach 세션 헤더의 세션 id가 잘려 `attach 세션 헤더` 검사가 상시 실패했다(`next/e2e-tui.py`) | `bun run test:e2e-tui` 전체 통과 |
+| 2026-12-04 | tui-copy | TUI 메시지 복사 액션: `/copy`(기본 전체), `/copy last`(마지막 assistant), `/copy all`을 클립보드로 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)와 팔레트 항목을 추가한다. 세션은 마크다운 헤더·메시지 순번·도구 호출을 포함한 `transcriptText()`와 `lastAssistantText()`를 공급하며, 비TUI `/copy`는 같은 본문을 출력한다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 652 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `/copy` 기본/last/all·잘못된 인자·키바인드·세션 트랜스크립트 테스트 통과 |
 | 2026-12-04 | tui-dialogs | TUI 공급자·세션·상태 대화상자: `/providers`는 게이트 로그인과 플러그인 공급자 자격 증명 상태를 보여 주고 게이트 선택 시 `/login`을 실행한다. `/sessions`는 최근 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. 세션 선택 목록은 `Session.choices()`가, 타임라인 텍스트는 `Session.historyView()`가 공급한다(`next/tui.ts`, `next/session.ts`, 테스트) | `bun run test:next` 646 pass / 0 fail, `bun run build:next` 통과, 공급자 로그인·세션 뷰어·상태 대화상자·세션 공급자 목록 테스트 통과 |
 | 2026-12-04 | upgrade | `upgrade` CLI: 게이트 `/download/manifest.json`을 확인하고 1시간 캐시·실패 시 캐시 대체를 적용한다. 설치본은 아카이브 크기·SHA-256·tar 경로 안전성·실행 파일/설정 구성을 검증한 뒤 잠금·임시 파일·백업으로 원자적으로 교체하고 실패 시 롤백한다. `--check`/`--json` 지원, 릴리스 설치본에서만 동작한다(`next/update.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 642 pass / 0 fail, `bun run build:next` 통과, 버전 비교·매니페스트/플랫폼 검증·캐시/오프라인 대체·설치/체크섬 실패/설치 위치 거부 테스트 통과 |
 | 2026-12-04 | tui-palette | TUI 명령 팔레트: `/palette`와 Ctrl+G로 주요 슬래시 명령 목록을 열고 선택한 명령을 입력줄에 채운다. 기존 대화상자 이동·선택 키를 재사용하고 `palette_open` 키바인드를 추가한다(`next/tui.ts`, `next/tui-config.ts`, 테스트) | `bun run test:next` 642 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 팔레트 열기/선택/입력 삽입·Ctrl+G 테스트 통과 |

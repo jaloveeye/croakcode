@@ -1116,6 +1116,54 @@ describe("session history", () => {
     expect(out.join("")).toContain("2\tassistant")
   })
 
+  test("lastAssistantText 와 transcriptText 는 복사용 본문을 만든다", async () => {
+    const out: string[] = []
+    const session = await openWith("copy-session", out, {
+      gate: textGate("응답"),
+      title: "복사 테스트",
+      history: [
+        { role: "system", content: "시스템 지침" },
+        { role: "user", content: "첫 질문" },
+        {
+          role: "assistant",
+          content: "첫 답변",
+          tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a"}' } }],
+        },
+        { role: "tool", content: "도구 결과", tool_call_id: "c1" },
+        { role: "user", content: "둘째 질문" },
+        { role: "assistant", content: "마지막 답변" },
+      ],
+    })
+
+    expect(session.lastAssistantText()).toBe("마지막 답변")
+    const transcript = session.transcriptText()
+    expect(transcript).toContain("# 복사 테스트")
+    expect(transcript).toContain("**Session ID:**")
+    expect(transcript).toContain("**Messages:** 6")
+    expect(transcript).toContain("## User\n\n첫 질문")
+    expect(transcript).toContain("## Assistant\n\n첫 답변")
+    expect(transcript).toContain("**Tool: read**")
+    expect(transcript).toContain("## tool\n\n도구 결과")
+    expect(transcript).not.toContain("시스템 지침")
+
+    out.length = 0
+    await session.handleLine("/copy last")
+    expect(out.join("")).toContain("마지막 답변")
+    expect(out.join("")).not.toContain("첫 질문")
+
+    out.length = 0
+    await session.handleLine("/copy")
+    expect(out.join("")).toContain("# 복사 테스트")
+    expect(out.join("")).toContain("## tool")
+  })
+
+  test("/copy 는 잘못된 인자를 거부한다", async () => {
+    const out: string[] = []
+    const session = await openWith("copy-usage", out, { gate: textGate("응답") })
+    await session.handleLine("/copy nope")
+    expect(out.join("")).toContain("사용법: /copy [last|all]")
+  })
+
   test("/compact 는 이전 대화를 요약하고 최근 두 턴을 남긴다", async () => {
     const out: string[] = []
     const replaced: Message[][] = []

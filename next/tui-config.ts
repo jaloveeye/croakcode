@@ -202,6 +202,8 @@ const KEYBIND_DEFINITIONS = {
   agent_cycle: { default: "tab", description: "다음 에이전트 역할로 바꾼다" },
   session_share: { default: "none", description: "세션 공유를 요청한다(외부 업로드는 거부된다)" },
   session_unshare: { default: "none", description: "세션 공유 해제를 요청한다" },
+  messages_copy: { default: "none", description: "마지막 assistant 메시지를 클립보드에 복사한다" },
+  session_copy: { default: "none", description: "세션 트랜스크립트를 클립보드에 복사한다" },
   display_thinking: { default: "none", description: "모델의 사고 본문을 펼치거나 접는다" },
   sidebar_toggle: { default: "ctrl+b", description: "사이드바를 열고 닫는다" },
   which_key_toggle: { default: "ctrl+alt+k", description: "which-key 키바인드 패널을 열고 닫는다" },

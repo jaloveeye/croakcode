@@ -38,6 +38,12 @@ function fakeSession(): FakeSession {
     historyView(id: string) {
       return `세션: ${id}\n\n사용자: 안녕`
     },
+    lastAssistantText() {
+      return "마지막 assistant 응답"
+    },
+    transcriptText() {
+      return "# t1\n\n**Session ID:** ses_test\n\n---\n\n## User\n\n안녕\n\n---\n\n## Assistant\n\n마지막 assistant 응답\n"
+    },
     interrupt() {
       s.interrupts += 1
       return Promise.resolve()
@@ -435,6 +441,57 @@ describe("tui 상태/뷰어", () => {
     // 뷰어를 닫으면 입력줄 프롬프트가 다시 보인다.
     screen = open.screen()
     expect(screen.lastIndexOf(">")).toBeGreaterThan(-1)
+  })
+})
+
+describe("tui 메시지 복사", () => {
+  test("/copy 는 기본으로 세션 트랜스크립트를 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text) })
+    open.send("/copy\r")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).toContain("# t1")
+    expect(copied[0]).toContain("## Assistant")
+    expect(open.screen()).toContain("세션 트랜스크립트를 클립보드에 복사했다")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("/copy last 는 마지막 assistant 메시지만 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text), width: 80 })
+    open.send("/copy last\r")
+    await sleep(30)
+    expect(copied).toEqual(["마지막 assistant 응답"])
+    expect(open.screen()).toContain("마지막 assistant 메시지를 클립보드에 복사했다")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("/copy all 은 트랜스크립트를 복사하고 잘못된 인자는 사용법을 보여준다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text) })
+    open.send("/copy all\r")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).toContain("## User")
+
+    open.send("/copy nope\r")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(open.screen()).toContain("사용법: /copy [last|all]")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("messages_copy 키바인드는 마지막 assistant 메시지를 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({
+      writeClipboard: (text) => copied.push(text),
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), messages_copy: "ctrl+y" } },
+    })
+    open.send("\x19")
+    await sleep(30)
+    expect(copied).toEqual(["마지막 assistant 응답"])
+    expect(open.session.lines).toEqual([])
   })
 })
 

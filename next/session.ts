@@ -696,6 +696,10 @@ export type Session = {
   choices(kind: SessionChoiceKind): Promise<SessionChoices>
   /** 저장된 세션을 타임라인 텍스트로 읽는다. 없으면 null. */
   historyView(id: string): string | null
+  /** 마지막 assistant 메시지의 본문. 텍스트가 없으면 null. */
+  lastAssistantText(): string | null
+  /** 현재 대화를 복사하기 좋은 마크다운 트랜스크립트로 만든다. */
+  transcriptText(): string
 }
 
 type LineQueue = {
@@ -2614,6 +2618,58 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return `${head}\n\n${renderTimeline(buildTimeline(loaded.messages, 200))}`
   }
 
+  const lastAssistantText = (): string | null => {
+    for (let index = history.length - 1; index >= 0; index--) {
+      const message = history[index]
+      if (!message || message.role !== "assistant") continue
+      const text = typeof message.content === "string" ? message.content.trim() : ""
+      if (text) return text
+    }
+    return null
+  }
+
+  const transcriptText = (): string => {
+    const body: string[] = []
+    for (const message of history) {
+      if (message.role === "system") continue
+      const parts: string[] = []
+      const text = typeof message.content === "string" ? message.content.trim() : ""
+      if (text) parts.push(text)
+      for (const call of message.tool_calls ?? []) {
+        const args = call.function.arguments.trim()
+        parts.push(`**Tool: ${call.function.name}**${args ? `\n\n\`\`\`json\n${args}\n\`\`\`` : ""}`)
+      }
+      if (parts.length === 0) continue
+      const header = message.role === "user" ? "## User" : message.role === "assistant" ? "## Assistant" : `## ${message.role}`
+      body.push(`${header}\n\n${parts.join("\n\n")}`)
+    }
+    const created = new Date(inbox.info.startedAt)
+    const stamp = Number.isFinite(created.getTime()) ? created.toISOString() : "-"
+    const head = [
+      `# ${sessionTitle || heldName}`,
+      "",
+      `**Session ID:** ${inbox.info.id}`,
+      `**Created:** ${stamp}`,
+      `**Messages:** ${history.length}`,
+    ].join("\n")
+    if (body.length === 0) return `${head}\n`
+    return `${head}\n\n---\n\n${body.join("\n\n---\n\n")}\n`
+  }
+
+  const copyCommand = (argText: string): void => {
+    const target = argText.trim()
+    if (target && target !== "last" && target !== "all") {
+      emit("사용법: /copy [last|all] (기본 all)")
+      return
+    }
+    const text = target === "last" ? lastAssistantText() : transcriptText()
+    if (!text) {
+      emit(target === "last" ? "복사할 assistant 메시지가 없다." : "복사할 대화가 없다.")
+      return
+    }
+    emitBlock(text)
+  }
+
   const loadKnownModels = async (): Promise<string | null> => {
     if (knownModels) return null
     try {
@@ -3405,6 +3461,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
         emit("맥락: /context [한도] [비율] — 예: /context 1M 80%, /context auto off, /context reset")
         emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
+        emit("대화: /copy [last|all] — 마지막 assistant 메시지나 전체 트랜스크립트를 복사한다(TUI)")
         emit("대화: /share, /unshare — 외부 공유 서버 업로드는 정책상 거부된다")
         emit("대화: /thinking — 모델의 사고 본문을 펼치거나 접는다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
@@ -3449,6 +3506,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "timeline":
         timelineCommand(argText)
+        return
+      case "copy":
+        copyCommand(argText)
         return
       case "share":
         emit(shareSession())
@@ -3627,6 +3687,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     cycleAgent,
     choices,
     historyView,
+    lastAssistantText,
+    transcriptText,
   }
 
   emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound} 에이전트: ${activeAgent.name}`)
