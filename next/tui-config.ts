@@ -211,6 +211,7 @@ const KEYBIND_DEFINITIONS = {
   which_key_page_up: { default: "pageup", description: "which-key 패널을 한 페이지 위로 스크롤한다" },
   which_key_page_down: { default: "pagedown", description: "which-key 패널을 한 페이지 아래로 스크롤한다" },
   image_paste: { default: "ctrl+v", description: "클립보드 이미지를 첨부한다" },
+  palette_open: { default: "ctrl+g", description: "명령 팔레트를 연다" },
   stash_save: { default: "ctrl+s", description: "현재 입력을 stash에 보관한다" },
   stash_pop: { default: "ctrl+p", description: "마지막 stash를 복원한다" },
   stash_list: { default: "ctrl+o", description: "stash 목록을 연다" },

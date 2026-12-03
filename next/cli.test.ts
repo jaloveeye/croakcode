@@ -505,6 +505,20 @@ describe("croakcode-next cli", () => {
     expect(result.stdout).toContain("사용법")
   })
 
+  test("uninstall --dry-run 은 제거 대상을 보여 주고 파일을 남긴다", async () => {
+    const workspace = makeWorkspace()
+    const data = join(workspace, ".data", "croakcode-next")
+    mkdirSync(data, { recursive: true })
+    const marker = join(data, "sessions.db")
+    writeFileSync(marker, "keep")
+    const result = await runCli(workspace, ["uninstall", "--dry-run"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("제거 대상")
+    expect(result.stdout).toContain("데이터")
+    expect(result.stdout).toContain("(dry-run)")
+    expect(existsSync(marker)).toBe(true)
+  })
+
   test("acp 는 initialize 요청에 응답하고 stdin EOF로 종료한다", async () => {
     const workspace = makeWorkspace()
     const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } })

@@ -28,6 +28,7 @@ import {
   statsHistory,
 } from "./store"
 import { startSession, SessionError } from "./session"
+import { formatSize, planUninstall, removeUninstallTargets } from "./uninstall"
 import { AGENT_PERMISSIONS, AgentError, createAgentFile, listAgents, resolveAgent } from "./agents"
 import { loadConfig } from "./config"
 import { DEFAULT_MODEL, listModels } from "./models"
@@ -171,6 +172,13 @@ const USAGE = `사용법: croakcode-next <command> [args]
   agent create --description <설명> [--name <이름>] [--path <디렉터리>]
       [--mode all|primary|subagent] [--permissions <목록>]
                             프로젝트 에이전트 markdown을 만든다(기본 .croakcode/agents)
+  uninstall [--keep-config] [--keep-data] [--binary <경로>]
+      [--dry-run] [--force]
+                            croakcode-next 데이터·설정·캐시·상태를 제거한다
+    --keep-config, -c       설정 디렉터리를 남긴다
+    --keep-data, -d         세션 데이터를 남긴다
+    --dry-run               제거 대상만 보여 주고 바꾸지 않는다
+    --force, -f             확인 질문 없이 제거한다
   stats [--days <n>] [--project <경로>] [--json]
                             세션/메시지 사용량과 프로젝트별 집계를 보여준다
   db path                   next/ DB 파일 경로를 출력한다
@@ -1705,6 +1713,72 @@ function commandAgent(argv: string[]): void {
     return
   }
   fail("usage", "agent list|create 만 지원한다")
+}
+
+function commandUninstall(argv: string[]): Promise<void> | void {
+  let keepConfig = false
+  let keepData = false
+  let dryRun = false
+  let force = false
+  let binary: string | undefined
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === "--keep-config" || arg === "-c") keepConfig = true
+    else if (arg === "--keep-data" || arg === "-d") keepData = true
+    else if (arg === "--dry-run") dryRun = true
+    else if (arg === "--force" || arg === "-f") force = true
+    else if (arg === "--binary") {
+      const value = argv[++i]
+      if (!value) fail("usage", "--binary 뒤에 경로가 필요하다")
+      binary = value
+    } else if (arg.startsWith("--binary=")) {
+      const value = arg.slice("--binary=".length)
+      if (!value) fail("usage", "--binary 뒤에 경로가 필요하다")
+      binary = value
+    } else if (arg === "--help" || arg === "-h") {
+      process.stdout.write(USAGE + "\n")
+      return
+    } else {
+      fail("usage", "알 수 없는 인자다. --help를 참고하라")
+    }
+  }
+  const targets = planUninstall({ keepConfig, keepData, binary })
+  const home = homedir()
+  const shown = (path: string) => (path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
+  process.stdout.write("제거 대상:\n")
+  for (const target of targets) {
+    if (!target.exists) continue
+    const mark = target.keep ? "○" : "✓"
+    const keep = target.keep ? " (유지)" : ""
+    process.stdout.write(`  ${mark} ${target.label}: ${shown(target.path)} (${formatSize(target.size)})${keep}\n`)
+  }
+  if (!targets.some((target) => target.exists && !target.keep)) {
+    process.stdout.write("제거할 파일이 없다.\n")
+    return
+  }
+  if (dryRun) {
+    process.stdout.write("(dry-run) 변경하지 않았다.\n")
+    return
+  }
+  const ask = async () => {
+    if (force) return true
+    if (!process.stdin.isTTY) fail("usage", "비대화형 실행에서는 --force 가 필요하다")
+    const rl = createInterface({ input: process.stdin, output: process.stdout })
+    try {
+      const answer = await new Promise<string>((resolve) => rl.question("정말 제거할까? [y/N] ", resolve))
+      return /^(y|yes|예|네)$/i.test(answer.trim())
+    } finally {
+      rl.close()
+    }
+  }
+  return ask().then((ok) => {
+    if (!ok) {
+      process.stdout.write("취소했다.\n")
+      return
+    }
+    const removed = removeUninstallTargets(targets)
+    process.stdout.write(`제거했다: ${removed.length}개 경로\n`)
+  })
 }
 
 function commandStats(argv: string[]): void {
@@ -3451,6 +3525,8 @@ function main(argv: string[]): void | Promise<void> {
       return commandPlugin(rest)
     case "mcp":
       return commandMcp(rest)
+    case "uninstall":
+      return commandUninstall(rest)
     case "stats":
       commandStats(rest)
       return

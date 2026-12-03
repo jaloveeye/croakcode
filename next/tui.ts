@@ -663,6 +663,43 @@ export function createTui(
     )
   }
 
+  const PALETTE: Array<{ name: string; summary: string }> = [
+    { name: "model", summary: "모델과 추론 수준을 고른다" },
+    { name: "agents", summary: "에이전트 역할을 고른다" },
+    { name: "skills", summary: "스킬 목록을 보고 실행한다" },
+    { name: "mcp", summary: "MCP 서버를 다시 연결한다" },
+    { name: "theme", summary: "이 세션의 색상 테마를 고른다" },
+    { name: "help", summary: "전체 명령을 본다" },
+    { name: "commands", summary: "사용자 명령·스킬·MCP 프롬프트를 본다" },
+    { name: "todos", summary: "세션 할 일 목록을 본다" },
+    { name: "timeline", summary: "메시지 타임라인을 본다" },
+    { name: "compact", summary: "이전 대화를 요약해 줄인다" },
+    { name: "context", summary: "컨텍스트 한도와 사용률을 본다" },
+    { name: "undo", summary: "마지막 턴을 되돌린다" },
+    { name: "redo", summary: "되돌린 턴을 복구한다" },
+    { name: "thinking", summary: "모델 사고 본문을 펼치거나 접는다" },
+    { name: "plugins", summary: "로드한 플러그인과 도구를 본다" },
+    { name: "whoami", summary: "로그인 사용자를 본다" },
+    { name: "login", summary: "croak-gate에 로그인한다" },
+    { name: "logout", summary: "로그인 세션을 지운다" },
+    { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
+    { name: "share", summary: "세션 공유를 요청한다" },
+    { name: "unshare", summary: "세션 공유를 해제한다" },
+  ]
+
+  const openPalette = () => {
+    openDialog(
+      "명령 팔레트",
+      PALETTE.map((item) => ({
+        label: `/${item.name}`,
+        value: item.name,
+        description: item.summary,
+      })),
+      (item) => setInput(`/${item.value}`, item.value.length + 1),
+      "선택하면 입력창에 명령을 채운다. 인자는 이어서 입력하라.",
+    )
+  }
+
   const chooseDialog = () => {
     const dialog = state.dialog
     if (!dialog) return
@@ -708,6 +745,10 @@ export function createTui(
     }
     if (command === "/theme") {
       openThemeDialog()
+      return
+    }
+    if (command === "/palette") {
+      openPalette()
       return
     }
     void state.session.handleLine(line)
@@ -945,6 +986,9 @@ export function createTui(
         return
       case "image_paste":
         attachClipboard()
+        return
+      case "palette_open":
+        openPalette()
         return
       case "stash_save":
         stashPrompt()

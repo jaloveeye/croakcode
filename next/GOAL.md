@@ -51,7 +51,7 @@
 | 기준일 | 2026-12-03 |
 | 기준 커밋 | `513c674` + 이번 작업 트리 |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 625 pass / 0 fail (`bun run test:next`, 2026-12-03 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-03 재실행) |
+| `next` 테스트 기록 | 633 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -126,14 +126,14 @@
 | `acp` | `acp` | 부분~동등 | `session/request_permission`으로 셸 승인 응답, 승인 대화상자 없음 |
 | `attach` | `attach` | 부분 | undo/redo/compact/이미지/승인 없음 |
 | `tui-thread` | 없음 | 없음 | 명령 자체는 없음(무인자 TTY 실행으로 대체) |
-| `upgrade` | 없음 | 없음 | 업그레이드 없음 |
-| `uninstall` | 없음 | 없음 | 제거 없음 |
+| `upgrade` | 있음 | 없음 | 업그레이드 없음 |
+| `uninstall` | 있음 | `uninstall [--keep-config] [--keep-data] [--binary <경로>] [--dry-run] [--force]` | 부분~동등 | 데이터·설정·캐시·상태와 설치본 실행 파일을 제거한다. `--dry-run`/`--force`/유지 옵션 지원 |
 | `generate` | 없음 | 없음 | OpenAPI/SDK 생성 없음 |
 | `console` | 없음 | 없음 | 계정/조직(console) 관리 없음 |
 | — | `sessions`, `auth` (별칭) | 신규 | 세션 목록 전용 명령과 인증 별칭 |
 | — | `send` | 없음 | 안내만 출력하는 비활성 명령 |
 
-없는 CLI 5개: `tui-thread`, `upgrade`, `uninstall`, `generate`, `console`.
+없는 CLI 4개: `tui-thread`, `upgrade`, `generate`, `console`.
 
 ## 6. 슬래시 명령 / 사용자 명령
 
@@ -176,7 +176,7 @@
 |---|---|---|---|---|
 | 풀스크린 UI | 성숙한 TUI | 자체 TUI | 부분 | 레이아웃·상태 표시 단순 |
 | 마크다운 렌더링 | 마크다운 + 구문 강조 | 여러 줄 응답 분리, 제목/굵게/인라인 코드/링크/인용/목록/구분선 렌더링, 코드 펜스 안 키워드·문자열·숫자·주석 단순 강조(`next/tui.ts`, 테스트) | 부분 | 표·중첩 목록·언어별 정밀 구문 강조 없음 |
-| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme` 입력 시 목록 대화상자를 연다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기, 게이트/설정 오류 note 표시(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 공급자·세션·상태 대화상자, 명령 팔레트, 메시지 액션 없음 |
+| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme` 입력 시 목록 대화상자를 연다. `/palette` 또는 Ctrl+G로 명령 팔레트를 열어 명령을 입력줄에 채운다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기, 게이트/설정 오류 note 표시(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 공급자·세션·상태 대화상자, 메시지 액션 없음 |
 | 파일 멘션 `@` | 파일 컨텍스트 첨부 | 입력 중 `@질의`로 파일 경로 후보를 최대 6개 보여 주고 방향키·Tab/Enter로 삽입, Esc로 취소(`next/tui.ts`, 테스트) | 부분 | 삽입은 경로 텍스트만이며 파일 내용 자동 첨부·디렉터리 확장·라인 범위는 없음 |
 | 에디터 컨텍스트 | 열린 파일/선택 영역 전달 | 없음 | 없음 | IDE 연동 대화 컨텍스트 없음 |
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
@@ -242,12 +242,12 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 항목 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
 | 바이너리 | `croakcode` (upstream release) | `croakcode-next` | 없음 | 기존 배포 대체 아님 |
-| upgrade/uninstall | 있음 | 없음 | 없음 | 업그레이드·제거 경로 없음 |
+| upgrade/uninstall | 있음 | upgrade 없음, uninstall 지원 | 부분 | 업그레이드 경로 없음 |
 | generate/console | 있음 | 없음 | 없음 | SDK 생성·계정 콘솔 없음 |
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 625 pass / 0 fail, e2e TUI 통과 (2026-12-03 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass | next 633 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -258,7 +258,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, 공급자·세션·상태 TUI 대화상자/명령 팔레트, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 일부 CLI 명령(upgrade/uninstall/generate/console/tui-thread), 배포 전환 |
+| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, 공급자·세션·상태 TUI 대화상자, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 일부 CLI 명령(upgrade/generate/console/tui-thread), 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -285,11 +285,13 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] TUI `@` 파일 멘션: 입력 중 `@질의`로 파일 후보를 최대 6개 보여 주고 방향키·Tab/Enter로 경로를 삽입, Esc로 닫는다 (`next/tui.ts`, 테스트)
 - [x] TUI 마크다운/구문 강조: 여러 줄 응답을 줄 단위로 나누고 제목·굵게·인라인 코드·링크·인용·목록·구분선, 코드 펜스의 키워드·문자열·숫자·주석을 색상으로 표시한다 (`next/tui.ts`, 테스트)
 - [x] TUI 목록 대화상자: `/agents`·`/model`·`/skills`·`/mcp`·`/theme` 입력 시 현재 항목을 표시하고 키보드·휠로 선택한다. 세션 `choices()`가 역할/모델/스킬/MCP 목록을 공급하고 테마는 세션 안에서 즉시 적용한다 (`next/tui.ts`, `next/session.ts`, 테스트)
-- [ ] TUI: 공급자·세션·상태 대화상자, 명령 팔레트, 메시지 액션
+- [x] TUI 명령 팔레트: `/palette`·Ctrl+G로 명령 목록을 열고 선택한 명령을 입력줄에 채운다 (`next/tui.ts`, `next/tui-config.ts`, 테스트)
+- [ ] TUI: 공급자·세션·상태 대화상자, 메시지 액션
 - [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
 - [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
-- [ ] CLI: `upgrade`, `uninstall`, `generate`, `console`, `tui-thread`
+- [x] CLI `uninstall`: 데이터·설정·캐시·상태와 설치본 실행 파일을 제거하고 `--keep-config`/`--keep-data`/`--dry-run`/`--force`를 지원한다 (`next/uninstall.ts`, `next/cli.ts`, 테스트)
+- [ ] CLI: `upgrade`, `generate`, `console`, `tui-thread`
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. cwd별 프로젝트 집계와 `--project <경로>` 필터를 지원
 - [ ] GitHub: App 토큰 교환·코멘트/PR 게시
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
@@ -297,7 +299,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 ### P2 — 정리/배포
 
-- [ ] `next`를 실제 `croakcode` 배포로 전환, `upgrade/uninstall` 연결, upstream 템플릿 import 제거
+- [ ] `next`를 실제 `croakcode` 배포로 전환, `upgrade` 연결, upstream 템플릿 import 제거
 - [ ] ACP 전용 승인 대화상자, 웹 UI 기능 확장, MCP 고급 기능
 
 ## 15. 다음 갱신 체크리스트
@@ -315,6 +317,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
 | 2026-12-03 | e2e-tui-width | E2E PTY 크기를 120x40으로 고정한다. 기본 80열에서는 attach 세션 헤더의 세션 id가 잘려 `attach 세션 헤더` 검사가 상시 실패했다(`next/e2e-tui.py`) | `bun run test:e2e-tui` 전체 통과 |
+| 2026-12-04 | tui-palette | TUI 명령 팔레트: `/palette`와 Ctrl+G로 주요 슬래시 명령 목록을 열고 선택한 명령을 입력줄에 채운다. 기존 대화상자 이동·선택 키를 재사용하고 `palette_open` 키바인드를 추가한다(`next/tui.ts`, `next/tui-config.ts`, 테스트) | `bun run test:next` 633 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 팔레트 열기/선택/입력 삽입·Ctrl+G 테스트 통과 |
+| 2026-12-04 | uninstall | `uninstall` CLI: 데이터·설정·캐시·상태 디렉터리와 설치본 실행 파일을 제거 대상으로 계산하고 `--keep-config`·`--keep-data`·`--binary`·`--dry-run`·`--force`를 지원한다. 홈·루트 같은 위험 경로는 건너뛰고 비TTY에서는 `--force` 없이 거부하며 크기를 표시한다(`next/uninstall.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 633 pass / 0 fail, `bun run build:next` 통과, 데이터/설정/캐시/상태·설치본 판별·유지/안전 경로·dry-run CLI 테스트 통과 |
 | 2026-12-03 | tui-dialog | TUI에 목록 대화상자를 추가한다. `/agents`·`/model`·`/skills`·`/mcp`는 세션 `choices()`에서 현재 항목(`*`)과 설명을 받아 선택하면 각각 역할/모델 적용, 스킬 입력 삽입, MCP 재연결로 이어지고, `/theme`은 내장·사용자 테마를 즉시 적용한다. ↑/↓·j/k·PageUp/PageDown·휠·Enter·Esc를 지원하고 which-key에 대화상자 키를 싣는다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 625 pass / 0 fail, `bun run build:next` 통과, 역할 선택 적용·모델 현재 표시/선택·스킬 입력 삽입·테마 전환/닫기·MCP 재연결 대화상자 테스트 통과 |
 | 2026-12-03 | tui-markdown | TUI 로그를 마크다운으로 렌더링한다. 여러 줄 `writeLine`을 줄 단위로 나누고 `(나)` 접두사를 유지한 채 제목·굵게·인라인 코드·링크·인용·목록·구분선을 스타일링하며, 코드 펜스 안은 마크다운 기호를 보존하고 키워드·문자열·숫자·주석을 단순 정규식으로 강조한다. `TuiOptions.color`로 테스트에서 색상 모드를 고정한다(`next/tui.ts`, 테스트) | `bun run test:next` 619 pass / 0 fail, `bun run build:next` 통과, 여러 줄 분리·마크다운 기호 렌더링·코드 펜스 보존·색상 강조 테스트 통과 |
 | 2026-12-03 | tui-file-mention | TUI 입력에서 `@` 뒤 질의로 프로젝트 파일 후보를 최대 6개 보여 주고(파일명 시작/포함/경로 순), 방향키 선택·Tab/Enter 삽입·Esc 닫기를 지원한다. 삽입은 `@경로 ` 텍스트이며 파일 목록은 1.5초 캐시하고 cwd가 바뀌면 다시 읽는다(`next/tui.ts`, 테스트) | `bun run test:next` 615 pass / 0 fail, `bun run build:next` 통과, 후보 표시·필터·Tab/화살표 삽입·Esc 닫기 테스트 통과 |

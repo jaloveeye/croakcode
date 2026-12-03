@@ -955,4 +955,31 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.session.lines).toEqual(["/mcp reconnect main"])
   })
+
+  test("/palette 는 명령 목록을 열고 선택한 명령을 입력줄에 넣는다", async () => {
+    open = harness()
+    open.send("/palette\r")
+    await sleep(30)
+    expect(open.frame()).toContain("명령 팔레트")
+    expect(open.frame()).toContain("/model — 모델과 추론 수준")
+    for (let i = 0; i < 5; i++) {
+      open.send("j")
+      await sleep(10)
+    }
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("> /help")
+    expect(open.session.lines).toEqual([])
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/help"])
+  })
+
+  test("ctrl+g 는 명령 팔레트를 연다", async () => {
+    open = harness()
+    open.send("\x07")
+    await sleep(30)
+    expect(open.frame()).toContain("명령 팔레트")
+    expect(open.frame()).toContain("/model — 모델과 추론 수준")
+  })
 })
