@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
 import { createTui } from "./tui"
 import { defaultKeybinds, resolveTheme, type TuiConfig } from "./tui-config"
-import type { Session } from "./session"
+import type { Session, SessionChoiceKind, SessionChoices } from "./session"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -15,6 +15,7 @@ type FakeSession = Session & {
   interrupts: number
   cycles: Array<1 | -1>
   images: Array<{ mime: string; data: string; size: number; filename?: string }>
+  choiceSets: Partial<Record<SessionChoiceKind, SessionChoices>>
 }
 
 function fakeSession(): FakeSession {
@@ -25,10 +26,14 @@ function fakeSession(): FakeSession {
     images,
     cycles: [] as Array<1 | -1>,
     interrupts: 0,
+    choiceSets: {} as Partial<Record<SessionChoiceKind, SessionChoices>>,
     handleLine(line: string) {
       lines.push(line)
       images.length = 0
       return Promise.resolve()
+    },
+    choices(kind: SessionChoiceKind) {
+      return Promise.resolve(s.choiceSets[kind] ?? { items: [] })
     },
     interrupt() {
       s.interrupts += 1
@@ -63,6 +68,7 @@ function harness(
     writeClipboard?: (text: string) => void
     config?: TuiConfig
     listFiles?: () => string[]
+    choices?: Partial<Record<SessionChoiceKind, SessionChoices>>
     color?: boolean
     width?: number
     height?: number
@@ -89,6 +95,7 @@ function harness(
     },
   )
   const session = fakeSession()
+  Object.assign(session.choiceSets, options.choices ?? {})
   tui.start(session)
   return {
     tui,
@@ -847,5 +854,105 @@ describe("tui 마우스/로그 스크롤", () => {
     open.send("\r")
     await sleep(10)
     expect(open.session.lines).toEqual([])
+  })
+})
+
+describe("tui 대화상자", () => {
+  test("/agents 는 역할 목록을 열고 선택을 세션 명령으로 보낸다", async () => {
+    open = harness({
+      choices: {
+        agents: {
+          items: [
+            { value: "build", label: "build", description: "구현", current: true },
+            { value: "plan", label: "plan", description: "계획" },
+          ],
+        },
+      },
+    })
+    open.send("/agents\r")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("에이전트")
+    expect(frame).toContain("* build")
+    expect(frame).toContain("> * build")
+    open.send("j")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/agents plan"])
+  })
+
+  test("/model 대화상자는 현재 모델을 표시하고 선택한 모델을 적용한다", async () => {
+    open = harness({
+      choices: {
+        models: {
+          items: [
+            { value: "croak-small", label: "croak-small", description: "작은 모델", current: true },
+            { value: "croak-fast", label: "croak-fast", description: "빠른 모델" },
+          ],
+          note: "캐시 목록",
+        },
+      },
+    })
+    open.send("/model\r")
+    await sleep(30)
+    expect(open.frame()).toContain("캐시 목록")
+    open.send("\x1b[B")
+    await sleep(20)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/model croak-fast"])
+  })
+
+  test("/skills 는 선택한 스킬을 입력줄에 넣는다", async () => {
+    open = harness({
+      choices: {
+        skills: {
+          items: [{ value: "review", label: "review", description: "리뷰 스킬" }],
+          note: "선택하면 입력줄에 /이름을 넣는다.",
+        },
+      },
+    })
+    open.send("/skills\r")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("> /review ")
+    expect(open.session.lines).toEqual([])
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/review "])
+  })
+
+  test("/theme 대화상자는 테마를 바꾸고 esc 로 닫는다", async () => {
+    open = harness()
+    open.send("/theme\r")
+    await sleep(30)
+    expect(open.frame()).toContain("테마")
+    open.send("j")
+    await sleep(20)
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("테마: tokyonight (이 세션에만 적용)")
+    open.send("/theme\r")
+    await sleep(30)
+    open.send("\x1b")
+    await sleep(30)
+    expect(open.frame()).not.toContain("q/esc 닫기")
+  })
+
+  test("/mcp 대화상자는 선택한 서버를 다시 연결한다", async () => {
+    open = harness({
+      choices: {
+        mcp: {
+          items: [{ value: "main", label: "main", description: "stdio, 도구 2", current: true }],
+        },
+      },
+    })
+    open.send("/mcp\r")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/mcp reconnect main"])
   })
 })

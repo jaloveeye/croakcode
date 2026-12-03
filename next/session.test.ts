@@ -2260,6 +2260,17 @@ describe("agent roles", () => {
     expect(changed).toEqual(["planner", "orchestrator", "product-planner"])
   })
 
+  test("choices 는 대화상자용 역할 목록과 현재 역할을 돌려준다", async () => {
+    const session = await openWith("agent-choices", [], {
+      gate: scriptGate([], () => textEvents("응답")),
+    })
+    const result = await session.choices("agents")
+    const current = result.items.filter((item) => item.current)
+    expect(current.map((item) => item.value)).toEqual(["orchestrator"])
+    expect(result.items.map((item) => item.value)).toContain("planner")
+    expect(result.items.find((item) => item.value === "planner")?.description).toBeTruthy()
+  })
+
   test("모르는 역할은 시작과 /agents 모두에서 거부된다", async () => {
     const input = new PassThrough()
     await expect(

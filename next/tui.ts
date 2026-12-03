@@ -4,11 +4,12 @@ import { randomUUID } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { TokenUsage } from "./chat"
-import type { Session } from "./session"
+import type { Session, SessionChoiceKind } from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
 import { dataDir } from "./paths"
 import { findFiles } from "./scan"
 import {
+  DIALOG_ACTIONS,
   EDITOR_ACTIONS,
   VIEWER_ACTIONS,
   WHICH_KEY_ACTIONS,
@@ -17,6 +18,7 @@ import {
   loadTuiConfig,
   matchAction,
   resolveTheme,
+  themeNames,
   type KeybindAction,
   type Theme,
   type TuiConfig,
@@ -78,6 +80,14 @@ export type Status = {
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
+type DialogItem = { label: string; value: string; description?: string; current?: boolean }
+type Dialog = {
+  title: string
+  items: DialogItem[]
+  selected: number
+  note?: string
+  onSelect: (item: DialogItem) => void
+}
 type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted"
 type LogLine = { text: string; diff: boolean; prefix?: string; tone?: LogTone; lang?: string }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
@@ -221,6 +231,7 @@ export function createTui(
     historyIdx: -1,
     stash: loadStash(stashFile),
     viewer: null as Viewer | null,
+    dialog: null as Dialog | null,
     whichKey: null as { scroll: number } | null,
     mention: null as { start: number; query: string; selected: number; items: string[] } | null,
     sidebar: false,
@@ -406,6 +417,28 @@ export function createTui(
       rows.push(
         `${DIM}${truncate(` ${keybinds.which_key_toggle} 닫기 · ↑/↓ j/k · PgUp/PgDn 스크롤`, width)}${RESET}`,
       )
+    } else if (state.dialog) {
+      const dialog = state.dialog
+      const bodyHeight = height - 3
+      dialog.selected = clamp(dialog.selected, 0, Math.max(0, dialog.items.length - 1))
+      const maxStart = Math.max(0, dialog.items.length - bodyHeight)
+      const start = clamp(dialog.selected - Math.floor(bodyHeight / 2), 0, maxStart)
+      const title = truncate(` ${dialog.title}${dialog.note ? ` — ${dialog.note}` : ""}`, width)
+      rows.push(state.color ? `${BOLD}${FG(state.theme.title)}${title}${RESET}` : `${BOLD}${title}${RESET}`)
+      for (let i = 0; i < bodyHeight; i++) {
+        const index = start + i
+        const item = dialog.items[index]
+        if (!item) {
+          rows.push("")
+          continue
+        }
+        const selected = index === dialog.selected
+        const mark = item.current ? "*" : " "
+        const description = item.description ? ` — ${item.description}` : ""
+        const text = truncate(` ${selected ? ">" : " "} ${mark} ${item.label}${description}`, width)
+        rows.push(state.color && selected ? `${REVERSE}${text}${RESET}` : text)
+      }
+      rows.push(`${DIM}${truncate(" ↑/↓·j/k 이동 · Enter 선택 · q/esc 닫기", width)}${RESET}`)
     } else if (state.viewer) {
       const v = state.viewer
       const bodyHeight = height - 3
@@ -483,7 +516,7 @@ export function createTui(
     }
     const frame = visibleRows.map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
     write(`${HOME}${CLEAR}${frame}`)
-    if (!state.viewer && !state.whichKey) {
+    if (!state.viewer && !state.whichKey && !state.dialog) {
       const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
       const col = Math.min(width, sideWidth + displayWidth("> ") + displayWidth(before) + 1)
@@ -580,6 +613,65 @@ export function createTui(
     }
   }
 
+  const openDialog = (title: string, items: DialogItem[], onSelect: Dialog["onSelect"], note?: string) => {
+    state.dialog = { title, items, selected: 0, note, onSelect }
+    state.mention = null
+    schedule()
+  }
+
+  const showChoices = async (
+    kind: SessionChoiceKind,
+    title: string,
+    apply: (value: string) => void,
+  ) => {
+    if (!state.session) return
+    let result
+    try {
+      result = await state.session.choices(kind)
+    } catch (error) {
+      addLog(`${title} 목록을 읽지 못했다: ${(error as Error).message}`)
+      return
+    }
+    if (state.closed) return
+    openDialog(
+      title,
+      result.items.map((item) => ({
+        label: item.label,
+        value: item.value,
+        description: item.description,
+        current: item.current,
+      })),
+      (item) => apply(item.value),
+      result.note,
+    )
+  }
+
+  const openThemeDialog = () => {
+    openDialog(
+      "테마",
+      themeNames(config.themes).map((name) => ({
+        label: name,
+        value: name,
+        current: name === state.theme.name,
+      })),
+      (item) => {
+        config.theme = item.value
+        state.theme = resolveTheme(item.value, config.colors, config.themes)
+        addLog(`테마: ${item.value} (이 세션에만 적용)`)
+      },
+      "선택하면 이 세션의 색상이 바뀐다.",
+    )
+  }
+
+  const chooseDialog = () => {
+    const dialog = state.dialog
+    if (!dialog) return
+    const item = dialog.items[clamp(dialog.selected, 0, Math.max(0, dialog.items.length - 1))]
+    state.dialog = null
+    if (item) dialog.onSelect(item)
+    schedule()
+  }
+
   const submit = () => {
     const line = state.input
     state.input = ""
@@ -596,6 +688,28 @@ export function createTui(
     }
     schedule()
     if (!line.trim() || !state.session) return
+    // 목록만 보여 주는 슬래시 명령은 TUI 대화상자로 연다.
+    const command = line.trim()
+    if (command === "/agents") {
+      void showChoices("agents", "에이전트", (value) => void state.session?.handleLine(`/agents ${value}`))
+      return
+    }
+    if (command === "/model") {
+      void showChoices("models", "모델", (value) => void state.session?.handleLine(`/model ${value}`))
+      return
+    }
+    if (command === "/skills") {
+      void showChoices("skills", "스킬", (value) => setInput(`/${value} `, value.length + 2))
+      return
+    }
+    if (command === "/mcp") {
+      void showChoices("mcp", "MCP 서버", (value) => void state.session?.handleLine(`/mcp reconnect ${value}`))
+      return
+    }
+    if (command === "/theme") {
+      openThemeDialog()
+      return
+    }
     void state.session.handleLine(line)
   }
 
@@ -882,6 +996,12 @@ export function createTui(
       const amount = 3
       if (state.whichKey) {
         state.whichKey.scroll += button === 0 ? -amount : amount
+      } else if (state.dialog) {
+        state.dialog.selected = clamp(
+          state.dialog.selected + (button === 0 ? -amount : amount),
+          0,
+          Math.max(0, state.dialog.items.length - 1),
+        )
       } else if (state.viewer) {
         state.viewer.scroll += button === 0 ? -amount : amount
       } else if (state.sidebar && x + 1 <= sidebarColumns(state.width)) {
@@ -946,6 +1066,75 @@ export function createTui(
       default:
         return
     }
+  }
+
+  const handleDialogKey = (sequence: string) => {
+    const dialog = state.dialog
+    if (!dialog) return
+    const action = matchAction(keyFromSequence(sequence), keybinds, DIALOG_ACTIONS)
+    const last = Math.max(0, dialog.items.length - 1)
+    switch (action) {
+      case "dialog_close":
+        state.dialog = null
+        return
+      case "dialog_select":
+        chooseDialog()
+        return
+      case "dialog_down":
+        dialog.selected = Math.min(last, dialog.selected + 1)
+        return
+      case "dialog_up":
+        dialog.selected = Math.max(0, dialog.selected - 1)
+        return
+      case "dialog_page_down":
+        dialog.selected = Math.min(last, dialog.selected + state.height - 3)
+        return
+      case "dialog_page_up":
+        dialog.selected = Math.max(0, dialog.selected - (state.height - 3))
+        return
+      default:
+        return
+    }
+  }
+
+  const handleDialogText = (text: string) => {
+    while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      if (text === "\x1b") {
+        handleDialogKey(text)
+        text = ""
+        continue
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
+      const m = ESC_RE.exec(text)
+      if (m && m.index === 0) {
+        handleDialogKey(m[0])
+        text = text.slice(m[0].length)
+        continue
+      }
+      if (text[0] === "\x1b") {
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleDialogKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
+        handleDialogKey("\x1b")
+        text = text.slice(1)
+        continue
+      }
+      const ch = text[0] as string
+      text = text.slice(1)
+      handleDialogKey(ch)
+    }
+    schedule()
   }
 
   const handleViewerText = (text: string) => {
@@ -1057,6 +1246,10 @@ export function createTui(
     if (state.closed) return
     let text = pending + chunk.toString("utf8")
     pending = ""
+    if (state.dialog) {
+      handleDialogText(text)
+      return
+    }
     if (state.whichKey) {
       handleWhichKeyText(text)
       return

@@ -660,6 +660,16 @@ export function toolsForAgent(agent: AgentDefinition, depth = 0, includeSessionT
   })
 }
 
+/** TUI 대화상자가 보여 줄 선택 항목. 값은 슬래시 명령 인자나 스킬 이름으로 쓴다. */
+export type SessionChoice = {
+  value: string
+  label: string
+  description?: string
+  current?: boolean
+}
+export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp"
+export type SessionChoices = { items: SessionChoice[]; note?: string }
+
 export type Session = {
   id: string
   name: string
@@ -679,6 +689,8 @@ export type Session = {
   transcript(): string[]
   /** 다음/이전 primary 역할로 바꾼다(기본 다음). */
   cycleAgent(direction?: 1 | -1): void
+  /** TUI 대화상자용 선택 목록. 모델 목록은 게이트 조회 때문에 비동기다. */
+  choices(kind: SessionChoiceKind): Promise<SessionChoices>
 }
 
 type LineQueue = {
@@ -2492,6 +2504,57 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (next) chooseAgent(next)
   }
 
+  const choices = async (kind: SessionChoiceKind): Promise<SessionChoices> => {
+    if (kind === "agents") {
+      return {
+        items: listAgents(cwd).map((agent) => ({
+          value: agent.name,
+          label: agent.name,
+          description: agent.description,
+          current: agent.name === activeAgent.name,
+        })),
+      }
+    }
+    if (kind === "models") {
+      const failure = await loadKnownModels()
+      if (failure) return { items: [], note: `모델 목록을 가져오지 못했다: ${failure}` }
+      const note = modelsFromCache
+        ? "게이트에 닿지 않아 마지막 캐시를 썼다."
+        : modelsFromPlugin
+          ? "게이트에 닿지 않아 플러그인 모델 목록을 썼다."
+          : undefined
+      return {
+        note,
+        items: (knownModels ?? []).map((model) => ({
+          value: model.id,
+          label: model.id,
+          description: `${model.display} (수준 ${model.levels.join("|") || "-"}${model.defaultLevel ? `, 기본 ${model.defaultLevel}` : ""})`,
+          current: model.id === activeModel,
+        })),
+      }
+    }
+    if (kind === "skills") {
+      const items = getSkills().map((skill) => ({
+        value: skill.name,
+        label: skill.name,
+        description: skill.description,
+      }))
+      return { items, note: items.length === 0 ? "사용 가능한 스킬이 없다." : "선택하면 입력줄에 /이름을 넣는다." }
+    }
+    const items = mcp.servers.map((server) => ({
+      value: server.name,
+      label: server.name,
+      description:
+        server.state === "connected"
+          ? `${server.type}, 도구 ${server.tools}, 리소스 ${server.resources}`
+          : server.state === "needs_auth"
+            ? `${server.type}, 인증 필요`
+            : `${server.type}, 실패${server.error ? ` — ${server.error}` : ""}`,
+      current: server.state === "connected",
+    }))
+    return { items, note: items.length === 0 ? "설정된 MCP 서버가 없다." : undefined }
+  }
+
   const loadKnownModels = async (): Promise<string | null> => {
     if (knownModels) return null
     try {
@@ -3503,6 +3566,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     attachments: () => [...pendingImages],
     transcript: () => [...lines],
     cycleAgent,
+    choices,
   }
 
   emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound} 에이전트: ${activeAgent.name}`)

@@ -8,6 +8,7 @@ Linux 전용(pty). 외부 의존성 없음. 실패 시 0 이 아닌 코드로 �
     python3 next/e2e-tui.py --bin PATH  # 이미 빌드된 바이너리 사용
 """
 import base64
+import fcntl
 import json
 import os
 import pty
@@ -15,9 +16,11 @@ import re
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import urllib.request
 
@@ -51,6 +54,8 @@ class Session:
             except Exception:
                 os._exit(3)
         self.buf = ""
+        # 기본 80x24 보다 넓게 잡아 세션 id 가 헤더에서 잘리지 않게 한다.
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 
     def read(self, secs=0.5):
         end = time.time() + secs

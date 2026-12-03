@@ -220,6 +220,12 @@ const KEYBIND_DEFINITIONS = {
   viewer_scroll_up: { default: "k,up", description: "뷰어를 한 줄 위로 스크롤한다" },
   viewer_page_down: { default: "space,pagedown", description: "뷰어를 한 페이지 아래로 스크롤한다" },
   viewer_page_up: { default: "pageup", description: "뷰어를 한 페이지 위로 스크롤한다" },
+  dialog_close: { default: "q,escape,ctrl+c", description: "대화상자를 닫는다" },
+  dialog_select: { default: "enter", description: "대화상자에서 선택한다" },
+  dialog_up: { default: "up,k", description: "대화상자 선택을 위로 옮긴다" },
+  dialog_down: { default: "down,j", description: "대화상자 선택을 아래로 옮긴다" },
+  dialog_page_up: { default: "pageup", description: "대화상자 목록을 한 페이지 위로 스크롤한다" },
+  dialog_page_down: { default: "pagedown", description: "대화상자 목록을 한 페이지 아래로 스크롤한다" },
 } as const
 
 export type KeybindAction = keyof typeof KEYBIND_DEFINITIONS
@@ -227,7 +233,7 @@ export type Keybinds = Record<KeybindAction, string>
 
 export const EDITOR_ACTIONS = [
   ...Object.keys(KEYBIND_DEFINITIONS).filter(
-    (action) => !action.startsWith("viewer_") && !action.startsWith("which_key_"),
+    (action) => !action.startsWith("viewer_") && !action.startsWith("which_key_") && !action.startsWith("dialog_"),
   ),
   "which_key_toggle",
 ] as KeybindAction[]
@@ -236,6 +242,9 @@ export const VIEWER_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter((action) =
 ) as KeybindAction[]
 export const WHICH_KEY_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter((action) =>
   action.startsWith("which_key_"),
+) as KeybindAction[]
+export const DIALOG_ACTIONS = Object.keys(KEYBIND_DEFINITIONS).filter((action) =>
+  action.startsWith("dialog_"),
 ) as KeybindAction[]
 
 export function keybindActions(): Array<{ action: KeybindAction; default: string; description: string }> {
