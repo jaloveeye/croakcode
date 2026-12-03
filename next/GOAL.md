@@ -20,7 +20,7 @@
 | 배포 대체 | 기존 `croakcode` 바이너리를 실제로 대체할 수 있는가 | 25~30% |
 
 **현재 한 줄 결론:** 표면 기능은 상당히 갖췄고 `run`·서버/ACP 셸 승인·지시문·커스텀 에이전트까지 연결했지만,
-파일 복구·자동 압축·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
+장기 세션 자동 압축은 비율 설정으로 들어갔지만 자동 제목·워크스페이스·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
 
 ## 1. 갱신 규칙 (필수)
 
@@ -67,7 +67,7 @@
 | 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | 한 턴 동기 위임, 깊이 3, 최대 4 병렬 | 부분 | 장기 실행·감사·재개·취소·백그라운드 없음 |
 | `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현 | 부분 | 세부 정책·UI 차이 |
 | 프로젝트 지시문 | `AGENTS.md`, `CLAUDE.md`, `config.instructions` 로드 | cwd→루트 `AGENTS.md`/`CLAUDE.md` + 전역 + `instructions` 추가 파일을 시스템 프롬프트에 연결 | 부분~동등 | 조건부/중첩 규칙 우선순위 없음 |
-| 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 모델 라우팅·다중 provider 설정은 아직 분리 |
+| 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider, `contextLimit`(`252K`/`1M`), `compaction` 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 모델 라우팅·다중 provider 설정은 아직 분리 |
 | 공급자/모델 | 다중 공급자 인증·모델·변형(variant) | **게이트 단일 공급자로 범위를 고정**하고, 모델은 게이트 목록·플러그인 config/`provider` 훅, 변형은 `/model <별칭> <수준>`과 `reasoning_effort`, `/provider`의 `variants`로 지원. 플러그인 `auth` 훅은 CLI/서버 로그인과 `auth.loader` 옵션에 연결 | 의도적 | Anthropic/OpenAI 등 임의 공급자 모델 호출 없음(정책상 gate 범위) |
 
 ## 4. 도구(tool)
@@ -146,11 +146,10 @@
 | 스킬 명령 | 스킬을 명령으로 등록 | `/skills` 조회·`skill` 도구·`/<스킬명>` 실행(같은 이름 명령 우선) | 동등 | — |
 | 인증 | `/login`, `/logout`, `/whoami` | 동일 | 동등 | gate 한정 |
 | 모델/에이전트 | `/model`, `/agents` | 동일 | 부분~동등 | 모델 변형·공급자 전환 없음 |
-| 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 | 부분 | 세션 항목의 깊이 차이 |
+| 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 + `/context` 런타임 맥락 한도/압축 비율 | 부분 | 세션 항목의 깊이 차이 |
 | 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound` | 신규 | 기존에 없던 기능 |
 
-슬래시 표면은 기존보다 오히려 넓다. 다만 명령 뒤의 실행 깊이(자동 압축, 파일 복구, 승인, 공급자)가
-따라오지 않았다.
+슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하지만 자동 제목/요약·워크스페이스·전용 승인 대화상자·공급자 전환의 깊이는 아직 따라오지 않았다.
 
 ## 7. 세션 / 영속 / 복구
 
@@ -160,7 +159,7 @@
 | legacy DB 읽기/쓰기 | 기준 | 읽기·가져오기·자동 mirror·undo/redo/compact 반영 | 부분~동등 | 호환 DB 생성 제한 |
 | resume/fork | `--last/--session/--list/--fork` | `--at` 메시지 단위 fork, run 이력 포함 | 부분~동등 | 옵션 일부 부족 |
 | timeline/tree | 있음 | `session timeline --tree`, `/timeline` | 부분 | 세션 단위 계보 중심 |
-| 자동 압축 | 컨텍스트 초과 시 자동 | `/compact` 수동만 | 부분 | 장기 세션에서 컨텍스트 초과 처리 없음 |
+| 자동 압축 | 컨텍스트 초과 시 자동 | `/compact` 수동 + 성공 턴의 맥락 사용량이 `compaction.at`(기본 80%)을 넘으면 자동 실행. `contextLimit`이 `252K`/`1M` 표기와 모델 메타데이터보다 우선하며 `/context [한도] [비율]`, `/context auto on|off`, `/context reset`으로 세션 중 조절 | 부분~동등 | 압축기 모델·prune/tail 설정 없음 |
 | undo/redo | 메시지 + 파일 스냅샷 revert | 메시지 이력 + 도구가 바꾼 파일 스냅샷 revert | 부분 | 셸·외부 변경, 비텍스트/대용량 파일은 제외 |
 | 세션 공유 | croakcode는 외부 업로드 거부 | 동일하게 거부 | 의도적 | 기존 정책과 동일 |
 | export/import | v1/v2/공유 URL | 지원 | 부분~동등 | 세부 포맷 차이 |
@@ -169,7 +168,7 @@
 | 세션 간 메시징 | 없음 | 있음 | 신규 | — |
 
 세션은 기본기는 상당히 갖췄고, `/undo`는 이제 메시지 이력과 함께 도구가 바꾼 파일도 되돌린다.
-남은 체감 차이는 **자동 압축**과 셸 명령이 만든 변경까지 포함하는 복구다.
+맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 자동 제목/워크스페이스다.
 
 ## 8. TUI
 
@@ -259,7 +258,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 자동 압축, 파일 revert, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 5개 CLI 명령, 배포 전환 |
+| 단순 미구현 | 자동 제목/요약, 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 대화상자/마크다운, attach TUI의 원격 TUI 이벤트 소비, 5개 CLI 명령, 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -277,7 +276,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 ### P1 — 실사용 동등성
 
 - [x] 세션: 파일 스냅샷 기반 undo/revert — 도구가 바꾼 파일의 턴 이전 상태를 남기고 `/undo`/`/redo`가 복원·삭제
-- [ ] 세션: 자동 압축, 자동 제목/요약, 프로젝트/워크스페이스
+- [x] 세션: 자동 압축 — `contextLimit`(`252K`/`1M`)과 `compaction.at`(기본 80%) 기준, 성공 턴 뒤 자동 실행(`next/config.ts`, `next/session.ts`, 테스트)
+- [ ] 세션: 자동 제목/요약, 프로젝트/워크스페이스
 - [x] TUI `!` 셸 모드: `!명령 [인자...]`을 argv로 파싱해 TUI/REPL 승인·permit 경로로 실행(파이프·리다이렉션 없음)
 - [x] TUI `$EDITOR`: `$VISUAL`/`$EDITOR`로 현재 입력을 편집(Ctrl+X)하고 결과를 입력줄에 반영
 - [ ] TUI: 마크다운/구문 강조, 모델·에이전트·공급자·세션·스킬·MCP·테마 대화상자, `@` 파일 멘션, 메시지 액션
@@ -308,7 +308,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
-| 2026-12-03 | tab-agent-cycle | Tab 역할 전환과 on/off: TUI `agent_cycle` 키바인드(기본 `tab`)가 `Session.cycleAgent`로 subagent를 건너뛰고 primary/all 역할을 순환한다. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`이면 Tab이 입력 문자로 남는다. which-key에서도 비활성 항목을 숨긴다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 595 pass / 0 fail, `bun run build:next` 통과, Tab 순환·비활성 시 입력 유지·순환 순서/역방향·subagent 제외 테스트 통과 |
+| 2026-12-03 | context-compaction | 맥락 한도와 자동 압축 설정: `croakcode.json`/`opencode.json`의 `contextLimit`이 `252K`/`1M`/숫자를 받아 모델 메타데이터 한도보다 우선하고, `compaction.auto`(기본 true)·`compaction.at`(0~1 또는 `80%`, 기본 0.8) 비율을 넘으면 성공 턴 뒤 자동 압축한다. 세션 중에는 `/context [한도] [비율]`로 한도/비율을 바꾸고, `/context auto on|off`, `/context reset`으로 자동 압축과 설정값 복귀를 제어한다. 실패 턴·이미 진행 중인 압축은 건너뛰고 사이드바와 같은 토큰 합계를 쓴다(`next/config.ts`, `next/session.ts`, `next/session.test.ts`, `next/config.test.ts`) | `bun run test:next` 601 pass / 0 fail, `bun run build:next` 통과, 252K/1M 파싱·잘못된 비율 무시·자동 압축 실행/임계 미달/auto=false·contextLimit 우선·`/context` 런타임 적용/reset 테스트 통과 |
+| 2026-12-03 | tab-agent-cycle | Tab 역할 전환과 on/off: TUI `agent_cycle` 키바인드(기본 `tab`)가 `Session.cycleAgent`로 subagent를 건너뛰고 primary/all 역할을 순환한다. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`이면 Tab이 입력 문자로 남는다. which-key에서도 비활성 항목을 숨긴다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 601 pass / 0 fail, `bun run build:next` 통과, Tab 순환·비활성 시 입력 유지·순환 순서/역방향·subagent 제외 테스트 통과 |
 | 2026-12-03 | file-snapshot-undo | `/undo`/`/redo`가 대화 이력과 함께 도구가 바꾼 파일도 되돌린다. 사용자 턴마다 첫 변경 전 파일 상태를 `snapshots/<영속 세션 id>.json`(cwd 일치 시에만 적용, 50턴/8MB 제한)에 원자적으로 저장하고, `write`·`edit`·`apply_patch`(이동 포함)의 대상 경로를 수집한다. 재개 세션은 DB 세션 id를 스냅샷 키로 넘겨 프로세스를 다시 열어도 undo가 이어진다. undo는 이후 턴 스냅샷을 최신 턴부터 복원하고 그 턴에서 새로 만든 파일은 지우며, redo용으로 현재 파일 상태를 따로 보관한다. cwd 밖·비밀 경로·심볼릭 링크는 기존 fsafe 검증으로 거부하고 바이너리/쓰기 상한(64KiB) 초과 파일은 건너뛴다. `/compact`는 턴 번호가 바뀌므로 스냅샷을 비운다(`next/snapshot.ts`, `next/session.ts`, 테스트) | `bun run test:next` 590 pass / 0 fail, `bun run build:next` 통과, 기존 파일 복원·새 파일 삭제·redo 재적용·재시작 후 undo·턴 스냅샷 영속/cwd 불일치·경로/바이너리 제한 단위 테스트 통과 |
 | 2026-12-03 | mcp-hardening | MCP 보안·견고성 후속: 프로젝트 설정 탐색을 repo root에서 멈추고 repo 밖·world-writable 경로는 `unsafe`로 건너뛴다. 인증 저장소는 파일 잠금(오래된 lock 회수)으로 read-modify-write를 보호하고 원자적으로 쓴다. 레거시 SSE는 이벤트 단위로 크기를 제한해 keepalive 누적이 요청 상한으로 오인되지 않게 한다. OAuth 콜백의 잘못된 state는 해당 요청만 거부하고 인증은 계속 대기하며, IPv6 콜백 호스트와 callbackPort를 검증한다. `mcp` CLI 출력은 서버 유래 제어문자를 지우고, `mcp add`는 전송 방식과 맞지 않는 옵션 조합을 거부한다(`next/mcp.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 580 pass / 0 fail, `bun run build:next` 통과, repo 경계/unsafe 경로·stale lock·SSE keepalive·state 재시도·제어문자/옵션 단위 테스트 통과 |
 | 2026-12-02 | mcp-cli | MCP CLI: `mcp add/list/auth/logout/debug`. `mcp add`는 local/remote 서버를 프로젝트 `.croakcode/mcp.json`(기본) 또는 `--global`/`--file` 설정에 원자적으로 쓰고 기존 래퍼/항목을 보존하며 `--force`로 교체한다. `list`는 설정·연결·OAuth·도구/리소스/프롬프트 수를 표/JSON으로, `auth [list]`는 토큰 원문 없이 자격 증명 상태와 PKCE 인증을, `logout`은 저장 자격 증명 삭제를, `debug`는 URL·토큰 유무·만료·연결 상태를 진단한다. 함께 레거시 SSE endpoint 핸드셰이크에 설정 타임아웃을 적용하고, `CROAKCODE_DISABLE_GLOBAL_MCP=1`일 때 전역 경로가 상향 탐색으로 다시 읽히지 않게 했다(`next/mcp.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 575 pass / 0 fail, `bun run build:next` 통과, MCP 설정 쓰기·SSE 타임아웃·전역 비활성 단위, CLI add/list/auth/debug/logout e2e 통과 |

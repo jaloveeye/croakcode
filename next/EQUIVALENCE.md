@@ -261,7 +261,7 @@ rename으로 원자적으로 쓴다.
 | `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork [--at <n>]`(run 이력 포함) | △ |
 | 세션 이력 영속 | `sessions.db`에 새 `session`·`run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록, undo/compact 반영 | △ 최소 |
 | 타임라인, 트리 분기 | `session timeline [id\|--last]`, `--tree`(세션 포크 계보), 세션 내 `/timeline`, `--fork --at`(메시지 순번 분기) | △ 계보는 세션 단위 |
-| 압축(compact)/요약 | 없음 | △ `/compact [초점]` 이전 대화 요약·최근 두 턴 유지(session) |
+| 압축(compact)/요약 | 없음 | △ `/compact [초점]` 이전 대화 요약·최근 두 턴 유지(session), 성공 턴 뒤 `compaction.at`(기본 80%) 초과 시 자동 실행. `contextLimit`이 `252K`/`1M` 표기와 모델 한도보다 우선하고 `/context [한도] [비율]`·`/context auto on|off`·`/context reset`으로 세션 중 조절 |
 | undo/redo, revert | 없음 | △ 최근 턴 `/undo`·`/redo`(session, DB 반영, 도구가 바꾼 파일 스냅샷 복원). 셸·외부 변경, 비텍스트/대용량 파일 제외 |
 | 세션 공유(share) | `/share`·`/unshare` — 업스트림 croakcode와 같이 외부 공유 서버 업로드를 거부하고, 원격 공유가 없음을 알린다. TUI `session_share`/`session_unshare` 키바인드(기본 `none`)도 같은 명령을 보낸다 | ✅ |
 | 세션 export/import | `export [id] [--sanitize] [--format v1\|v2]`, `import <file\|url>`(next/ JSON + upstream v2, 공유 URL) | △ |
@@ -317,7 +317,7 @@ rename으로 원자적으로 쓴다.
 
 | 항목 | `next/` 구현 | 상태 | 남은 차이 |
 |---|---|---|---|
-| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider` | △ | `/auth` API로 자격 증명을 저장하지만 모델 라우팅은 게이트 단일 공급자, 다중 provider 설정 없음 |
+| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider`, `contextLimit`(`252K`/`1M`/숫자), `compaction`(`auto`, `at` 0~1/`80%`) | △ | `/auth` API로 자격 증명을 저장하지만 모델 라우팅은 게이트 단일 공급자, 다중 provider 설정 없음 |
 | 프로젝트 지시문 | cwd→루트의 `AGENTS.md`/`CLAUDE.md`, 전역 `dataDir` 지시문, `instructions` 추가 경로를 시스템 프롬프트에 연결 | △ | 조건부 규칙·중첩 우선순위·크기 초과 시 경고 없음 |
 | 커스텀 에이전트 | `.croakcode\|.opencode`의 `agent(s)/**/*.md` frontmatter(`description`, `mode`, `tools`, `deny`, `ask`) + 설정 `agent` 정의 | △ | 도구 표현·권한 세밀도, `agent create` CLI 없음 |
 | 셸 승인 | TUI/REPL, 서버 API, ACP `session/request_permission`, `run --yes` | △ | 영속 승인 규칙·전용 대화상자 없음 |
@@ -326,6 +326,8 @@ rename으로 원자적으로 쓴다.
 설정은 뒤에 읽는 프로젝트 파일이 전역을 덮는다. 지시문은 64 KiB·16개 상한으로 읽고, 커스텀 에이전트는
 `.croakcode`/`.opencode` 파일을 먼저 읽은 뒤 설정 정의가 같은 이름을 덮는다. `run`은 `--agent`/`--model`이
 없으면 설정의 `default_agent`/`model`을 사용하고, 세션도 같은 기본값을 따른다.
+맥락 한도는 `{"contextLimit":"252K"}` 또는 `"1M"`처럼 쓰고, 자동 압축은
+`{"compaction":{"auto":true,"at":"80%"}}`로 조절한다. 세션 중에는 `/context 1M 80%`처럼 바꾸고 `/context auto off`·`/context reset`을 쓸 수 있다. `at`은 0보다 크고 1 이하인 숫자 또는 `%` 문자열만 받는다.
 
 ## 6. 슬래시 명령
 
@@ -334,7 +336,7 @@ rename으로 원자적으로 쓴다.
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | `/init [지시]`, `/review [커밋\|브랜치\|PR]`, `.croakcode/command(s)/**/*.md`, `.opencode/command(s)/**/*.md`, `/commands` | △ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
 | 모델·추론 수준 선택 | `/model [별칭] [수준]`, `reasoning_effort` 전송, 상태줄 표시 | ✅ |
-| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /plugins /mcp [read\|prompt] /timeline /share /unshare /compact /undo /redo /help /quit` + `/<스킬명>` | ＋ 신규 |
+| — | `/send /peers /held /view /rename /inbound /notify /agents /todos /skills /plugins /mcp [read\|prompt] /timeline /share /unshare /compact /context /undo /redo /help /quit` + `/<스킬명>` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 내장 `init`/`review`는 upstream 템플릿을 쓰고, 사용자 명령은 프로젝트 `.croakcode`·`.opencode`와 전역
@@ -422,7 +424,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **590 pass / 0 fail** (2026-12-03 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한 |
+| `bun run test:next` | **601 pass / 0 fail** (2026-12-03 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한·252K/1M 파싱·자동 압축 임계/auto=false/contextLimit 우선·`/context` 런타임/reset |
 | `bun run test:e2e-tui` | **통과** (2026-12-02 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit) |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

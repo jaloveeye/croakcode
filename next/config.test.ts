@@ -91,6 +91,27 @@ describe("config", () => {
     expect(config.commands?.bad).toBeUndefined()
   })
 
+  test("contextLimit 은 252K/1M 표기를 읽고 compaction 비율을 검증한다", () => {
+    const project = join(root, "project")
+    write(join(project, "croakcode.json"), {
+      contextLimit: "252K",
+      compaction: { auto: false, at: "80%" },
+    })
+    let config = loadConfig(project)
+    expect(config.contextLimit).toBe(252_000)
+    expect(config.compaction).toEqual({ auto: false, at: 0.8 })
+
+    write(join(project, "croakcode.json"), { contextLimit: "1M", compaction: { at: 1.2 } })
+    config = loadConfig(project)
+    expect(config.contextLimit).toBe(1_000_000)
+    expect(config.compaction).toBeUndefined()
+
+    write(join(project, "croakcode.json"), { contextLimit: 128000, compaction: { at: 0.75 } })
+    config = loadConfig(project)
+    expect(config.contextLimit).toBe(128_000)
+    expect(config.compaction).toEqual({ at: 0.75 })
+  })
+
   test(".opencode/opencode.json 도 읽고 잘못된 JSON/에이전트 항목은 무시한다", () => {
     const project = join(root, "project")
     write(join(project, ".opencode", "opencode.json"), {

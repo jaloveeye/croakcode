@@ -120,7 +120,7 @@ import {
   SESSION_ONLY_TOOLS,
   type AgentDefinition,
 } from "./agents"
-import { loadConfig } from "./config"
+import { loadConfig, parseCompactRatio, parseContextLimit } from "./config"
 import { instructionPrompt } from "./instructions"
 import { evaluatePermission, permissionRules } from "./permissions"
 import { providerAuthGet } from "./provider-auth"
@@ -703,6 +703,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const cwd = options.cwd ?? process.cwd()
   const config = loadConfig(cwd)
   const configuredPermissions = permissionRules(config.permission)
+  let autoCompact = config.compaction?.auto !== false
+  let autoCompactAt = config.compaction?.at ?? 0.8
+  let contextLimitOverride = config.contextLimit
   /**
    * opencode.json `permission` 판정. 설정이 없으면 null 이고, 에이전트 ask 규칙을 그대로 쓴다.
    * deny 는 항상 막고, allow 는 에이전트 ask 보다 우선한다(업스트림의 세션 권한 병합과 같은 방향).
@@ -809,8 +812,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return (await lineQueue.next()) ?? ""
   }
 
-  /** 활성 모델의 맥락 한도를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정·provider 훅은 쓴다. */
+  /** 활성 모델의 맥락 한도를 알면 돌려준다. 설정 override가 모델 메타데이터보다 우선한다. */
   const contextLimit = (id: string): number | null => {
+    if (contextLimitOverride) return contextLimitOverride
     const known = knownModels?.find((model) => model.id === id)
     if (known?.limits) return known.limits.context
     return pluginModels.find((model) => model.id === id)?.limits?.context ?? null
@@ -1854,8 +1858,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<void> => {
+  const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<boolean> => {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
+    let succeeded = false
     redoStack.length = 0
     const turnIndex = history.filter((message) => message.role === "user").length
     currentTurnFiles = new Map()
@@ -1908,6 +1913,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       if (result.reasoning.trim()) emitReasoning(result.reasoning)
       emit(`(나) ${result.text}`)
+      succeeded = true
     } catch (error) {
       if (controller.signal.aborted) emit("(중단됨)")
       else {
@@ -1932,7 +1938,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       syncStatus("idle")
       await announceIdle()
       await runEvent(plugins, { type: "session.idle", properties: { sessionID: inbox.info.id } })
+      if (succeeded) await maybeAutoCompact()
     }
+    return succeeded
   }
 
   const showPeers = () => {
@@ -2720,7 +2728,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return text.length > 12_000 ? text.slice(-12_000) : text
   }
 
-  const compactCommand = async (focus: string): Promise<void> => {
+  let compactionRunning = false
+  const compactCommand = async (focus: string, automatic = false): Promise<void> => {
+    if (compactionRunning) {
+      if (!automatic) emit("이미 대화를 압축하는 중이다.")
+      return
+    }
     // 최근 두 사용자 턴은 원문으로 남기고, 그 앞의 대화만 요약한다.
     let cut = history.length
     let users = 0
@@ -2733,9 +2746,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
     }
     if (cut <= 0 || history.length - cut === 0) {
-      emit("압축할 만큼 긴 대화가 아니다. (최근 두 턴은 원문으로 남긴다)")
+      if (!automatic) emit("압축할 만큼 긴 대화가 아니다. (최근 두 턴은 원문으로 남긴다)")
       return
     }
+    compactionRunning = true
     const older = history.slice(0, cut)
     const recent = history.slice(cut)
     const request = [
@@ -2822,10 +2836,84 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`오류: 대화를 압축하지 못했다: ${reason}`)
       }
     } finally {
+      compactionRunning = false
       if (activeAbort === controller) activeAbort = null
       inbox.setStatus("idle")
       syncStatus("idle")
     }
+  }
+
+  /** 사이드바와 같은 방식으로 마지막 턴의 맥락 사용 토큰을 센다. */
+  const contextTokens = (usage: TokenUsage): number =>
+    usage.input + usage.output + usage.reasoning + usage.cache.read + usage.cache.write
+
+  /** 마지막 턴 사용량이 설정 비율을 넘으면 자동으로 압축한다. */
+  const maybeAutoCompact = async (): Promise<void> => {
+    if (!autoCompact || compactionRunning || !lastUsage) return
+    const limit = contextLimit(activeModel)
+    if (!limit) return
+    const used = contextTokens(lastUsage)
+    if (used < Math.ceil(limit * autoCompactAt)) return
+    if (history.filter((message) => message.role === "user").length < 3) return
+    emit(`(자동 압축) 맥락 ${Math.round((used / limit) * 100)}% 사용 — 최근 두 턴을 남기고 요약한다`)
+    await compactCommand("", true)
+  }
+
+  const contextCommand = (argText: string): void => {
+    const parts = argText.trim().split(/\s+/).filter(Boolean)
+    const current = (): string => {
+      const limit = contextLimit(activeModel)
+      const used = lastUsage ? contextTokens(lastUsage) : 0
+      const percent = limit ? Math.round((used / limit) * 100) : 0
+      const mode = autoCompact ? `자동 압축 켜짐 ${Math.round(autoCompactAt * 100)}%` : "자동 압축 꺼짐"
+      const source = contextLimitOverride ? " · 설정 override" : ""
+      return `(맥락) ${limit ? `${limit.toLocaleString()} 토큰` : "한도 미확인"} · ${used.toLocaleString()} 사용(${percent}%) · ${mode}${source}`
+    }
+    if (parts.length === 0) {
+      emit(current())
+      return
+    }
+    if (parts[0] === "reset") {
+      if (parts.length > 1) {
+        emit("사용법: /context [한도] [비율] | /context auto on|off | /context reset")
+        return
+      }
+      contextLimitOverride = config.contextLimit
+      autoCompact = config.compaction?.auto !== false
+      autoCompactAt = config.compaction?.at ?? 0.8
+      syncStatus()
+      emit(current())
+      return
+    }
+    if (parts[0] === "auto") {
+      const state = parts[1]?.toLowerCase()
+      if (parts.length !== 2 || (state !== "on" && state !== "off")) {
+        emit("사용법: /context auto on|off")
+        return
+      }
+      autoCompact = state === "on"
+      syncStatus()
+      emit(current())
+      return
+    }
+    if (parts.length > 2) {
+      emit("사용법: /context [한도] [비율] | /context auto on|off | /context reset")
+      return
+    }
+    const limit = parseContextLimit(parts[0])
+    if (limit === undefined) {
+      emit(`맥락 한도를 읽지 못했다: ${parts[0]} (예: 252K, 1M, 128000)`)
+      return
+    }
+    const ratio = parts[1] === undefined ? undefined : parseCompactRatio(parts[1])
+    if (parts[1] !== undefined && ratio === undefined) {
+      emit(`자동 압축 비율을 읽지 못했다: ${parts[1]} (예: 0.8, 80%)`)
+      return
+    }
+    contextLimitOverride = limit
+    if (ratio !== undefined) autoCompactAt = ratio
+    syncStatus()
+    emit(current())
   }
 
   const undoCommand = (argText: string): void => {
@@ -3106,6 +3194,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("이미지: /image <경로> [list|clear] — 다음 메시지에 붙일 이미지를 모은다 (TUI: Ctrl+V)")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
         emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
+        emit("맥락: /context [한도] [비율] — 예: /context 1M 80%, /context auto off, /context reset")
         emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
         emit("대화: /share, /unshare — 외부 공유 서버 업로드는 정책상 거부된다")
         emit("대화: /thinking — 모델의 사고 본문을 펼치거나 접는다")
@@ -3163,6 +3252,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "compact":
         await compactCommand(argText)
+        return
+      case "context":
+        contextCommand(argText)
         return
       case "undo":
         undoCommand(argText)

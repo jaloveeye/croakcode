@@ -35,6 +35,12 @@ export type ConfigCommand = {
   subtask?: boolean
 }
 
+/** 설정 파일의 자동 압축 정책. `at`은 맥락 사용 비율(0~1)이다. */
+export type ConfigCompaction = {
+  auto?: boolean
+  at?: number
+}
+
 export type CroakConfig = {
   /** 기본 모델 별칭. */
   model?: string
@@ -48,6 +54,10 @@ export type CroakConfig = {
   permission?: Record<string, PermissionRule>
   /** 설정 파일에서 정의한 슬래시 명령. */
   commands?: Record<string, ConfigCommand>
+  /** 활성 모델의 맥락 한도 override(토큰). `"252K"`, `"1M"` 같은 문자열도 받는다. */
+  contextLimit?: number
+  /** 자동 압축 정책. */
+  compaction?: ConfigCompaction
   /** 공급자 설정(게이트 범위에서는 참고용). */
   provider?: Record<string, unknown>
   /** 설치된 플러그인 스펙. 로더가 실제 엔트리를 해석한다. */
@@ -131,6 +141,33 @@ function mergePermission(
   return Object.keys(next).length > 0 ? next : undefined
 }
 
+/** 토큰 수를 숫자나 `252K`/`1M` 표기로 읽는다. 잘못된 값은 undefined. */
+export function parseContextLimit(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined
+  }
+  if (typeof value !== "string") return undefined
+  const match = /^(\d+(?:\.\d+)?)\s*([kKmM]?)$/.exec(value.trim().replace(/[_,]/g, ""))
+  if (!match) return undefined
+  const amount = Number(match[1])
+  const unit = match[2]?.toLowerCase()
+  const multiplier = unit === "k" ? 1_000 : unit === "m" ? 1_000_000 : 1
+  const tokens = Math.round(amount * multiplier)
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined
+}
+
+/** 자동 압축 비율을 숫자(0~1)나 `80%` 표기로 읽는다. 잘못된 값은 undefined. */
+export function parseCompactRatio(value: unknown): number | undefined {
+  let ratio: number | null = null
+  if (typeof value === "number") ratio = value
+  else if (typeof value === "string") {
+    const match = /^(\d+(?:\.\d+)?)\s*%$/.exec(value.trim())
+    if (match) ratio = Number(match[1]) / 100
+  }
+  if (ratio === null || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1) return undefined
+  return ratio
+}
+
 function configCommand(value: unknown): ConfigCommand | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const record = value as Record<string, unknown>
@@ -178,6 +215,16 @@ function merge(base: CroakConfig, file: string, scope: "global" | "project"): Cr
   const defaultAgent = raw.default_agent ?? raw.defaultAgent
   if (typeof defaultAgent === "string" && defaultAgent.trim()) next.agent = defaultAgent.trim()
   if (strings(raw.instructions)) next.instructions = strings(raw.instructions)
+  const contextLimit = parseContextLimit(raw.contextLimit)
+  if (contextLimit !== undefined) next.contextLimit = contextLimit
+  if (raw.compaction && typeof raw.compaction === "object" && !Array.isArray(raw.compaction)) {
+    const source = raw.compaction as Record<string, unknown>
+    const compaction: ConfigCompaction = { ...(next.compaction ?? {}) }
+    if (typeof source.auto === "boolean") compaction.auto = source.auto
+    const at = parseCompactRatio(source.at)
+    if (at !== undefined) compaction.at = at
+    if (Object.keys(compaction).length > 0) next.compaction = compaction
+  }
   if (raw.provider && typeof raw.provider === "object" && !Array.isArray(raw.provider)) {
     next.provider = { ...(next.provider ?? {}), ...(raw.provider as Record<string, unknown>) }
   }

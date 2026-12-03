@@ -1143,6 +1143,171 @@ describe("session history", () => {
     expect(next.slice(2).map((m) => m.content)).toEqual(initial.slice(-4).map((m) => m.content))
   })
 
+  test("맥락 사용량이 설정 비율을 넘으면 자동으로 압축한다", async () => {
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ contextLimit: "1K", compaction: { at: "50%" } }),
+    )
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = [
+      { role: "user", content: "질문 1" },
+      { role: "assistant", content: "답변 1" },
+      { role: "user", content: "질문 2" },
+      { role: "assistant", content: "답변 2" },
+      { role: "user", content: "질문 3" },
+      { role: "assistant", content: "답변 3" },
+    ]
+    const events = (reply: string, usage?: Record<string, unknown>) => [
+      { choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
+      {
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        ...(usage ? { usage } : {}),
+      },
+    ]
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0
+        ? events("응답", { prompt_tokens: 700, completion_tokens: 100 })
+        : textEvents("자동 압축 요약"),
+    )
+    const session = await openWith("auto-compact", out, {
+      gate,
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("새 질문")
+
+    expect(out.join("")).toContain("(자동 압축) 맥락 80% 사용")
+    expect(out.join("")).toContain("이전 대화 4개를 요약하고 최근 4개를 남겼다")
+    expect(bodies[1]?.messages[0]?.content).toContain("대화 압축기")
+    expect(bodies[1]?.messages[1]?.content).toContain("질문 1")
+    const next = replaced.at(-1) ?? []
+    expect(next[0]?.content).toContain("[이전 대화 요약]")
+    expect(next[0]?.content).toContain("자동 압축 요약")
+    expect(next).toHaveLength(6)
+  })
+
+  test("/context 로 맥락 한도와 자동 압축 비율을 바꾸고 되돌린다", async () => {
+    const out: string[] = []
+    const session = await openWith("context-command", out, { gate: textGate("응답") })
+
+    await session.handleLine("/context 1K 50%")
+    expect(out.join("")).toContain("(맥락) 1,000 토큰")
+    expect(out.join("")).toContain("자동 압축 켜짐 50%")
+    expect(out.join("")).toContain("설정 override")
+
+    out.length = 0
+    await session.handleLine("/context auto off")
+    expect(out.join("")).toContain("자동 압축 꺼짐")
+
+    out.length = 0
+    await session.handleLine("/context reset")
+    expect(out.join("")).toContain("한도 미확인")
+    expect(out.join("")).toContain("자동 압축 켜짐 80%")
+
+    out.length = 0
+    await session.handleLine("/context 1K nope")
+    expect(out.join("")).toContain("자동 압축 비율을 읽지 못했다")
+
+    out.length = 0
+    await session.handleLine("/context")
+    expect(out.join("")).toContain("한도 미확인")
+    expect(out.join("")).not.toContain("설정 override")
+  })
+
+  test("/context 로 바꾼 한도와 비율이 자동 압축에 즉시 적용된다", async () => {
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = [
+      { role: "user", content: "질문 1" },
+      { role: "assistant", content: "답변 1" },
+      { role: "user", content: "질문 2" },
+      { role: "assistant", content: "답변 2" },
+      { role: "user", content: "질문 3" },
+      { role: "assistant", content: "답변 3" },
+    ]
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0
+        ? [
+            { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+            {
+              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+              usage: { prompt_tokens: 700, completion_tokens: 100 },
+            },
+          ]
+        : textEvents("명령 압축 요약"),
+    )
+    const session = await openWith("context-auto-compact", out, {
+      gate,
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("/context 1K 50%")
+    await session.handleLine("새 질문")
+
+    expect(out.join("")).toContain("(자동 압축) 맥락 80% 사용")
+    expect(bodies[1]?.messages[0]?.content).toContain("대화 압축기")
+    expect(replaced.at(-1)?.[0]?.content).toContain("명령 압축 요약")
+  })
+
+  test("자동 압축은 설정 비율에 닿지 않거나 auto=false 면 동작하지 않는다", async () => {
+    const out: string[] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = [
+      { role: "user", content: "질문 1" },
+      { role: "assistant", content: "답변 1" },
+      { role: "user", content: "질문 2" },
+      { role: "assistant", content: "답변 2" },
+      { role: "user", content: "질문 3" },
+      { role: "assistant", content: "답변 3" },
+    ]
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ contextLimit: "1K", compaction: { at: "90%" } }),
+    )
+    const low = await openWith("auto-compact-low", out, {
+      gate: scriptGate(bodies, () => [
+        { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+        {
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 700, completion_tokens: 100 },
+        },
+      ]),
+      history: initial,
+    })
+    await low.handleLine("새 질문")
+    expect(out.join("")).not.toContain("자동 압축")
+    expect(bodies).toHaveLength(1)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ contextLimit: "1K", compaction: { auto: false, at: "50%" } }),
+    )
+    const disabledOut: string[] = []
+    const disabledBodies: CapturedBody[] = []
+    const disabled = await openWith("auto-compact-off", disabledOut, {
+      gate: scriptGate(disabledBodies, (_body, index) =>
+        index === 0
+          ? [
+              { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+              {
+                choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+                usage: { prompt_tokens: 700, completion_tokens: 100 },
+              },
+            ]
+          : textEvents("요약"),
+      ),
+      history: initial,
+    })
+    await disabled.handleLine("새 질문")
+    expect(disabledOut.join("")).not.toContain("자동 압축")
+    expect(disabledBodies).toHaveLength(1)
+  })
+
   test("/undo 스냅샷은 세션을 다시 열어도 유지된다", async () => {
     writeFileSync(join(root, "persisted.txt"), "원본\n")
     const out: string[] = []
@@ -1485,6 +1650,43 @@ describe("tui status", () => {
     expect(last.usage).toEqual({ input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } })
     expect(last.contextLimit).toBe(20_000)
     expect(last.cost as number).toBeCloseTo(0.00756, 8)
+  })
+
+  test("설정 contextLimit 이 모델 메타데이터의 맥락 한도보다 우선한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ contextLimit: "1M" }))
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const gate = withModelList(textGate("응답"), [
+      {
+        id: "croak",
+        display: "Croak",
+        levels: [],
+        limits: { context: 20_000, output: 4096 },
+        cost: null,
+      },
+    ])
+    const session = await startSession({
+      name: "context-override",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    await session.handleLine("/model")
+    await session.handleLine("안녕")
+
+    expect(statuses.at(-1)?.contextLimit).toBe(1_000_000)
   })
 
   test("도구가 고친 파일의 누적 변경 줄 수를 상태에 싣는다", async () => {
