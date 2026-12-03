@@ -35,6 +35,9 @@ function fakeSession(): FakeSession {
     choices(kind: SessionChoiceKind) {
       return Promise.resolve(s.choiceSets[kind] ?? { items: [] })
     },
+    historyView(id: string) {
+      return `세션: ${id}\n\n사용자: 안녕`
+    },
     interrupt() {
       s.interrupts += 1
       return Promise.resolve()
@@ -962,7 +965,7 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.frame()).toContain("명령 팔레트")
     expect(open.frame()).toContain("/model — 모델과 추론 수준")
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 8; i++) {
       open.send("j")
       await sleep(10)
     }
@@ -973,6 +976,56 @@ describe("tui 대화상자", () => {
     open.send("\r")
     await sleep(30)
     expect(open.session.lines).toEqual(["/help"])
+  })
+
+  test("/providers 대화상자는 게이트 로그인을 시작한다", async () => {
+    open = harness({
+      choices: {
+        providers: {
+          items: [
+            { value: "litellm-head", label: "litellm-head", description: "게이트 로그인 필요" },
+            { value: "custom", label: "custom", description: "자격 증명 없음" },
+          ],
+          note: "litellm-head를 고르면 게이트 로그인을 시작한다.",
+        },
+      },
+    })
+    open.send("/providers\r")
+    await sleep(30)
+    expect(open.frame()).toContain("공급자")
+    expect(open.frame()).toContain("litellm-head — 게이트 로그인 필요")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login"])
+  })
+
+  test("/sessions 대화상자는 선택한 세션을 읽기 전용 뷰어로 연다", async () => {
+    open = harness({
+      choices: {
+        sessions: {
+          items: [
+            { value: "ses_one", label: "첫 세션", description: "completed · 메시지 2개", current: true },
+          ],
+          note: "선택하면 그 세션의 대화를 읽기 전용으로 연다.",
+        },
+      },
+    })
+    open.send("/sessions\r")
+    await sleep(30)
+    expect(open.frame()).toContain("첫 세션")
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("세션 ses_one")
+    expect(open.frame()).toContain("사용자: 안녕")
+  })
+
+  test("/status 대화상자는 세션 상태를 읽기 전용으로 보여 준다", async () => {
+    open = harness()
+    open.send("/status\r")
+    await sleep(30)
+    expect(open.frame()).toContain("상태 — 읽기 전용")
+    expect(open.frame()).toContain("이름: t1")
+    expect(open.frame()).toContain("수신: hold")
   })
 
   test("ctrl+g 는 명령 팔레트를 연다", async () => {

@@ -87,10 +87,13 @@ import { commandArguments, discoverCommands, expandCommand, type Command } from 
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
+import { loadHistory, listHistory } from "./store"
 import {
   emptyPlugins,
   loadPlugins,
+  pluginAuthProviders,
   pluginName,
+  pluginProviderIDs,
   pluginResult,
   pluginToolSchema,
   runAutocontinue,
@@ -667,7 +670,7 @@ export type SessionChoice = {
   description?: string
   current?: boolean
 }
-export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp"
+export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions"
 export type SessionChoices = { items: SessionChoice[]; note?: string }
 
 export type Session = {
@@ -691,6 +694,8 @@ export type Session = {
   cycleAgent(direction?: 1 | -1): void
   /** TUI 대화상자용 선택 목록. 모델 목록은 게이트 조회 때문에 비동기다. */
   choices(kind: SessionChoiceKind): Promise<SessionChoices>
+  /** 저장된 세션을 타임라인 텍스트로 읽는다. 없으면 null. */
+  historyView(id: string): string | null
 }
 
 type LineQueue = {
@@ -2541,6 +2546,46 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }))
       return { items, note: items.length === 0 ? "사용 가능한 스킬이 없다." : "선택하면 입력줄에 /이름을 넣는다." }
     }
+    if (kind === "providers") {
+      const ids = new Set<string>(["litellm-head", ...pluginProviderIDs(plugins), ...pluginAuthProviders(plugins)])
+      const items = [...ids].map((id) => {
+        const saved = providerAuthGet(id)
+        const gate = id === "litellm-head" ? auth.load() : null
+        const description = gate
+          ? `게이트 로그인 (${typeof gate.user?.username === "string" ? gate.user.username : "사용자"})`
+          : saved
+            ? saved.type === "api"
+              ? "API 키 자격 증명"
+              : saved.type === "oauth"
+                ? "OAuth 자격 증명"
+                : "well-known 토큰"
+            : id === "litellm-head"
+              ? "게이트 로그인 필요"
+              : "자격 증명 없음"
+        return { value: id, label: id, description, current: Boolean(gate || saved) }
+      })
+      return {
+        items,
+        note: "litellm-head를 고르면 게이트 로그인을 시작한다. 플러그인 공급자는 표시만 한다.",
+      }
+    }
+    if (kind === "sessions") {
+      const rows = listHistory(50)
+      const items = rows.map((row) => {
+        const when = new Date(row.updatedAt || row.createdAt)
+        const stamp = Number.isFinite(when.getTime()) ? when.toISOString().slice(0, 16).replace("T", " ") : "-"
+        return {
+          value: row.id,
+          label: row.title || row.id,
+          description: `${row.status} · 메시지 ${row.messages}개 · ${stamp} · ${row.cwd || "-"}`,
+          current: row.id === inbox.info.id,
+        }
+      })
+      return {
+        items,
+        note: items.length === 0 ? "저장된 세션이 없다." : "선택하면 그 세션의 대화를 읽기 전용으로 연다.",
+      }
+    }
     const items = mcp.servers.map((server) => ({
       value: server.name,
       label: server.name,
@@ -2553,6 +2598,20 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       current: server.state === "connected",
     }))
     return { items, note: items.length === 0 ? "설정된 MCP 서버가 없다." : undefined }
+  }
+
+  const historyView = (id: string): string | null => {
+    const loaded = loadHistory(id)
+    if (!loaded) return null
+    const when = new Date(loaded.createdAt || Date.now())
+    const stamp = Number.isFinite(when.getTime()) ? when.toISOString().replace("T", " ").slice(0, 19) : "-"
+    const head = [
+      `세션: ${loaded.id}`,
+      `제목: ${loaded.title || "-"}`,
+      `상태: ${loaded.status} · 종류: ${loaded.kind} · 에이전트: ${loaded.agent ?? "-"}`,
+      `디렉터리: ${loaded.cwd || "-"} · 만든 시각: ${stamp}`,
+    ].join("\n")
+    return `${head}\n\n${renderTimeline(buildTimeline(loaded.messages, 200))}`
   }
 
   const loadKnownModels = async (): Promise<string | null> => {
@@ -3567,6 +3626,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     transcript: () => [...lines],
     cycleAgent,
     choices,
+    historyView,
   }
 
   emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound} 에이전트: ${activeAgent.name}`)

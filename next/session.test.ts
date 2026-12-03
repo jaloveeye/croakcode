@@ -2271,6 +2271,16 @@ describe("agent roles", () => {
     expect(result.items.find((item) => item.value === "planner")?.description).toBeTruthy()
   })
 
+  test("choices 는 공급자 목록과 존재하지 않는 세션 뷰를 처리한다", async () => {
+    const session = await openWith("provider-choices", [], {
+      gate: scriptGate([], () => textEvents("응답")),
+    })
+    const providers = await session.choices("providers")
+    expect(providers.items.map((item) => item.value)).toContain("litellm-head")
+    expect(providers.note).toContain("게이트 로그인")
+    expect(session.historyView("ses_missing")).toBeNull()
+  })
+
   test("모르는 역할은 시작과 /agents 모두에서 거부된다", async () => {
     const input = new PassThrough()
     await expect(

@@ -663,11 +663,62 @@ export function createTui(
     )
   }
 
+  const openStatusDialog = () => {
+    const s = state.status
+    const tokens = s.usage
+      ? s.usage.input + s.usage.output + s.usage.reasoning + s.usage.cache.read + s.usage.cache.write
+      : 0
+    const items: DialogItem[] = [
+      { label: "세션", value: s.sessionId ?? "-" },
+      { label: "이름", value: s.name },
+      ...(s.title && s.title !== s.name ? [{ label: "제목", value: s.title }] : []),
+      ...(s.model ? [{ label: "모델", value: `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` }] : []),
+      ...(s.agent ? [{ label: "에이전트", value: s.agent }] : []),
+      { label: "수신", value: s.inbound },
+      { label: "동료", value: String(s.peers) },
+      ...(s.thinking ? [{ label: "사고 표시", value: s.thinking === "show" ? "펼침" : "접힘" }] : []),
+      ...(s.cwd ? [{ label: "작업 디렉터리", value: s.cwd }] : []),
+      { label: "토큰", value: tokens.toLocaleString() },
+      { label: "컨텍스트", value: `${s.contextLimit ? Math.round((tokens / s.contextLimit) * 100) : 0}%` },
+      { label: "비용", value: MONEY.format(s.cost ?? 0) },
+      ...(s.todos ? [{ label: "할 일", value: `${s.todos.done}/${s.todos.total} 완료` }] : []),
+      ...(s.mcp ?? []).map((server) => ({
+        label: `MCP ${server.name}`,
+        value:
+          server.state === "connected"
+            ? `연결됨 (도구 ${server.tools})`
+            : server.state === "needs_auth"
+              ? "인증 필요"
+              : "실패",
+      })),
+      ...(s.lsp ?? []).map((server) => ({
+        label: `LSP ${server.id}`,
+        value: `${server.status} · ${server.root}`,
+      })),
+      ...(s.files ?? []).map((entry) => ({
+        label: `파일 ${entry.file}`,
+        value: `+${entry.additions} -${entry.deletions}`,
+      })),
+    ]
+    openDialog(
+      "상태",
+      items.map((item) => ({
+        label: `${item.label}: ${item.value}`,
+        value: item.value,
+      })),
+      () => {},
+      "읽기 전용",
+    )
+  }
+
   const PALETTE: Array<{ name: string; summary: string }> = [
     { name: "model", summary: "모델과 추론 수준을 고른다" },
     { name: "agents", summary: "에이전트 역할을 고른다" },
     { name: "skills", summary: "스킬 목록을 보고 실행한다" },
     { name: "mcp", summary: "MCP 서버를 다시 연결한다" },
+    { name: "providers", summary: "공급자와 로그인 상태를 본다" },
+    { name: "sessions", summary: "저장된 세션을 연다" },
+    { name: "status", summary: "세션 상태를 본다" },
     { name: "theme", summary: "이 세션의 색상 테마를 고른다" },
     { name: "help", summary: "전체 명령을 본다" },
     { name: "commands", summary: "사용자 명령·스킬·MCP 프롬프트를 본다" },
@@ -741,6 +792,32 @@ export function createTui(
     }
     if (command === "/mcp") {
       void showChoices("mcp", "MCP 서버", (value) => void state.session?.handleLine(`/mcp reconnect ${value}`))
+      return
+    }
+    if (command === "/providers") {
+      void showChoices("providers", "공급자", (value) => {
+        if (value === "litellm-head") {
+          void state.session?.handleLine("/login")
+          return
+        }
+        addLog(`공급자 ${value}: 이 세션은 croak-gate 공급자로만 모델을 호출한다.`)
+      })
+      return
+    }
+    if (command === "/sessions") {
+      void showChoices("sessions", "세션", (value) => {
+        const text = state.session?.historyView(value)
+        if (!text) {
+          addLog(`세션을 찾을 수 없다: ${value}`)
+          return
+        }
+        state.viewer = { title: `세션 ${value}`, lines: text.split("\n"), scroll: 0, diff: false }
+        schedule()
+      })
+      return
+    }
+    if (command === "/status") {
+      openStatusDialog()
       return
     }
     if (command === "/theme") {
