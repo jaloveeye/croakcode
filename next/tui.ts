@@ -7,6 +7,7 @@ import type { TokenUsage } from "./chat"
 import type { Session } from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
 import { dataDir } from "./paths"
+import { findFiles } from "./scan"
 import {
   EDITOR_ACTIONS,
   VIEWER_ACTIONS,
@@ -106,6 +107,8 @@ export type TuiOptions = {
   writeClipboard?: (text: string) => void
   /** 테마/키바인드 설정. 없으면 `tui.json`을 읽는다. */
   config?: TuiConfig
+  /** `@` 파일 멘션 후보. 테스트에서 고정 목록을 주입한다. */
+  listFiles?: () => string[]
 }
 
 /** OSC 52 와 플랫폼 클립보드 도구를 함께 시도한다. 실패해도 TUI 는 계속 동작한다. */
@@ -216,6 +219,7 @@ export function createTui(
     stash: loadStash(stashFile),
     viewer: null as Viewer | null,
     whichKey: null as { scroll: number } | null,
+    mention: null as { start: number; query: string; selected: number; items: string[] } | null,
     sidebar: false,
     sidebarScroll: 0,
     selection: null as Selection | null,
@@ -382,7 +386,8 @@ export function createTui(
       }
       rows.push(`${DIM}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
     } else {
-      const bodyHeight = height - 3
+      const mentionRows = state.mention?.items.length ?? 0
+      const bodyHeight = Math.max(0, height - 3 - mentionRows)
       const maxScroll = Math.max(0, state.log.length - bodyHeight)
       state.logScroll = clamp(state.logScroll, 0, maxScroll)
       const end = state.log.length - state.logScroll
@@ -391,6 +396,12 @@ export function createTui(
       for (let i = 0; i < bodyHeight; i++) {
         const line = visible[i]
         rows.push(renderLine(line?.text ?? "", mainWidth, state.color, line?.diff ?? false, state.theme))
+      }
+      if (state.mention) {
+        for (let i = 0; i < state.mention.items.length; i++) {
+          const text = truncate(` ${i === state.mention.selected ? ">" : " "} @${state.mention.items[i]}`, mainWidth)
+          rows.push(state.color && i === state.mention.selected ? `${REVERSE}${text}${RESET}` : text)
+        }
       }
       const promptText = "> "
       const room = Math.max(0, mainWidth - displayWidth(promptText))
@@ -531,6 +542,7 @@ export function createTui(
     const line = state.input
     state.input = ""
     state.cursor = 0
+    state.mention = null
     state.historyIdx = -1
     state.logScroll = 0
     if (line.trim()) {
@@ -545,9 +557,84 @@ export function createTui(
     void state.session.handleLine(line)
   }
 
+  let mentionCache: { root: string; at: number; files: string[] } | null = null
+  const mentionFiles = (): string[] => {
+    const root = state.status.cwd || process.cwd()
+    if (mentionCache?.root === root && Date.now() - mentionCache.at < 1_500) return mentionCache.files
+    const files = options.listFiles ? options.listFiles() : findFiles(root, "**/*").files
+    mentionCache = { root, at: Date.now(), files }
+    return files
+  }
+
+  /** 커서 앞의 `@질의`를 찾아 파일 후보를 갱신한다. 공백이 끼면 닫는다. */
+  const refreshMention = () => {
+    const before = state.input.slice(0, state.cursor)
+    const at = before.lastIndexOf("@")
+    if (at < 0) {
+      state.mention = null
+      return
+    }
+    if (at > 0 && !/\s/.test(before[at - 1] as string)) {
+      state.mention = null
+      return
+    }
+    const query = before.slice(at + 1)
+    if (/\s/.test(query)) {
+      state.mention = null
+      return
+    }
+    const lower = query.toLowerCase()
+    const items = mentionFiles()
+      .map((file) => {
+        const base = file.split("/").at(-1)?.toLowerCase() ?? file.toLowerCase()
+        const score = !lower ? 0 : base.startsWith(lower) ? 0 : base.includes(lower) ? 1 : file.toLowerCase().includes(lower) ? 2 : -1
+        return { file, score }
+      })
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => a.score - b.score || a.file.length - b.file.length || a.file.localeCompare(b.file))
+      .slice(0, 6)
+      .map((entry) => entry.file)
+    state.mention = items.length > 0 ? { start: at, query, selected: 0, items } : null
+  }
+
   const setInput = (value: string, cursor: number) => {
     state.input = value
     state.cursor = clamp(cursor, 0, value.length)
+    refreshMention()
+  }
+
+  const acceptMention = (): boolean => {
+    const mention = state.mention
+    if (!mention || mention.items.length === 0) return false
+    const path = mention.items[clamp(mention.selected, 0, mention.items.length - 1)] as string
+    let end = state.cursor
+    while (end < state.input.length && !/\s/.test(state.input[end] as string)) end++
+    const replacement = `@${path} `
+    const value = state.input.slice(0, mention.start) + replacement + state.input.slice(end)
+    setInput(value, mention.start + replacement.length)
+    return true
+  }
+
+  const handleMentionKey = (key: string): boolean => {
+    const mention = state.mention
+    if (!mention) return false
+    if (key === "\x1b[A" || key === "\x10") {
+      mention.selected = (mention.selected - 1 + mention.items.length) % mention.items.length
+      schedule()
+      return true
+    }
+    if (key === "\x1b[B" || key === "\x0e") {
+      mention.selected = (mention.selected + 1) % mention.items.length
+      schedule()
+      return true
+    }
+    if (key === "\t" || key === "\r" || key === "\n") return acceptMention()
+    if (key === "\x1b") {
+      state.mention = null
+      schedule()
+      return true
+    }
+    return false
   }
 
   const insert = (text: string) => {
@@ -944,13 +1031,18 @@ export function createTui(
         text = text.slice(mouse[0].length)
         continue
       }
+      if (text === "\x1b" && state.mention) {
+        state.mention = null
+        schedule()
+        break
+      }
       if (text[0] === "\x1b" && incompleteEscape(text)) {
         pending = text
         break
       }
       const m = ESC_RE.exec(text)
       if (m && m.index === 0) {
-        handleEditKey(m[0])
+        if (!handleMentionKey(m[0])) handleEditKey(m[0])
         text = text.slice(m[0].length)
         continue
       }
@@ -973,6 +1065,7 @@ export function createTui(
       }
       const ch = text[0] as string
       text = text.slice(1)
+      if (handleMentionKey(ch)) continue
       if (handleEditKey(ch)) continue
       if (ch >= " " || ch === "\t") insert(ch)
     }

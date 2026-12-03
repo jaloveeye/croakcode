@@ -62,6 +62,7 @@ function harness(
     readClipboard?: () => { mime: string; data: string; size: number; filename?: string } | null
     writeClipboard?: (text: string) => void
     config?: TuiConfig
+    listFiles?: () => string[]
     width?: number
     height?: number
   } = {},
@@ -81,6 +82,7 @@ function harness(
       stashFile,
       readClipboard: options.readClipboard,
       writeClipboard: options.writeClipboard,
+      listFiles: options.listFiles,
       config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
     },
   )
@@ -117,6 +119,46 @@ describe("tui 입력 편집", () => {
     open.send("hello\r")
     await sleep(10)
     expect(open.session.lines).toEqual(["hello"])
+  })
+
+  test("@ 파일 멘션은 후보를 보여주고 Tab 으로 경로를 삽입한다", async () => {
+    open = harness({ listFiles: () => ["README.md", "src/app.ts", "src/index.ts"] })
+    open.send("@in")
+    await sleep(30)
+    expect(open.frame()).toContain("@src/index.ts")
+    expect(open.frame()).not.toContain("@src/app.ts")
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("> @src/index.ts ")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["@src/index.ts "])
+  })
+
+  test("@ 파일 멘션은 화살표로 선택하고 Enter 로 삽입한다", async () => {
+    open = harness({ listFiles: () => ["src/app.ts", "src/index.ts"] })
+    open.send("@")
+    await sleep(30)
+    open.send("\x1b[B")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["@src/index.ts "])
+  })
+
+  test("@ 파일 멘션은 Esc 로 닫고 입력은 유지한다", async () => {
+    open = harness({ listFiles: () => ["src/app.ts"] })
+    open.send("@")
+    await sleep(30)
+    expect(open.frame()).toContain("@src/app.ts")
+    open.send("\x1b")
+    await sleep(30)
+    expect(open.frame()).not.toContain("@src/app.ts")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["@"])
   })
 
   test("빈 줄은 제출하지 않는다", async () => {
