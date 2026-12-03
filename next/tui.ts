@@ -78,7 +78,8 @@ export type Status = {
 }
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
-type LogLine = { text: string; diff: boolean }
+type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted"
+type LogLine = { text: string; diff: boolean; prefix?: string; tone?: LogTone; lang?: string }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
 type Point = { row: number; col: number }
 type Selection = { start: Point; end: Point }
@@ -109,6 +110,8 @@ export type TuiOptions = {
   config?: TuiConfig
   /** `@` 파일 멘션 후보. 테스트에서 고정 목록을 주입한다. */
   listFiles?: () => string[]
+  /** 색상 출력 강제 여부. 없으면 TTY/NO_COLOR 로 판단한다. */
+  color?: boolean
 }
 
 /** OSC 52 와 플랫폼 클립보드 도구를 함께 시도한다. 실패해도 TUI 는 계속 동작한다. */
@@ -227,7 +230,7 @@ export function createTui(
     mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
-    color: colorEnabled(stdout),
+    color: options.color ?? colorEnabled(stdout),
     suspended: false,
     closed: false,
   }
@@ -235,10 +238,38 @@ export function createTui(
   const write = (s: string) => stdout.write(s)
   const writeClipboard = options.writeClipboard ?? ((text: string) => defaultWriteClipboard(text, write))
 
+  // 모델 응답의 마크다운 코드 펜스 상태. 로그에 들어오는 줄 순서대로 갱신한다.
+  const markdown = { code: false, lang: "" }
   const addLog = (line: string, diff = false) => {
     // 사용자가 위로 스크롤해 읽는 중이면 보던 줄이 밀리지 않게 앵커를 유지한다.
     if (state.logScroll > 0) state.logScroll += 1
-    state.log.push({ text: line, diff })
+    if (diff) {
+      state.log.push({ text: line, diff })
+    } else {
+      const assistant = /^\(나\)\s?/.exec(line)
+      const text = assistant ? line.slice(assistant[0].length) : line
+      const prefix = assistant ? "(나) " : undefined
+      const fence = /^\s*```+\s*([\w+#.-]*)/.exec(text)
+      let tone: LogTone = "text"
+      let lang = ""
+      if (fence) {
+        markdown.code = !markdown.code
+        if (markdown.code) markdown.lang = fence[1]?.toLowerCase() ?? ""
+        tone = "muted"
+      } else if (markdown.code) {
+        tone = "code"
+        lang = markdown.lang
+      } else if (/^\s{0,3}#{1,6}\s+/.test(text)) {
+        tone = "heading"
+      } else if (/^\s{0,3}>\s?/.test(text)) {
+        tone = "quote"
+      } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(text)) {
+        tone = "list"
+      } else if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(text)) {
+        tone = "muted"
+      }
+      state.log.push({ text, diff, prefix, tone, lang })
+    }
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
     schedule()
   }
@@ -395,7 +426,18 @@ export function createTui(
       const visible = state.log.slice(start, end)
       for (let i = 0; i < bodyHeight; i++) {
         const line = visible[i]
-        rows.push(renderLine(line?.text ?? "", mainWidth, state.color, line?.diff ?? false, state.theme))
+        rows.push(
+          renderLine(
+            line?.text ?? "",
+            mainWidth,
+            state.color,
+            line?.diff ?? false,
+            state.theme,
+            line?.prefix,
+            line?.tone,
+            line?.lang,
+          ),
+        )
       }
       if (state.mention) {
         for (let i = 0; i < state.mention.items.length; i++) {
@@ -1093,7 +1135,7 @@ export function createTui(
 
   return {
     writeLine(line: string) {
-      addLog(line)
+      for (const entry of line.split("\n")) addLog(entry)
     },
     writeDiff(text: string) {
       for (const line of text.split("\n")) addLog(line, true)
@@ -1142,10 +1184,87 @@ function diffColor(line: string, color: boolean, theme: Theme): string | null {
   return null
 }
 
-function renderLine(line: string, width: number, color: boolean, diff: boolean, theme: Theme): string {
-  const text = truncate(line, width)
-  const code = diff ? diffColor(line, color, theme) : null
-  return code ? `${code}${text}${RESET}` : text
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
+}
+
+/** 인라인 코드·굵게·링크를 색상으로 표시하고 마크다운 기호는 숨긴다. */
+function inlineMarkdown(text: string, color: boolean, theme: Theme): string {
+  if (!color) return stripInlineMarkdown(text)
+  let out = text.replace(/`([^`]+)`/g, (_match, value: string) => `${FG(theme.diffHunk)}${value}${RESET}`)
+  out = out.replace(/\*\*([^*]+)\*\*/g, (_match, value: string) => `${BOLD}${value}${RESET}`)
+  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, url: string) => `${label} ${DIM}${url}${RESET}`)
+  return out
+}
+
+const SYNTAX_KEYWORDS =
+  "const|let|var|function|return|if|else|for|while|class|import|from|export|default|async|await|new|try|catch|finally|throw|switch|case|break|continue|typeof|instanceof|interface|type|enum|extends|implements|public|private|protected|static|readonly|def|lambda|yield|pass|raise|with|as|in|is|not|and|or|None|True|False|nil|func|package|struct|map|go|defer|chan|select|range|fn|mut|pub|use|mod|impl|trait|match|where|self|Self|void|int|string|bool|float|double|char|long|short|unsigned|true|false|null|undefined"
+
+/** 코드 펜스 안의 주석·문자열·숫자·키워드에만 색을 입힌다. 평문 폭은 바꾸지 않는다. */
+function highlightCode(text: string, lang: string, color: boolean, theme: Theme): string {
+  if (!color) return text
+  const hashComment = /^(?:py|python|sh|bash|zsh|shell|rb|ruby|ya?ml|toml|r|make|docker|conf)/.test(lang)
+  const comment = hashComment ? "#[^\\n]*" : "//[^\\n]*|#[^\\n]*|--[^\\n]*|/\\*[\\s\\S]*?\\*/"
+  const pattern = new RegExp(
+    `(${comment})|("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`)|(\\b\\d+(?:\\.\\d+)?\\b)|(\\b(?:${SYNTAX_KEYWORDS})\\b)`,
+    "g",
+  )
+  return text.replace(
+    pattern,
+    (match: string, commentText?: string, stringText?: string, numberText?: string) => {
+      if (commentText) return `${DIM}${FG(theme.diffMeta)}${commentText}${RESET}`
+      if (stringText) return `${FG(theme.diffAdd)}${stringText}${RESET}`
+      if (numberText) return `${FG(theme.busy)}${numberText}${RESET}`
+      return `${FG(theme.title)}${match}${RESET}`
+    },
+  )
+}
+
+function renderLine(
+  line: string,
+  width: number,
+  color: boolean,
+  diff: boolean,
+  theme: Theme,
+  prefix = "",
+  tone: LogTone = "text",
+  lang = "",
+): string {
+  const prefixWidth = displayWidth(prefix)
+  const text = truncate(line, Math.max(0, width - prefixWidth))
+  const styledPrefix = color && prefix ? `${DIM}${prefix}${RESET}` : prefix
+  if (diff) {
+    const code = diffColor(line, color, theme)
+    return `${styledPrefix}${code ? `${code}${text}${RESET}` : text}`
+  }
+  let rendered = text
+  switch (tone) {
+    case "heading":
+      rendered = color
+        ? `${BOLD}${FG(theme.title)}${inlineMarkdown(text.replace(/^\s{0,3}#{1,6}\s+/, ""), color, theme)}${RESET}`
+        : stripInlineMarkdown(text.replace(/^\s{0,3}#{1,6}\s+/, ""))
+      break
+    case "code":
+      rendered = highlightCode(text, lang, color, theme)
+      break
+    case "quote":
+      rendered = color
+        ? `${DIM}${FG(theme.diffMeta)}${inlineMarkdown(text.replace(/^\s{0,3}>\s?/, ""), color, theme)}${RESET}`
+        : stripInlineMarkdown(text.replace(/^\s{0,3}>\s?/, ""))
+      break
+    case "list":
+      rendered = inlineMarkdown(text, color, theme)
+      break
+    case "muted":
+      rendered = color ? `${DIM}${text}${RESET}` : text
+      break
+    default:
+      rendered = inlineMarkdown(text, color, theme)
+  }
+  return `${styledPrefix}${rendered}`
 }
 
 function clamp(value: number, min: number, max: number): number {

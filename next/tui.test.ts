@@ -63,6 +63,7 @@ function harness(
     writeClipboard?: (text: string) => void
     config?: TuiConfig
     listFiles?: () => string[]
+    color?: boolean
     width?: number
     height?: number
   } = {},
@@ -83,6 +84,7 @@ function harness(
       readClipboard: options.readClipboard,
       writeClipboard: options.writeClipboard,
       listFiles: options.listFiles,
+      color: options.color,
       config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
     },
   )
@@ -250,6 +252,49 @@ describe("tui 입력 편집", () => {
     open.send("b\r")
     await sleep(10)
     expect(open.session.lines).toEqual(["abc"])
+  })
+})
+
+describe("tui markdown", () => {
+  test("여러 줄 응답을 각각 로그 줄로 나눈다", async () => {
+    open = harness()
+    open.tui.writeLine("첫 줄\n둘째 줄")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("첫 줄")
+    expect(frame).toContain("둘째 줄")
+  })
+
+  test("제목·굵게·인라인 코드 기호를 렌더링한다", async () => {
+    open = harness()
+    open.tui.writeLine("(나) ## 제목 **굵게** `코드`")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("(나) 제목 굵게 코드")
+    expect(frame).not.toContain("**")
+    expect(frame).not.toContain("`")
+  })
+
+  test("코드 펜스 안은 마크다운 기호를 건드리지 않는다", async () => {
+    open = harness()
+    open.tui.writeLine("```ts")
+    open.tui.writeLine("const s = \"**그대로**\" // 주석")
+    open.tui.writeLine("```")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain('const s = "**그대로**" // 주석')
+  })
+
+  test("색상 모드에서 코드 키워드·문자열·주석을 강조한다", async () => {
+    open = harness({ color: true })
+    open.tui.writeLine("```ts")
+    open.tui.writeLine('const s = "hi" // c')
+    open.tui.writeLine("```")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("\x1b[38;5;81mconst")
+    expect(frame).toContain('\x1b[38;5;114m"hi"')
+    expect(frame).toContain("\x1b[38;5;244m// c")
   })
 })
 
