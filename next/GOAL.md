@@ -49,7 +49,7 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-04 |
-| 기준 커밋 | `998dd51` + 이번 작업 트리 |
+| 기준 커밋 | `5dc6e94` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
 | `next` 테스트 기록 | 652 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
