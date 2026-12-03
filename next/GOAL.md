@@ -49,10 +49,10 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-04 |
-| 기준 커밋 | `5dc6e94` |
+| 기준 커밋 | `e88297f` |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 652 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
-| 루트 테스트 기록 | 179 pass / 0 fail (`EQUIVALENCE.md` 기록 기준) |
+| `next` 테스트 기록 | 658 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
+| 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-04 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
 
@@ -60,7 +60,7 @@
 
 | 기능 | 기존 croakcode | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| 기본 진입 | 인자 없이 TUI 실행 (`tui-thread`, `$0`) | TTY에서 인자 없이 `session` TUI, 비TTY에서는 사용법 출력 | 동등 | TUI 자체 품질은 §8 참조 |
+| 기본 진입 | 인자 없이 TUI 실행 (`tui-thread`, `$0`) | TTY에서 인자 없이 `session` TUI, `[project]`/`tui-thread` 별칭은 프로젝트·이어가기·첫 프롬프트 옵션 지원, 비TTY에서는 사용법 출력 | 동등 | TUI 자체 품질은 §8 참조 |
 | 비대화형 `run` | 메시지·도구·세션·포맷·첨부·모델·에이전트·권한 옵션을 갖춘 완전한 에이전트 실행 | 프롬프트를 세션 에이전트로 실행하고 `--format text\|json`, `--attach`, `--agent`, `--model`, `--yes` 지원. 기존 `run <file> [prompt]`는 파일 요약 모드로 유지 | 부분~동등 | 권한 규칙 세밀도·MCP/플러그인 옵션 차이 |
 | 대화형 세션 | 풀 TUI + 서버/세션 코어 | 자체 TUI + 자체 세션 루프 | 부분 | TUI·세션 코어가 별도 구현이라 세부 동작 차이 |
 | 에이전트 역할 | `opencode.json`/`.croakcode/agent/*.md` 커스텀 정의 | 내장 12개 + `.croakcode`/`.opencode`의 `agent(s)/*.md` frontmatter와 `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
@@ -125,15 +125,15 @@
 | `web` | `web` | 부분 | 자체 포함 기본 UI |
 | `acp` | `acp` | 부분~동등 | `session/request_permission`으로 셸 승인 응답, 승인 대화상자 없음 |
 | `attach` | `attach` | 부분 | undo/redo/compact/이미지/승인 없음 |
-| `tui-thread` | 없음 | 없음 | 명령 자체는 없음(무인자 TTY 실행으로 대체) |
+| `tui-thread` | 있음 | `tui-thread [project] [--model] [--agent] [--prompt] [--continue\|--session] [--fork] [--dangerously-skip-permissions]` | 부분~동등 | 별도 Worker 스레드 없이 같은 TUI를 열지만 프로젝트 경로·이어가기·첫 프롬프트·자동 승인 옵션을 받는다 |
 | `upgrade` | 있음 | `upgrade [--check] [--json]` | 부분~동등 | 게이트 매니페스트 확인·캐시(1시간)·SHA-256 검증·tar 안전성 검사·원자적 교체·실패 롤백. 릴리스 설치본에서만 설치하고 Windows zip은 미지원 |
 | `uninstall` | 있음 | `uninstall [--keep-config] [--keep-data] [--binary <경로>] [--dry-run] [--force]` | 부분~동등 | 데이터·설정·캐시·상태와 설치본 실행 파일을 제거한다. `--dry-run`/`--force`/유지 옵션 지원 |
-| `generate` | 없음 | 없음 | OpenAPI/SDK 생성 없음 |
-| `console` | 없음 | 없음 | 계정/조직(console) 관리 없음 |
+| `generate` | 있음 | `generate` | 부분~동등 | OpenAPI 3.1 문서와 `x-codeSamples`를 출력한다. 업스트림의 prettier 포맷팅과 SDK 생성 파이프라인은 없다 |
+| `console` | 있음 | `console login/logout/switch/orgs/open` | 부분~동등 | device-code 로그인·계정 저장(0600)·조직 조회/전환·브라우저 열기/로그아웃. 업스트림 DB 대신 `console.json`을 쓰고 다중 계정 동시 갱신 캐시는 없다 |
 | — | `sessions`, `auth` (별칭) | 신규 | 세션 목록 전용 명령과 인증 별칭 |
 | — | `send` | 없음 | 안내만 출력하는 비활성 명령 |
 
-없는 CLI 3개: `tui-thread`, `generate`, `console`.
+업스트림 CLI 표면은 모두 연결됐다. `tui-thread`/`generate`/`console`은 세부 동작 차이를 각 행에 적었다.
 
 ## 6. 슬래시 명령 / 사용자 명령
 
@@ -205,7 +205,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | `web` | 본격 웹 UI | 자체 포함 기본 UI | 부분 | 세션·메시지·이미지 전송 중심 |
 | `attach` | 원격 전체 TUI | TUI/REPL + 일부 명령 | 부분 | undo/redo/compact/이미지/승인 없음 |
 | `acp` | ACP 서버 | ACP 메서드 + `session/request_permission` 셸 승인 | 부분~동등 | 전용 승인 대화상자 없음 |
-| `tui-thread` | 기본 TUI 스레드 | 없음(무인자 TTY 실행으로 대체) | 부분 | 별도 스레드 명령 없음 |
+| `tui-thread` | 기본 TUI 스레드 | `tui-thread` 별칭(프로젝트·이어가기·첫 프롬프트·자동 승인) | 부분~동등 | 별도 Worker 스레드 없이 같은 TUI를 연다 |
 
 `attach`/`web`/`acp`의 기능은 결국 `serve` API에 의존한다. 따라서 **서버 API 동등화가
 원격·IDE 기능 동등화의 선행 조건**이다.
@@ -221,7 +221,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 프로젝트 신뢰 옵트인 | 있음 | MCP/LSP/plugin trust env | 부분~동등 | — |
 | 경로/비밀/네트워크 차단 | 있음 | cwd·비밀 경로·사설망·symlink 차단 | 동등 이상 | 안전 측면은 강화 |
 | 감사/관측 | 위임 감사 포함 | 경량 task만 | 부분 | 위임 감사·영속 태스크 없음 |
-| console/org | 있음 | 없음 | 없음 | 계정·조직 관리 없음 |
+| console/org | 있음 | device-code 로그인·계정 파일·조직 조회/전환/열기/로그아웃 | 부분~동등 | 업스트림 DB 대신 `console.json`, 다중 계정 동시 갱신 캐시 없음 |
 
 보안은 오히려 `next/`가 더 보수적인 부분이 있다. 반면 **승인 UX**는 기존 대비 부족하고, 다중 공급자는 게이트 단일 공급자로 의도적으로 범위를 좁혔다.
 
@@ -243,11 +243,11 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 |---|---|---|---|---|
 | 바이너리 | `croakcode` (upstream release) | `croakcode-next` | 없음 | 기존 배포 대체 아님 |
 | upgrade/uninstall | 있음 | `upgrade`·`uninstall` 지원 | 부분~동등 | 업그레이드는 릴리스 설치본 전용, Windows zip 미지원 |
-| generate/console | 있음 | 없음 | 없음 | SDK 생성·계정 콘솔 없음 |
+| generate/console | 있음 | OpenAPI 3.1 JSON(+`x-codeSamples`) / 계정·조직 콘솔 CLI | 부분~동등 | prettier 포맷·SDK 생성 파이프라인 없음, 콘솔 저장소는 JSON |
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass | next 652 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 부분 | 루트 테스트는 이번 작업에서 미실행 |
+| 테스트 | 루트 179 pass / 0 fail | next 658 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -258,7 +258,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 일부 CLI 명령(generate/console/tui-thread), 배포 전환 |
+| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -293,7 +293,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
 - [x] CLI `uninstall`: 데이터·설정·캐시·상태와 설치본 실행 파일을 제거하고 `--keep-config`/`--keep-data`/`--dry-run`/`--force`를 지원한다 (`next/uninstall.ts`, `next/cli.ts`, 테스트)
 - [x] CLI `upgrade`: 게이트 매니페스트 확인·캐시, SHA-256·아카이브 안전성 검증, 원자적 교체와 실패 롤백 (`next/update.ts`, `next/cli.ts`, 테스트)
-- [ ] CLI: `generate`, `console`, `tui-thread`
+- [x] CLI: `generate`(OpenAPI 3.1 + `x-codeSamples`), `console login/logout/switch/orgs/open`(device-code·계정/조직), `tui-thread`(프로젝트·이어가기·첫 프롬프트 별칭) — `next/openapi.ts`, `next/console.ts`, `next/cli.ts`, `next/cli-parity.test.ts`
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. cwd별 프로젝트 집계와 `--project <경로>` 필터를 지원
 - [ ] GitHub: App 토큰 교환·코멘트/PR 게시
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
@@ -319,6 +319,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
 | 2026-12-03 | e2e-tui-width | E2E PTY 크기를 120x40으로 고정한다. 기본 80열에서는 attach 세션 헤더의 세션 id가 잘려 `attach 세션 헤더` 검사가 상시 실패했다(`next/e2e-tui.py`) | `bun run test:e2e-tui` 전체 통과 |
+| 2026-12-04 | `e88297f` | 업스트림에만 있던 CLI 3개를 연결한다. `generate`는 serve API의 OpenAPI 3.1 문서와 `x-codeSamples`를 출력하고(`next/openapi.ts`), `console`은 device-code 로그인·계정 저장(0600)·조직 조회/전환/열기/로그아웃(`next/console.ts`), `tui-thread`는 프로젝트 경로·`--continue/--session/--fork`·첫 프롬프트·`--dangerously-skip-permissions`를 받는 TUI 별칭이고, 명령이 아닌 첫 인자도 업스트림 `$0 [project]`처럼 기본 TUI 경로로 전달된다. `session`/`resume`에도 `--prompt`와 자동 승인 옵션을 추가했다(`next/cli.ts`, `next/session.ts`, 테스트) | `bun run test:next` 658 pass / 0 fail, `bun run test` 179 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `generate` 문서/코드샘플·`console` 로그인→조직 전환/열기/로그아웃·`tui-thread` 도움말/검증 테스트 통과 |
 | 2026-12-04 | tui-copy | TUI 메시지 복사 액션: `/copy`(기본 전체), `/copy last`(마지막 assistant), `/copy all`을 클립보드로 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)와 팔레트 항목을 추가한다. 세션은 마크다운 헤더·메시지 순번·도구 호출을 포함한 `transcriptText()`와 `lastAssistantText()`를 공급하며, 비TUI `/copy`는 같은 본문을 출력한다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 652 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `/copy` 기본/last/all·잘못된 인자·키바인드·세션 트랜스크립트 테스트 통과 |
 | 2026-12-04 | tui-dialogs | TUI 공급자·세션·상태 대화상자: `/providers`는 게이트 로그인과 플러그인 공급자 자격 증명 상태를 보여 주고 게이트 선택 시 `/login`을 실행한다. `/sessions`는 최근 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. 세션 선택 목록은 `Session.choices()`가, 타임라인 텍스트는 `Session.historyView()`가 공급한다(`next/tui.ts`, `next/session.ts`, 테스트) | `bun run test:next` 646 pass / 0 fail, `bun run build:next` 통과, 공급자 로그인·세션 뷰어·상태 대화상자·세션 공급자 목록 테스트 통과 |
 | 2026-12-04 | upgrade | `upgrade` CLI: 게이트 `/download/manifest.json`을 확인하고 1시간 캐시·실패 시 캐시 대체를 적용한다. 설치본은 아카이브 크기·SHA-256·tar 경로 안전성·실행 파일/설정 구성을 검증한 뒤 잠금·임시 파일·백업으로 원자적으로 교체하고 실패 시 롤백한다. `--check`/`--json` 지원, 릴리스 설치본에서만 동작한다(`next/update.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 642 pass / 0 fail, `bun run build:next` 통과, 버전 비교·매니페스트/플랫폼 검증·캐시/오프라인 대체·설치/체크섬 실패/설치 위치 거부 테스트 통과 |
