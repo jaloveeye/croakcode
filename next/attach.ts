@@ -1,5 +1,5 @@
 import { MAX_ATTACHMENTS, describeImage, imageDataUrl, type ImageAttachment } from "./image"
-import type { Session } from "./session"
+import type { ApprovalDecision, ApprovalRequest, Session } from "./session"
 import type { Status } from "./tui"
 
 export class AttachError extends Error {
@@ -40,10 +40,14 @@ export type AttachOptions = {
   output?: (line: string) => void
   /** TUI 상태줄 갱신. */
   onStatus?: (patch: Partial<Status>) => void
+  /** 서버가 승인을 요청하면 TUI 대화상자 같은 처리기로 넘긴다. 없으면 /approve 명령을 쓴다. */
+  approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
 }
 
 export type RemoteSession = Session & {
   readonly closed: boolean
+  /** SSE 이벤트 스트림이 처음 연결되면 resolve 된다. 테스트·상태 표시용. */
+  readonly connected: Promise<void>
   loadHistory(): Promise<void>
   status(): Partial<Status>
   info(): RemoteInfo | null
@@ -104,6 +108,14 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
   let pendingImages: ImageAttachment[] = []
   let seen = new Set<string>()
   let lastList: RemoteInfo[] = []
+  const pendingApprovals = new Map<string, ApprovalRequest>()
+  let eventsAbort: AbortController | null = null
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let resolveReconnect: (() => void) | null = null
+  let resolveConnected!: () => void
+  const connected = new Promise<void>((resolve) => {
+    resolveConnected = resolve
+  })
   let resolveStop!: () => void
   const stopped = new Promise<void>((resolve) => {
     resolveStop = resolve
@@ -198,6 +210,13 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     if (closed) return
     closed = true
     if (poll) clearInterval(poll)
+    eventsAbort?.abort()
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    resolveReconnect?.()
+    resolveReconnect = null
     resolveStop()
   }
 
@@ -258,6 +277,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     announced = false
     seen = new Set<string>()
     pendingImages = []
+    pendingApprovals.clear()
     remote.id = next.id
     remote.name = next.title?.trim() || next.slug || next.id
     notifyStatus()
@@ -364,6 +384,11 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       "  /status                세션 상태",
       "  /abort                 진행 중인 응답 중단",
       "  /compact [초점]        이전 대화를 요약하고 최근 두 턴만 남긴다",
+      "  /undo [1-50]           마지막 턴을 되돌린다(파일 스냅샷 포함)",
+      "  /redo                  되돌린 대화를 복구한다",
+      "  /permissions           대기 중인 승인 요청 목록",
+      "  /approve <id>          승인 요청을 허용한다",
+      "  /deny <id>             승인 요청을 거부한다",
       "  /dir                   서버 작업 디렉터리",
       "  /help                  이 도움말",
       "  /quit                  연결 종료",
@@ -466,6 +491,38 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       case "compact":
         await sendPrompt(`/compact${argument ? ` ${argument}` : ""}`, false)
         return
+      case "undo":
+      case "redo": {
+        if (!info) throw new AttachError("session_missing", "세션이 선택되지 않았다")
+        const before = (await fetchMessages(info.id)).length
+        await sendPrompt(`/${name}${argument ? ` ${argument}` : ""}`, false)
+        const after = (await fetchMessages(info.id)).length
+        const changed = name === "undo" ? after < before : after > before
+        if (!changed) emit(name === "undo" ? "(되돌릴 대화가 없다)" : "(복구할 대화가 없다)")
+        else emit(name === "undo" ? `(마지막 ${Math.max(1, before - after)}개 메시지를 되돌렸다)` : `(되돌린 대화 ${after - before}개 메시지를 복구했다)`)
+        return
+      }
+      case "permissions": {
+        if (!info) throw new AttachError("session_missing", "세션이 선택되지 않았다")
+        const pending = await call<Array<{ id?: string; title?: string; permission?: string }>>(
+          `/permission?sessionID=${encodeURIComponent(info.id)}`,
+        )
+        if (!Array.isArray(pending) || pending.length === 0) {
+          emit("대기 중인 승인이 없다.")
+          return
+        }
+        for (const item of pending) {
+          emit(`${item.id ?? "?"}  [${item.permission ?? "?"}] ${item.title ?? ""}`)
+        }
+        return
+      }
+      case "approve":
+      case "deny": {
+        const requestID = argument.split(/\s+/).filter(Boolean)[0]
+        if (!requestID) throw new AttachError("usage", `/${name} <요청 id> 형식으로 입력해야 한다`)
+        await replyApproval(requestID, name === "deny" ? "reject" : "once")
+        return
+      }
       case "dir":
         if (info?.directory) emit(info.directory)
         else emit("(서버가 작업 디렉터리를 보고하지 않았다)")
@@ -510,6 +567,170 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     } finally {
       busy = false
       notifyStatus()
+    }
+  }
+
+  function eventProperties(value: unknown): Record<string, unknown> {
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+  }
+
+  async function replyApproval(requestID: string, reply: "once" | "reject", announce = true): Promise<void> {
+    await call(`/permission/${encodeURIComponent(requestID)}/reply`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reply }),
+    })
+    pendingApprovals.delete(requestID)
+    if (announce) emit(reply === "reject" ? `(승인 거부: ${requestID})` : `(승인 완료: ${requestID})`)
+  }
+
+  async function registerApproval(properties: Record<string, unknown>): Promise<void> {
+    const requestID = typeof properties.id === "string" ? properties.id : ""
+    const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+    if (!requestID) return
+    if (sessionID && info && sessionID !== info.id) return
+    if (pendingApprovals.has(requestID)) return
+    const prompt = typeof properties.title === "string" && properties.title ? properties.title : "도구 실행 승인이 필요하다"
+    const permission = typeof properties.permission === "string" && properties.permission ? properties.permission : "tool"
+    const kind: ApprovalRequest["kind"] =
+      permission === "shell" ? "shell" : permission === "mcp" ? "mcp" : permission === "plugin" ? "plugin" : "tool"
+    const request: ApprovalRequest = {
+      kind,
+      tool: permission,
+      title: prompt,
+      allowAlways: false,
+      prompt,
+    }
+    pendingApprovals.set(requestID, request)
+    if (!options.approve) {
+      emit(`(승인 대기) ${prompt}`)
+      emit(`  /permissions 로 확인하고 /approve ${requestID} 또는 /deny ${requestID} 로 응답한다`)
+      return
+    }
+    let decision: ApprovalDecision = "deny"
+    try {
+      decision = await options.approve(request)
+    } catch (error) {
+      emit(`(오류) 승인 처리 실패: ${errorMessage(error)}`)
+      decision = "deny"
+    }
+    try {
+      await replyApproval(requestID, decision === "deny" ? "reject" : "once", false)
+    } catch {
+      // 다른 클라이언트가 먼저 응답했거나 세션이 끝났다. permission.replied 이벤트가 정리한다.
+    }
+  }
+
+  function handleEvent(block: string): void {
+    const data = block
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n")
+    if (!data) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(data)
+    } catch {
+      return
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
+    const event = parsed as { type?: unknown; properties?: unknown }
+    const type = typeof event.type === "string" ? event.type : ""
+    const properties = eventProperties(event.properties)
+    if (type === "permission.asked") {
+      void registerApproval(properties)
+      return
+    }
+    if (type === "permission.replied") {
+      const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+      if (sessionID && info && sessionID !== info.id) return
+      const requestID = typeof properties.requestID === "string" ? properties.requestID : ""
+      if (requestID) pendingApprovals.delete(requestID)
+      return
+    }
+    const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+    if (sessionID && info && sessionID !== info.id) return
+    if (type === "message.updated") {
+      void loadHistory().catch(() => {})
+      return
+    }
+    if (type === "session.updated") {
+      const next = eventProperties(properties.info)
+      if (info && next.id === info.id) {
+        info = { ...info, ...(next as RemoteInfo) }
+        remote.name = info.title?.trim() || info.slug || info.id
+        notifyStatus()
+      }
+      void loadHistory().catch(() => {})
+      return
+    }
+    if (type === "session.status") {
+      if (!sessionID) return
+      const status = eventProperties(properties.status)
+      currentStatus = {
+        ...currentStatus,
+        [sessionID]: {
+          type: typeof status.type === "string" ? status.type : undefined,
+          error: typeof status.error === "string" ? status.error : undefined,
+        },
+      }
+      notifyStatus()
+      return
+    }
+    if (type === "session.error") {
+      const message = typeof properties.error === "string" ? properties.error : "알 수 없는 오류"
+      emit(`(오류) ${message}`)
+    }
+  }
+
+  async function connectEvents(): Promise<void> {
+    let failures = 0
+    while (!closed) {
+      const controller = new AbortController()
+      eventsAbort = controller
+      try {
+        const response = await fetch(`${base}/event`, {
+          headers: { ...auth, accept: "text/event-stream" },
+          signal: controller.signal,
+        })
+        if (!response.ok || !response.body) {
+          throw new AttachError(`http_${response.status}`, "이벤트 스트림을 열 수 없다")
+        }
+        failures = 0
+        resolveConnected()
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ""
+        while (!closed) {
+          const chunk = await reader.read()
+          if (chunk.done) break
+          buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n")
+          let boundary = buffer.indexOf("\n\n")
+          while (boundary >= 0) {
+            const block = buffer.slice(0, boundary)
+            buffer = buffer.slice(boundary + 2)
+            handleEvent(block)
+            boundary = buffer.indexOf("\n\n")
+          }
+        }
+      } catch {
+        if (closed) return
+      } finally {
+        if (eventsAbort === controller) eventsAbort = null
+      }
+      if (closed) return
+      failures += 1
+      const delay = Math.min(1000 * failures, 5000)
+      await new Promise<void>((resolve) => {
+        resolveReconnect = resolve
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null
+          resolveReconnect = null
+          resolve()
+        }, delay)
+        reconnectTimer.unref?.()
+      })
     }
   }
 
@@ -562,6 +783,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     get closed() {
       return closed
     },
+    connected,
     loadHistory,
     status: statusPatch,
     info: () => info,
@@ -595,5 +817,6 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
   }
 
   void refreshStatus()
+  void connectEvents()
   return remote
 }

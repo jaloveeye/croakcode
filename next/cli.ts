@@ -3981,6 +3981,7 @@ async function commandAttach(argv: string[]): Promise<void> {
     password: args.password,
     username: args.username,
     output: (line) => tui.writeLine(line),
+    approve: (request) => tui.approve(request),
     onStatus: (patch) => {
       if (started) tui.setStatus(patch)
       else pendingStatus = { ...(pendingStatus ?? {}), ...patch }

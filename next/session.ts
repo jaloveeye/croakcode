@@ -250,6 +250,9 @@ export type ApprovalRequest = {
   prompt: string
 }
 
+/** /undo 로 잘라낸 이력과 되돌리기 전 파일 상태. 서버가 재실행 사이에 보관할 수 있게 공개한다. */
+export type RedoEntry = { messages: Message[]; files: FileSnapshot[]; snapshots: TurnSnapshot[] }
+
 export type SessionOptions = {
   name: string
   /** 서버 URL 같은 외부 세션 id. 태스크 부모 id로만 쓰고 받은편지함 id는 그대로 둔다. */
@@ -285,6 +288,10 @@ export type SessionOptions = {
   ask?: Ask
   /** 전용 승인 UI. 없으면 기존 텍스트 질문으로 되돌아간다. */
   approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
+  /** 이전 실행에서 남긴 /undo 되돌리기 스택. 서버가 세션을 다시 열 때 넘긴다. */
+  redoStack?: RedoEntry[]
+  /** /undo·/redo 로 되돌리기 스택이 바뀔 때 호출된다. */
+  onRedo?: (entries: RedoEntry[]) => void
   /** `--dangerously-skip-permissions`: 도구 승인 질문을 자동 승인한다(question 도구 제외). */
   approveShell?: boolean
   /** TUI에서 프로젝트를 전환할 때 새 세션을 시작할 디렉터리를 알린다. */
@@ -893,8 +900,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   // /image 나 TUI 붙여넣기로 모아 둔 이미지. 다음 사용자 메시지에 함께 보낸다.
   let pendingImages: ImageAttachment[] = []
   // /undo 로 잘라낸 이력과 되돌리기 전 파일 상태. 새 대화를 시작하면 비운다.
-  type RedoEntry = { messages: Message[]; files: FileSnapshot[]; snapshots: TurnSnapshot[] }
-  const redoStack: RedoEntry[] = []
+  const redoStack: RedoEntry[] = options.redoStack ? [...options.redoStack] : []
+  const syncRedo = (): void => {
+    if (!options.onRedo) return
+    try {
+      options.onRedo([...redoStack])
+    } catch {
+      // 되돌리기 스택 저장 실패가 대화를 막지 않는다
+    }
+  }
   // 이력의 사용자 턴 순번별 파일 스냅샷. /undo 가 도구가 바꾼 파일도 되돌린다.
   let turnSnapshots: TurnSnapshot[] = []
   // 진행 중인 사용자 턴에서 처음 건드린 파일의 이전 상태.
@@ -2620,6 +2634,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
     let succeeded = false
     redoStack.length = 0
+    syncRedo()
     const turnIndex = history.filter((message) => message.role === "user").length
     currentTurnFiles = new Map()
     const controller = new AbortController()
@@ -4006,6 +4021,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`(플러그인) 압축 자동 계속 판단에 실패해 기본값을 쓴다: ${(error as Error).message}`)
       }
       redoStack.length = 0
+      syncRedo()
       turnSnapshots = []
       try {
         saveTurnSnapshots(snapshotID, cwd, turnSnapshots)
@@ -4136,6 +4152,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       .map((path) => captureFile(cwd, path))
       .filter((file): file is FileSnapshot => file !== null)
     redoStack.push({ messages: history, files, snapshots })
+    syncRedo()
     const result = restoreFiles(
       cwd,
       snapshots.flatMap((item) => item.files),
@@ -4162,6 +4179,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit("복구할 대화가 없다.")
       return
     }
+    syncRedo()
     const result = restoreFiles(cwd, restored.files)
     turnSnapshots = mergeTurnSnapshots(turnSnapshots, restored.snapshots)
     try {
@@ -4198,6 +4216,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     ].join("\n")
 
     redoStack.length = 0
+    syncRedo()
     const turnIndex = history.filter((message) => message.role === "user").length
     currentTurnFiles = new Map()
     const controller = new AbortController()

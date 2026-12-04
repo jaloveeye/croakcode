@@ -49,12 +49,12 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-04 |
-| 기준 커밋 | `df9fe71` + working tree(github App 게시, attach 원격 compact·이미지, v2 compact 실동작) |
+| 기준 커밋 | `c79b3ed` + working tree(attach SSE·승인·undo/redo) |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 721 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
+| `next` 테스트 기록 | 725 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-04 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
-| 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
+| 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
 
 ## 3. 실행 모델 / 에이전트
 
@@ -124,7 +124,7 @@
 | `serve` | `serve` | 부분 | 서버 API 항목 참고 |
 | `web` | `web` | 부분 | 자체 포함 기본 UI |
 | `acp` | `acp` | 부분~동등 | `session/request_permission`으로 셸 승인 응답, 승인 대화상자 없음 |
-| `attach` | `attach` | 부분 | `/compact`·이미지 첨부 지원, undo/redo/승인 없음 |
+| `attach` | `attach` | 부분~동등 | `/compact`·이미지·SSE 실시간 반영·TUI 승인 대화상자·`/undo`/`/redo`/`/approve` 지원. 메시지 포크·원격 세션 대화상자 세부는 없음 |
 | `tui-thread` | 있음 | `tui-thread [project] [--model] [--agent] [--prompt] [--continue\|--session] [--fork] [--dangerously-skip-permissions]` | 부분~동등 | 별도 Worker 스레드 없이 같은 TUI를 열지만 프로젝트 경로·이어가기·첫 프롬프트·자동 승인 옵션을 받는다 |
 | `upgrade` | 있음 | `upgrade [--check] [--json]` | 부분~동등 | 게이트 매니페스트 확인·캐시(1시간)·SHA-256 검증·tar 안전성 검사·원자적 교체·실패 롤백. 릴리스 설치본에서만 설치하고 Windows zip은 미지원 |
 | `uninstall` | 있음 | `uninstall [--keep-config] [--keep-data] [--binary <경로>] [--dry-run] [--force]` | 부분~동등 | 데이터·설정·캐시·상태와 설치본 실행 파일을 제거한다. `--dry-run`/`--force`/유지 옵션 지원 |
@@ -139,7 +139,7 @@
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| `/init`, `/review` | 내장 | 내장 + upstream 템플릿 | 부분~동등 | 템플릿을 `upstream`에서 import |
+| `/init`, `/review` | 내장 | 내장 + `next/templates/` 템플릿 | 동등 | — |
 | 사용자 `.md` 명령 | `.croakcode/command/**` | `.croakcode`·`.opencode` + 전역 + `opencode.json` `command` 설정(설정이 파일 명령보다 우선) | 부분~동등 | 설정 명령의 `agent`/`model`/`subtask` 실행 반영은 파일 명령과 동일 |
 | 명령 frontmatter | `agent/model/subtask` | 반영 | 부분~동등 | `model`/`agent`/`subtask` 동작 |
 | MCP 프롬프트 | `/<이름>` | `/<이름>` | 부분~동등 | 인자 매핑 정도 |
@@ -193,7 +193,7 @@
 | 마우스/선택/복사 | 있음 | SGR, 드래그 선택, OSC52 | 부분~동등 | — |
 | thinking 표시 | 스트리밍 표시 | 요약 헤더 + 펼치기 | 부분 | 스트리밍 표시 없음 |
 | 메시지 뷰어/타임라인/복사 | 대화상자·메시지 액션 | `/view`, `/timeline`, `/copy [last\|all]` — 마지막 assistant 메시지나 전체 마크다운 트랜스크립트를 클립보드로 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다 | 부분~동등 | 메시지 포크/revert 연동 차이 |
-| 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI. `/compact [초점]`은 서버 세션 명령으로 이력을 요약하고, TUI Ctrl+V 이미지는 다음 프롬프트에 file 파트로 전송한다 | 부분 | undo/redo/승인·원격 이벤트 실시간 반영 없음 |
+| 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI. `/compact [초점]`은 서버 세션 명령으로 이력을 요약하고, TUI Ctrl+V 이미지는 다음 프롬프트에 file 파트로 전송한다. SSE로 새 메시지·상태·승인 요청을 받아 TUI 승인 대화상자를 열고 `/undo`/`/redo`(파일 스냅샷 포함)를 서버 세션 명령으로 실행한다 | 부분~동등 | 메시지 포크·원격 세션 대화상자 세부 없음 |
 
 TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드·`$EDITOR` 편집·`@` 파일 경로 멘션·경량 마크다운도
 들어갔고 역할·모델·스킬·MCP·테마·공급자·세션·상태를 목록 대화상자로, 도구 승인과 워크스페이스/전역/프로젝트 단위 승인 규칙을 전용 대화상자·`/permissions`로 다룰 수 있지만, **메시지 포크/revert, 파일 내용 자동 첨부, 워크스페이스별 일반 설정**이 빠져 있어 기존 사용자가 느끼는 완성도 차이가 크다.
@@ -202,9 +202,9 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션·메시지·권한 조회/응답, health/config/path/agent/skill/models, SSE `/event`, `/file`·`/file/content`·`/file/status`, `/find`·`/find/file`·`/find/symbol`, `/provider`·`/provider/auth`·`/provider/:id/oauth/authorize·callback`·`/auth/:id` PUT/DELETE, `/tui/*`(인프로세스 제어 큐 + 이벤트 발행), v2 `/api/session`·`prompt`·`message`·`context`·`wait`·`compact`·`/api/model`·`/api/provider` | 부분~동등 | v2 세션/메시지/모델은 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션을 지원한다. `search`는 세션 id·title(저장값 또는 첫 사용자 텍스트 파생)·cwd를 대상으로 한다. `/auth` 자격 증명은 `~/.config/croak/auth.json`에 저장되고 `/provider`의 `connected`/`enabled`에 반영되며, 플러그인 `auth` 훅 OAuth/API 키·`auth.loader` 공급자 옵션과 `provider` 훅 모델도 연결했다. 모델 호출 라우팅은 여전히 게이트 단일 공급자다. TUI 제어 큐·이벤트 발행은 서버에 구현됐으나 이를 소비하는 원격 TUI 클라이언트는 없다 |
+| `serve` API | 세션·메시지·권한·이벤트·파일·공급자·TUI 제어·v2 API | 세션·메시지·권한 조회/응답, health/config/path/agent/skill/models, SSE `/event`, `/file`·`/file/content`·`/file/status`, `/find`·`/find/file`·`/find/symbol`, `/provider`·`/provider/auth`·`/provider/:id/oauth/authorize·callback`·`/auth/:id` PUT/DELETE, `/tui/*`(인프로세스 제어 큐 + 이벤트 발행), v2 `/api/session`·`prompt`·`message`·`context`·`wait`·`compact`·`/api/model`·`/api/provider` | 부분~동등 | v2 세션/메시지/모델은 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영하고 `path`/`search`/`roots`/`start` 필터와 cursor 페이지네이션을 지원한다. `search`는 세션 id·title(저장값 또는 첫 사용자 텍스트 파생)·cwd를 대상으로 한다. `/auth` 자격 증명은 `~/.config/croak/auth.json`에 저장되고 `/provider`의 `connected`/`enabled`에 반영되며, 플러그인 `auth` 훅 OAuth/API 키·`auth.loader` 공급자 옵션과 `provider` 훅 모델도 연결했다. 모델 호출 라우팅은 여전히 게이트 단일 공급자다. TUI 제어 큐·이벤트 발행은 서버에 구현됐고 attach가 SSE `/event`를 소비해 메시지·상태·승인을 실시간 반영한다 |
 | `web` | 본격 웹 UI | 자체 포함 기본 UI | 부분 | 세션·메시지·이미지 전송 중심 |
-| `attach` | 원격 전체 TUI | TUI/REPL + 원격 명령. `/compact [초점]`과 이미지 첨부를 지원한다 | 부분 | undo/redo/승인·원격 이벤트 실시간 반영 없음 |
+| `attach` | 원격 전체 TUI | TUI/REPL + 원격 명령. `/compact [초점]`·이미지 첨부·SSE 실시간 이벤트·승인·`/undo`/`/redo`를 지원한다 | 부분~동등 | 메시지 포크·원격 세션 대화상자 세부 없음 |
 | `acp` | ACP 서버 | ACP 메서드 + `session/request_permission` 셸 승인, 저장된 프로젝트 승인 규칙 자동 적용 | 부분~동등 | ACP에서 프로젝트 승인 규칙을 생성·관리하는 UI 없음 |
 | `tui-thread` | 기본 TUI 스레드 | `tui-thread` 별칭(프로젝트·이어가기·첫 프롬프트·자동 승인) | 부분~동등 | 별도 Worker 스레드 없이 같은 TUI를 연다 |
 
@@ -248,18 +248,18 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass / 0 fail | next 721 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
-| 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
+| 테스트 | 루트 179 pass / 0 fail | next 725 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
+| 소스 결합 | — | 없음. `next/templates/`의 내장 명령 템플릿 사용 | 동등 | 배포 바이너리 교체는 별도 |
 
-`next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
-`review.txt`를 import한다. 즉 **소스 수준에서 완전히 opencode를 벗어난 것은 아니다.**
+`next/`는 런타임과 소스 모두 독립적이다. `next/commands.ts`의 내장 `init`/`review` 템플릿은
+`next/templates/initialize.txt`·`review.txt`에 포함되어 `build:next`만으로 바이너리에 들어간다.
 
 ## 13. 의도적 차이와 미구현
 
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 워크스페이스별 일반 설정, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환 |
+| 단순 미구현 | 워크스페이스별 일반 설정, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, 기존 배포 바이너리 교체 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -271,7 +271,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] `run`을 완전한 비대화형 에이전트로: 세션 도구·이력·`--format json`·첨부·모델/에이전트·`--yes`
 - [x] 통합 설정 + 지시문 + 커스텀 에이전트: `AGENTS.md`/`CLAUDE.md`·`instructions`·`.md`/설정 에이전트, `opencode.json` `permission`/`command` 연결
 - [x] 공급자/모델 동등: gate 단일 공급자 범위를 명시하고 모델·추론 수준(variant)을 `/model`·`/models`·`/provider` variants로 지원
-- [x] 서버 API 동등: SSE·권한·파일/검색·공급자 조회·TUI 제어·v2 세션/모델 경로 구현. v2 세션/메시지/모델을 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영(cursor 페이지네이션), `/auth/:id` PUT/DELETE로 자격 증명 저장, `/tui/*` 제어 큐·이벤트 발행 구현. 원격 TUI 클라이언트 소비는 P1
+- [x] 서버 API 동등: SSE·권한·파일/검색·공급자 조회·TUI 제어·v2 세션/모델 경로 구현. v2 세션/메시지/모델을 upstream `SessionV2`·`SessionMessage`·`ModelV2` 형태로 투영(cursor 페이지네이션), `/auth/:id` PUT/DELETE로 자격 증명 저장, `/tui/*` 제어 큐·이벤트 발행 구현. attach가 SSE `/event`를 소비해 메시지·상태·승인을 실시간 반영
 - [x] 기본 진입 TUI: 인자 없이 `croakcode` 실행 시 TUI (TTY), 비TTY는 사용법
 
 ### P1 — 실사용 동등성
@@ -310,13 +310,15 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] CLI `upgrade`: 게이트 매니페스트 확인·캐시, SHA-256·아카이브 안전성 검증, 원자적 교체와 실패 롤백 (`next/update.ts`, `next/cli.ts`, 테스트)
 - [x] CLI: `generate`(OpenAPI 3.1 + `x-codeSamples`), `console login/logout/switch/orgs/open`(device-code·계정/조직), `tui-thread`(프로젝트·이어가기·첫 프롬프트 별칭) — `next/openapi.ts`, `next/console.ts`, `next/cli.ts`, `next/cli-parity.test.ts`
 - [x] `stats` 토큰·비용·도구·모델별 집계: assistant 메시지에 모델·토큰·비용을 남기고 `stats`/`stats --json`이 합산. cwd별 프로젝트 집계와 `--project <경로>` 필터를 지원
+- [x] 원격 attach 실시간 동등: SSE `/event` 소비로 메시지·상태·승인 요청을 반영하고, 서버 승인 요청을 TUI 승인 대화상자에 연결한다. `/permissions`·`/approve`·`/deny` REPL 명령과 `/undo`/`/redo`(서버가 redo 스택을 보관해 요청 사이에 유지)를 추가한다 (`next/attach.ts`, `next/server.ts`, `next/session.ts`, `next/cli.ts`, 테스트)
 - [x] GitHub: App 토큰 교환(`exchange_github_app_token[_with_pat]`)·결과 코멘트/PR 게시, 워크플로 `id-token: write`·`--comment` 기본값. `--create-pr`로 열린 PR을 찾거나 새로 만들고 head/base/title을 지정한다 (`next/github.ts`, `next/cli.ts`, `next/github.test.ts`, `next/cli.test.ts`)
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
 - [x] 확장: 플러그인 `auth`/`provider` 훅(CLI/서버 로그인·공급자 목록·모델 병합)과 `plugin` 설치 CLI. 공급자 모델 호출 라우팅은 남음
 
 ### P2 — 정리/배포
 
-- [ ] `next`를 실제 `croakcode` 배포로 전환, upstream 템플릿 import 제거
+- [x] upstream 템플릿 import 제거: `init`/`review` 템플릿을 `next/templates/`로 복사해 `build:next`가 `upstream/` 없이 동작한다 (`next/commands.ts`, `next/templates/`)
+- [ ] `next`를 실제 `croakcode` 배포로 전환
 - [ ] ACP 전용 승인 대화상자, 웹 UI 기능 확장, MCP 고급 기능
 
 ## 15. 다음 갱신 체크리스트
@@ -333,6 +335,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-04 | standalone-templates | `init`/`review` 내장 명령 템플릿을 `upstream/`에서 `next/templates/`로 복사해 소스 수준 upstream 의존을 없앴다. 두 템플릿은 원본과 바이트 동일하며 `build:next`가 `next/`만으로 컴파일된다(`next/commands.ts`, `next/templates/`) | `bun run test:next` 725 pass / 0 fail, `bun test ./next/commands.test.ts` 16 pass / 0 fail, `bun run build:next` 통과, vendored 템플릿 `cmp` 일치 |
+| 2026-12-04 | attach-remote-events | attach가 서버 SSE `/event`를 소비해 새 메시지·세션 상태·승인 요청을 실시간 반영한다. 서버 승인 요청은 `approve` 콜백으로 TUI 대화상자에 연결하고, 콜백이 없으면 `/permissions`·`/approve`·`/deny` REPL 명령으로 응답한다. `/undo`·`/redo`는 서버 세션 명령으로 실행하며, 서버가 `redoStacks`로 되돌리기 스택을 요청 사이에 보관해 파일 스냅샷까지 이어 간다. 성공한 실행 뒤 `session.status idle` 이벤트도 발행한다(`next/attach.ts`, `next/server.ts`, `next/session.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 725 pass / 0 fail, `bun run build:next` 통과, attach SSE 실시간·승인 콜백/수동 승인·undo/redo 테스트 통과 |
 | 2026-12-04 | attach-remote-compact-image | attach 원격 세션에서 `/compact [초점]`을 서버 세션 명령으로 실행하고, TUI Ctrl+V·`attach()` 이미지를 다음 프롬프트의 file 파트(data URL)로 전송한다. 메시지당 4개 제한·전송 실패 시 대기 복원·세션 전환 시 대기 이미지 초기화. v2 `POST /api/session/:id/compact`의 204 no-op을 실제 이력 압축으로 바꿨다(`next/attach.ts`, `next/server.ts`, 테스트) | `bun run test:next` 721 pass / 0 fail, attach compact·이미지 전송/제한·v2 compact 요약 테스트 통과 |
 | 2026-12-04 | github-app-posting | GitHub App 토큰 교환과 결과 게시를 구현한다. OIDC 토큰으로 `exchange_github_app_token[_with_pat]`을 호출하고 `github run`이 마지막 assistant 본문을 이슈 코멘트로 올리며, `--create-pr`/`--head`/`--base`/`--title`로 열린 PR을 찾거나 새 PR을 만든다. 워크플로 기본 명령은 `github run --comment`, 권한에 `id-token: write`를 넣는다(`next/github.ts`, `next/cli.ts`, `next/github.test.ts`, `next/cli.test.ts`) | `bun run test:next` 721 pass / 0 fail, github 단위 11 pass·CLI 게시 e2e 테스트 통과 |
 | 2026-12-04 | project-switch-store-close | 프로젝트 전환 시 첫 전환 뒤 이전 세션 저장소를 `closed`로 마감하도록 `launchSession`에 `onSwitchAway` 훅을 연결하고, GOAL의 프로젝트 전환·승인 단축키(`y/a/p/w/g/n`) stale 문구를 정리한다(`next/cli.ts`, `next/GOAL.md`, 테스트) | `bun run test:next` 721 pass / 0 fail, 이전 store `closed` 테스트가 수정 전 타임아웃·수정 후 통과 |

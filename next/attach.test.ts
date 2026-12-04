@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -23,6 +24,64 @@ function textGate(reply: string): Gate {
       ])
     },
   }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function textEvents(reply: string): unknown[] {
+  return [
+    { choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+  ]
+}
+
+type CapturedBody = { messages: Array<{ role: string; content: string }> }
+
+function tool(name: string, args: Record<string, unknown>, id = `call_${randomUUID()}`): unknown[] {
+  const text = JSON.stringify(args)
+  const split = Math.floor(text.length / 2)
+  return [
+    { choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: "" } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: text.slice(0, split) } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: text.slice(split) } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]
+}
+
+function permitScriptGate(handler: (index: number) => unknown[]): Gate & { bodies: CapturedBody[] } {
+  const bodies: CapturedBody[] = []
+  const keys = generateKeyPairSync("ed25519")
+  const gate: Gate = {
+    publicKey: keys.publicKey,
+    async post(route, raw) {
+      if (route === "/v1/execution-permits") {
+        const body = raw as { sid: string; rid: string; pid: string; tool: string; args: string }
+        const now = Date.now()
+        const segment = Buffer.from(
+          JSON.stringify({
+            aud: "croakcode",
+            sid: body.sid,
+            pid: body.pid,
+            rid: body.rid,
+            tool: body.tool,
+            args: body.args,
+            nonce: randomUUID(),
+            iat: now,
+            exp: now + 60_000,
+            rev: 0,
+          }),
+        ).toString("base64url")
+        const signature = sign(null, Buffer.from(segment, "ascii"), keys.privateKey).toString("base64url")
+        return new Response(JSON.stringify({ token: `${segment}.${signature}` }), {
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+      bodies.push(raw as CapturedBody)
+      return sse(handler(bodies.length - 1))
+    },
+  }
+  return Object.assign(gate, { bodies })
 }
 
 type Json = Record<string, unknown>
@@ -295,6 +354,129 @@ describe("attach", () => {
     remote.attach(Array.from({ length: 5 }, () => ({ mime: "image/png", data: png, size: 68 })))
     expect(remote.attachments()).toHaveLength(0)
     expect(lines.some((line) => line.includes("최대 4개"))).toBe(true)
+  })
+
+
+  test("SSE로 다른 클라이언트의 새 메시지를 실시간 반영한다", async () => {
+    const server = await serve()
+    const created = await newSession(server, { title: "실시간 세션" })
+    const id = created.id as string
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: id,
+      output: (line: string) => lines.push(line),
+    })
+    await remote.connected
+    lines.length = 0
+
+    const response = await request(server, `/session/${id}/message`, "POST", {
+      parts: [{ type: "text", text: "다른 창에서 보낸 말" }],
+    })
+    expect(response.status).toBe(200)
+    for (let i = 0; i < 100 && !lines.some((line) => line === "[assistant] 원격 응답"); i++) await sleep(10)
+    expect(lines).toContain("[user] 다른 창에서 보낸 말")
+    expect(lines).toContain("[assistant] 원격 응답")
+  })
+
+  test("승인 콜백으로 서버의 셸 승인을 처리한다", async () => {
+    const gate = permitScriptGate((index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('attach-approved')"] })
+        : textEvents("승인 실행 완료"),
+    )
+    const server = await serve({ gate })
+    const created = await newSession(server, { title: "승인 세션" })
+    const id = created.id as string
+    const asked: string[] = []
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: id,
+      output: (line: string) => lines.push(line),
+      approve: async (request) => {
+        asked.push(request.prompt)
+        return "once"
+      },
+    })
+    await remote.connected
+
+    const started = await request(server, `/session/${id}/prompt_async`, "POST", {
+      parts: [{ type: "text", text: "승인해서 실행해줘" }],
+    })
+    expect(started.status).toBe(204)
+    for (let i = 0; i < 200 && gate.bodies.length < 2; i++) await sleep(10)
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toContain("shell 승인 필요")
+    expect(gate.bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "attach-approved",
+    )
+    for (let i = 0; i < 100 && !lines.some((line) => line.includes("승인 실행 완료")); i++) await sleep(10)
+    expect(lines.some((line) => line.includes("승인 실행 완료"))).toBe(true)
+  })
+
+  test("/permissions 와 /approve 로 대기 중인 승인을 응답한다", async () => {
+    const gate = permitScriptGate((index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('manual-approved')"] })
+        : textEvents("수동 승인 완료"),
+    )
+    const server = await serve({ gate })
+    const created = await newSession(server, { title: "수동 승인 세션" })
+    const id = created.id as string
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: id,
+      output: (line: string) => lines.push(line),
+    })
+    await remote.connected
+
+    await request(server, `/session/${id}/prompt_async`, "POST", {
+      parts: [{ type: "text", text: "승인해서 실행해줘" }],
+    })
+    let pending: Json[] = []
+    for (let i = 0; i < 100 && pending.length === 0; i++) {
+      await sleep(10)
+      pending = (await (await request(server, `/permission?sessionID=${id}`)).json()) as Json[]
+    }
+    expect(pending).toHaveLength(1)
+    const requestID = pending[0]?.id as string
+
+    await remote.handleLine("/permissions")
+    expect(lines.some((line) => line.includes(requestID))).toBe(true)
+    await remote.handleLine(`/approve ${requestID}`)
+    for (let i = 0; i < 200 && gate.bodies.length < 2; i++) await sleep(10)
+    expect(gate.bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "manual-approved",
+    )
+    expect(lines.some((line) => line.includes("승인 완료"))).toBe(true)
+  })
+
+  test("원격 /undo 와 /redo 로 대화를 되돌리고 복구한다", async () => {
+    const server = await serve()
+    const created = await newSession(server, { title: "되돌리기 세션" })
+    const id = created.id as string
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: id,
+      output: (line: string) => lines.push(line),
+    })
+    await remote.connected
+    await remote.handleLine("첫 번째")
+    await remote.handleLine("두 번째")
+    expect((await (await request(server, `/session/${id}/message`)).json()) as Json[]).toHaveLength(4)
+
+    await remote.handleLine("/undo")
+    const undone = (await (await request(server, `/session/${id}/message`)).json()) as Json[]
+    expect(undone).toHaveLength(2)
+    expect(lines.some((line) => line.includes("되돌렸다"))).toBe(true)
+
+    await remote.handleLine("/redo")
+    const redone = (await (await request(server, `/session/${id}/message`)).json()) as Json[]
+    expect(redone).toHaveLength(4)
+    expect(lines.some((line) => line.includes("복구했다"))).toBe(true)
   })
 
   test("비TTY에서 attach CLI가 라인 REPL로 동작한다", async () => {

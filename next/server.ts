@@ -74,7 +74,7 @@ import {
 import { isThinkingMode } from "./thinking"
 import { loadTodos } from "./todo"
 import { getPrincipal, getTask, getTaskRun, listTaskAudit, listTaskGrants, listTasks, type TaskRecord } from "./tasks"
-import { SessionError, startSession, type Session } from "./session"
+import { SessionError, startSession, type RedoEntry, type Session } from "./session"
 import { WEB_HTML } from "./web"
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -543,6 +543,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       resolve: (answer: string) => void
     }
   >()
+  // /undo 뒤 /redo 를 다른 요청에서도 이어 갈 수 있게 되돌리기 스택을 서버가 보관한다.
+  const redoStacks = new Map<string, RedoEntry[]>()
   const approvalPermission = (prompt: string): string => {
     if (prompt.startsWith("shell 승인 필요")) return "shell"
     if (prompt.startsWith("MCP 도구")) return "mcp"
@@ -749,6 +751,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         modelTitle: true,
         agent,
         model,
+        redoStack: redoStacks.get(id),
+        onRedo: (entries) => {
+          if (entries.length === 0) redoStacks.delete(id)
+          else redoStacks.set(id, entries)
+        },
         ask: async (prompt) => {
           return new Promise<string>((resolve) => {
             const requestID = `per_${randomUUID().replace(/-/g, "").slice(0, 16)}`
@@ -830,6 +837,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       })
       .finally(() => {
         active.delete(id)
+        const error = lastErrors.get(id)
+        publish("session.status", {
+          sessionID: id,
+          status: { type: error ? "error" : "idle", ...(error ? { error } : {}) },
+        })
       })
     return promise
   }
@@ -1820,6 +1832,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           if (request.method === "DELETE") {
             if (active.has(id)) throw new ServerError(409, "session_busy", "실행 중인 세션은 삭제할 수 없다")
             publish("session.deleted", { sessionID: id })
+            redoStacks.delete(id)
             return respond(deleteHistory(id))
           }
         }

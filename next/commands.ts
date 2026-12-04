@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, relative } from "node:path"
-import INITIALIZE_TEMPLATE from "../upstream/packages/opencode/src/command/template/initialize.txt"
-import REVIEW_TEMPLATE from "../upstream/packages/opencode/src/command/template/review.txt"
+import INITIALIZE_TEMPLATE from "./templates/initialize.txt"
+import REVIEW_TEMPLATE from "./templates/review.txt"
 import { loadConfig, type ConfigCommand } from "./config"
 import { discoverSkills } from "./skills"
 
