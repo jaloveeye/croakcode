@@ -44,6 +44,15 @@ function fakeSession(): FakeSession {
     transcriptText() {
       return "# t1\n\n**Session ID:** ses_test\n\n---\n\n## User\n\n안녕\n\n---\n\n## Assistant\n\n마지막 assistant 응답\n"
     },
+    tasks() {
+      return []
+    },
+    taskView(id: string) {
+      return `태스크: ${id}\n상태: completed`
+    },
+    cancelTask() {
+      return true
+    },
     interrupt() {
       s.interrupts += 1
       return Promise.resolve()
@@ -1016,13 +1025,30 @@ describe("tui 대화상자", () => {
     expect(open.session.lines).toEqual(["/mcp reconnect main"])
   })
 
+  test("/tasks 대화상자는 선택한 태스크의 상태를 연다", async () => {
+    open = harness({
+      choices: {
+        tasks: {
+          items: [{ value: "tsk_1", label: "tsk_1 · explorer", description: "completed · 조사" }],
+        },
+      },
+    })
+    open.send("/tasks\r")
+    await sleep(30)
+    expect(open.frame()).toContain("tsk_1 · explorer")
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("태스크: tsk_1")
+    expect(open.session.lines).toEqual([])
+  })
+
   test("/palette 는 명령 목록을 열고 선택한 명령을 입력줄에 넣는다", async () => {
     open = harness()
     open.send("/palette\r")
     await sleep(30)
     expect(open.frame()).toContain("명령 팔레트")
     expect(open.frame()).toContain("/model — 모델과 추론 수준")
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 9; i++) {
       open.send("j")
       await sleep(10)
     }

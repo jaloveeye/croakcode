@@ -718,6 +718,7 @@ export function createTui(
     { name: "mcp", summary: "MCP 서버를 다시 연결한다" },
     { name: "providers", summary: "공급자와 로그인 상태를 본다" },
     { name: "sessions", summary: "저장된 세션을 연다" },
+    { name: "tasks", summary: "위임 태스크와 백그라운드 결과를 본다" },
     { name: "status", summary: "세션 상태를 본다" },
     { name: "theme", summary: "이 세션의 색상 테마를 고른다" },
     { name: "help", summary: "전체 명령을 본다" },
@@ -834,6 +835,18 @@ export function createTui(
           return
         }
         state.viewer = { title: `세션 ${value}`, lines: text.split("\n"), scroll: 0, diff: false }
+        schedule()
+      })
+      return
+    }
+    if (command === "/tasks") {
+      void showChoices("tasks", "태스크", (value) => {
+        const text = state.session?.taskView(value)
+        if (!text) {
+          addLog(`태스크를 찾을 수 없다: ${value}`)
+          return
+        }
+        state.viewer = { title: `태스크 ${value}`, lines: text.split("\n"), scroll: 0, diff: false }
         schedule()
       })
       return

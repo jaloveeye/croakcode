@@ -36,6 +36,15 @@ export function openDb(): Database {
     "CREATE TABLE IF NOT EXISTS messages (session_id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (session_id, seq))",
   )
   db.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL)")
+  // 위임 태스크는 세션과 별도로 남긴다. 감사 테이블에는 프롬프트·도구 인자·출력을 넣지 않는다.
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, parent_task_id TEXT, agent TEXT NOT NULL, description TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL, background INTEGER NOT NULL DEFAULT 0, depth INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT, messages TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER)",
+  )
+  db.exec("CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks (parent_session_id, created_at)")
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS task_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, task_id TEXT NOT NULL, parent_session_id TEXT NOT NULL, agent TEXT, tool TEXT, decision TEXT, error_code TEXT, created_at INTEGER NOT NULL)",
+  )
+  db.exec("CREATE INDEX IF NOT EXISTS task_audit_task_idx ON task_audit (task_id, id)")
   ensureColumn(db, "sessions", "kind", "kind TEXT NOT NULL DEFAULT 'run'")
   ensureColumn(db, "sessions", "cwd", "cwd TEXT")
   ensureColumn(db, "sessions", "created_at", "created_at INTEGER NOT NULL DEFAULT 0")

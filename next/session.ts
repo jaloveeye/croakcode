@@ -89,6 +89,16 @@ import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
 import { loadHistory, listHistory } from "./store"
 import {
+  createTask,
+  finishTask,
+  getTask,
+  listTaskAudit,
+  listTasks,
+  recordTaskAudit,
+  restartTask,
+  type TaskRecord,
+} from "./tasks"
+import {
   emptyPlugins,
   loadPlugins,
   pluginAuthProviders,
@@ -602,7 +612,7 @@ export const SESSION_TOOLS: unknown[] = [
     type: "function",
     function: {
       name: "task",
-      description: `하위 에이전트에게 작업을 위임하고 최종 텍스트만 돌려받는다(역할이 허용할 때, 최대 ${MAX_DELEGATION_DEPTH}단계). 하위 에이전트는 부모와 자기 역할의 공통 도구만 쓰고, 게이트·정책을 다시 통과한다.`,
+      description: `하위 에이전트에게 작업을 위임하고 최종 텍스트만 돌려받는다(역할이 허용할 때, 최대 ${MAX_DELEGATION_DEPTH}단계). 하위 에이전트는 부모와 자기 역할의 공통 도구만 쓰고, 게이트·정책을 다시 통과한다. task_id로 같은 하위 세션을 이어가고, background=true로 비동기 실행할 수 있다.`,
       parameters: {
         type: "object",
         properties: {
@@ -613,6 +623,15 @@ export const SESSION_TOOLS: unknown[] = [
             description: `사용할 역할: ${listAgents()
               .map((agent) => agent.name)
               .join(", ")}`,
+          },
+          task_id: {
+            type: "string",
+            description:
+              "이미 만든 태스크를 이어갈 때만 쓴다. 같은 하위 세션의 대화를 유지한 채 새 prompt를 수행한다.",
+          },
+          background: {
+            type: "boolean",
+            description: "true면 하위 에이전트를 비동기로 실행하고 즉시 running 태스크를 돌려준다.",
           },
         },
         required: ["description", "prompt", "subagent_type"],
@@ -672,7 +691,7 @@ export type SessionChoice = {
   description?: string
   current?: boolean
 }
-export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions"
+export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions" | "tasks"
 export type SessionChoices = { items: SessionChoice[]; note?: string }
 
 export type Session = {
@@ -702,6 +721,12 @@ export type Session = {
   lastAssistantText(): string | null
   /** 현재 대화를 복사하기 좋은 마크다운 트랜스크립트로 만든다. */
   transcriptText(): string
+  /** 이 세션에서 만든 위임 태스크 목록(최신순). */
+  tasks(): TaskRecord[]
+  /** 태스크 하나의 상태·결과·감사를 읽기 좋은 텍스트로 만든다. */
+  taskView(id: string): string | null
+  /** 실행 중인 태스크를 취소한다. 이미 끝났거나 없으면 false. */
+  cancelTask(id: string): boolean
 }
 
 type LineQueue = {
@@ -798,6 +823,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let currentTurnFiles: Map<string, FileSnapshot> | null = null
   // 진행 중인 모델 요청. /abort·원격 중단·ACP cancel 이 즉시 취소한다.
   let activeAbort: AbortController | null = null
+  // 실행 중인 위임 태스크. /tasks cancel 과 세션 종료가 하위 실행을 즉시 취소한다.
+  const taskControllers = new Map<string, AbortController>()
+  // 끝난 백그라운드 태스크의 결과를 다음 모델 턴의 시스템 프롬프트에 한 번 알린다.
+  const pendingTaskNotices: string[] = []
+  const backgroundTasks = new Set<Promise<void>>()
   let current: InboundMessage | null = null
   let todos: Todo[] = []
   let skills: Skill[] | null = null
@@ -1160,12 +1190,33 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const executeTool = (agent: AgentDefinition, depth: number) => async (call: Call): Promise<string> => {
+  /** 하위 태스크에서 실행한 도구 결정을 감사 테이블에 남긴다(프롬프트·인자·출력 제외). */
+  const auditChildTool = (
+    taskId: string | undefined,
+    eventType: "tool.allowed" | "tool.denied" | "tool.asked",
+    tool: string,
+    decision: "allow" | "deny" | "ask",
+    errorCode?: string,
+  ): void => {
+    if (!taskId) return
+    recordTaskAudit({
+      eventType,
+      taskId,
+      parentSessionId: inbox.info.id,
+      tool,
+      decision,
+      errorCode,
+    })
+  }
+
+  const executeTool = (agent: AgentDefinition, depth: number, taskId?: string) => async (call: Call): Promise<string> => {
     const name = call.function.name
     if (!agentAllows(agent, name)) {
+      auditChildTool(taskId, "tool.denied", name, "deny", "agent_denied")
       return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
     }
     if (depth > 0 && SESSION_ONLY_TOOLS.includes(name)) {
+      auditChildTool(taskId, "tool.denied", name, "deny", "session_only")
       return `오류: 하위 에이전트는 ${name} 도구를 쓸 수 없다`
     }
     let args: Record<string, unknown>
@@ -1176,23 +1227,33 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     const mcpTool = mcp.tools.find((tool) => tool.exposedName === name)
     if (mcpTool) {
-      if (!agentAllows(agent, "mcp")) return `오류: '${agent.name}' 역할은 MCP 도구를 쓸 수 없다`
+      if (!agentAllows(agent, "mcp")) {
+        auditChildTool(taskId, "tool.denied", name, "deny", "agent_denied")
+        return `오류: '${agent.name}' 역할은 MCP 도구를 쓸 수 없다`
+      }
       if (hasPolicyDeny(inbox.info.id, "mcp") || hasPolicyDeny(inbox.info.id, name)) {
+        auditChildTool(taskId, "tool.denied", name, "deny", "policy")
         return `오류: 로컬 정책이 ${name} 도구를 금지한다`
       }
       if (!args || typeof args !== "object" || Array.isArray(args)) {
         return "오류: 도구 인자가 객체가 아니다"
       }
       const decision = permissionFor("mcp", args) ?? permissionFor(name, args)
-      if (decision === "deny") return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      if (decision === "deny") {
+        auditChildTool(taskId, "tool.denied", name, "deny", "permission")
+        return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      }
       if (decision === "ask" || (decision === null && agent.ask.includes("mcp"))) {
+        auditChildTool(taskId, "tool.asked", name, "ask")
         const answer = await askUser(
           `MCP 도구 '${mcpTool.exposedName}'(${mcpTool.server})를 실행할까?\n계속하려면 yes, 거부하려면 no:`,
         )
         if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+          auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 MCP 도구 ${mcpTool.exposedName} 실행을 거부했다`
         }
       }
+      auditChildTool(taskId, "tool.allowed", name, "allow")
       try {
         const text = await mcp.call(name, args)
         const clamped = clampOutput(text)
@@ -1205,15 +1266,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     // shell 은 실행 형식이 달라 자체 승인 문구를 쓰고, plan/question 은 도구 자체가 질문한다.
     if (name !== "shell" && name !== "plan" && name !== "question") {
       const decision = permissionFor(name, args)
-      if (decision === "deny") return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      if (decision === "deny") {
+        auditChildTool(taskId, "tool.denied", name, "deny", "permission")
+        return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      }
       if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
+        auditChildTool(taskId, "tool.asked", name, "ask")
         const answer = await askUser(
           `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
         )
         if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+          auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 ${name} 도구 실행을 거부했다`
         }
       }
+      auditChildTool(taskId, "tool.allowed", name, "allow")
     }
     if (name === "plan") {
       if (agent.name !== "planner" || depth > 0) return "오류: plan 도구는 planner 역할에서만 쓸 수 있다"
@@ -1355,7 +1422,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return overviewTool(args.path, args.depth)
     }
     if (name === "task") {
-      return await taskTool(args, agent, depth)
+      return await taskTool(args, agent, depth, taskId)
     }
     if (name === "ListAgents") {
       const peers = listPeers()
@@ -1385,7 +1452,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await grepTool(args.pattern, args.include, args.path)
     }
     if (name === "shell") {
-      return await shellTool(args.command, args.args, agent, call.id)
+      return await shellTool(args.command, args.args, agent, call.id, taskId)
     }
     if (name === "apply_patch") {
       return await applyPatchTool(args.patchText)
@@ -1394,14 +1461,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   /** 플러그인 훅을 먼저 통과시킨 뒤 내장 도구를 실행한다. */
-  const runTool = (agent: AgentDefinition, depth: number) => async (call: Call): Promise<string> => {
+  const runTool = (agent: AgentDefinition, depth: number, taskId?: string) => async (call: Call): Promise<string> => {
     const name = call.function.name
     const pluginTool = plugins.tools[name]
     if (!agentAllows(agent, name)) {
+      auditChildTool(taskId, "tool.denied", name, "deny", "agent_denied")
       return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
     }
     if (pluginTool) {
-      if (hasPolicyDeny(inbox.info.id, name)) return `오류: 로컬 정책이 ${name} 도구를 금지한다`
+      if (hasPolicyDeny(inbox.info.id, name)) {
+        auditChildTool(taskId, "tool.denied", name, "deny", "policy")
+        return `오류: 로컬 정책이 ${name} 도구를 금지한다`
+      }
       let args: Record<string, unknown>
       try {
         const parsed = JSON.parse(call.function.arguments) as unknown
@@ -1411,13 +1482,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return "오류: 도구 인자가 JSON이 아니다"
       }
       const decision = permissionFor(name, args)
-      if (decision === "deny") return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      if (decision === "deny") {
+        auditChildTool(taskId, "tool.denied", name, "deny", "permission")
+        return `오류: 설정 권한이 ${name} 도구를 금지한다`
+      }
       if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
+        auditChildTool(taskId, "tool.asked", name, "ask")
         const answer = await askUser(`도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`)
         if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+          auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 ${name} 도구 실행을 거부했다`
         }
       }
+      auditChildTool(taskId, "tool.allowed", name, "allow")
       const before = await runToolBefore(plugins, { tool: name, sessionID: inbox.info.id, callID: call.id }, args)
       if (before.error) return before.error
       let result: string
@@ -1439,13 +1516,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
               patterns: request.patterns ?? [],
               metadata: request.metadata ?? {},
             })
-            if (decision === "deny") throw new Error("플러그인이 권한 요청을 거부했다")
+            if (decision === "deny") {
+              auditChildTool(taskId, "tool.denied", name, "deny", "plugin")
+              throw new Error("플러그인이 권한 요청을 거부했다")
+            }
             if (decision === "allow") return
+            auditChildTool(taskId, "tool.asked", name, "ask")
             const answer = await askUser(
               `플러그인 도구 '${name}'가 ${request.permission ?? "edit"} 권한을 요청한다.\n` +
                 `${target}\n계속하려면 yes, 거부하려면 no:`,
             )
             if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+              auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
               throw new Error("사용자가 플러그인 도구 실행을 거부했다")
             }
           },
@@ -1481,7 +1563,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         call = { ...call, function: { ...call.function, arguments: JSON.stringify(hookArgs) } }
       }
     }
-    const result = await executeTool(agent, depth)(call)
+    const result = await executeTool(agent, depth, taskId)(call)
     return await runToolAfter(
       plugins,
       { tool: name, sessionID: inbox.info.id, callID: call.id, args: hookArgs ?? {} },
@@ -1777,8 +1859,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     rawArgs: unknown,
     agent: AgentDefinition,
     callID?: string,
+    taskId?: string,
   ): Promise<string> => {
-    if (hasPolicyDeny(inbox.info.id, "shell")) return "오류: 로컬 정책이 shell 도구를 금지한다"
+    if (hasPolicyDeny(inbox.info.id, "shell")) {
+      auditChildTool(taskId, "tool.denied", "shell", "deny", "policy")
+      return "오류: 로컬 정책이 shell 도구를 금지한다"
+    }
     let request: ReturnType<typeof validateShellRequest>
     try {
       request = validateShellRequest(rawCommand, rawArgs)
@@ -1787,12 +1873,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     const [command, ...args] = request.argv
     const decision = permissionFor("shell", { command, args })
-    if (decision === "deny") return "오류: 설정 권한이 shell 도구를 금지한다"
+    if (decision === "deny") {
+      auditChildTool(taskId, "tool.denied", "shell", "deny", "permission")
+      return "오류: 설정 권한이 shell 도구를 금지한다"
+    }
     // allow 는 허용목록 밖 명령도 승인 없이 실행한다. ask/에이전트 ask 는 허용목록도 다시 묻는다.
     const needsApproval =
       decision === "allow" ? false : decision === "ask" ? true : !request.allowlisted || wantsAsk(agent, "shell")
     // 승인 전에는 게이트 permit 을 만들지 않는다. 거부된 명령이 서명 permit 을 남기면 안 된다.
     if (needsApproval) {
+      auditChildTool(taskId, "tool.asked", "shell", "ask")
       let answer: string
       try {
         answer = await askUser(
@@ -1808,8 +1898,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const value = answer.trim().toLowerCase()
       const approved =
         value === "y" || value === "yes" || value === "예" || value === "응" || value === "실행" || value === "승인"
-      if (!approved) return "오류: shell 실행이 승인되지 않았다"
+      if (!approved) {
+        auditChildTool(taskId, "tool.denied", "shell", "deny", "user_rejected")
+        return "오류: shell 실행이 승인되지 않았다"
+      }
     }
+    auditChildTool(taskId, "tool.allowed", "shell", "allow")
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
@@ -1886,7 +1980,185 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return `할 일 ${next.length}개를 저장했다. 완료 ${summary.done}개, 진행 중 ${summary.active}개.\n${JSON.stringify(next, null, 2)}`
   }
 
-  const taskTool = async (args: Record<string, unknown>, parent: AgentDefinition, depth: number): Promise<string> => {
+  const taskStamp = (value: number | null): string => {
+    if (!value) return "-"
+    const date = new Date(value)
+    return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 19).replace("T", " ") : "-"
+  }
+
+  const taskOutput = (
+    id: string,
+    agent: string,
+    state: "completed" | "failed" | "cancelled",
+    text: string,
+  ): string =>
+    `<task agent="${agent}" state="${state}" id="${id}">\n<task_result>\n${text}\n</task_result>\n</task>`
+
+  const backgroundTaskOutput = (id: string): string =>
+    [
+      `<task id="${id}" state="running">`,
+      "<summary>백그라운드 작업을 시작했다</summary>",
+      "<task_result>",
+      "백그라운드에서 실행 중이다. 끝나면 자동으로 알린다. 진행 상황을 폴링하지 말고,",
+      "겹치지 않는 작업만 계속하거나 할 일이 없으면 멈춰라.",
+      "</task_result>",
+      "</task>",
+    ].join("\n")
+
+  const formatTaskLine = (task: TaskRecord): string => {
+    const background = task.background ? " · 백그라운드" : ""
+    return `- ${task.id} [${task.status}] ${task.agent} · ${task.description} · ${taskStamp(task.createdAt)}${background}`
+  }
+
+  const formatTaskView = (task: TaskRecord): string => {
+    const lines = [
+      `태스크: ${task.id}`,
+      `상태: ${task.status} · 에이전트: ${task.agent} · 깊이: ${task.depth}/${MAX_DELEGATION_DEPTH}${task.background ? " · 백그라운드" : ""}`,
+      `설명: ${task.description}`,
+      `시작: ${taskStamp(task.createdAt)} · 갱신: ${taskStamp(task.updatedAt)} · 종료: ${taskStamp(task.endedAt)}`,
+    ]
+    if (task.parentTaskId) lines.push(`상위 태스크: ${task.parentTaskId}`)
+    if (task.result) lines.push("", "결과:", task.result)
+    if (task.error) lines.push("", "오류:", task.error)
+    const audit = listTaskAudit(task.id)
+    if (audit.length > 0) {
+      lines.push("", "감사:")
+      for (const event of audit) {
+        const facts = [
+          event.tool ? `tool=${event.tool}` : "",
+          event.decision ? `decision=${event.decision}` : "",
+          event.errorCode ? `error=${event.errorCode}` : "",
+          event.agent ? `agent=${event.agent}` : "",
+        ].filter(Boolean)
+        lines.push(`- ${taskStamp(event.createdAt)} ${event.eventType}${facts.length > 0 ? ` (${facts.join(", ")})` : ""}`)
+      }
+    }
+    return lines.join("\n")
+  }
+
+  const taskForThisSession = (id: string): TaskRecord | null => {
+    const task = getTask(id)
+    if (!task || task.parentSessionId !== inbox.info.id) return null
+    return task
+  }
+
+  const cancelTaskById = (id: string): "cancelled" | "not_running" | "not_found" => {
+    const task = taskForThisSession(id)
+    if (!task) return "not_found"
+    if (task.status !== "running") return "not_running"
+    const controller = taskControllers.get(task.id)
+    if (controller) {
+      controller.abort()
+      return "cancelled"
+    }
+    // 다른 프로세스가 남긴 running 행은 여기서 끝낼 수 없다. 이 프로세스에서는 종료로 표시한다.
+    try {
+      finishTask(task.id, "cancelled", { error: "사용자가 취소했다" })
+      recordTaskAudit({
+        eventType: "run.aborted",
+        taskId: task.id,
+        parentSessionId: inbox.info.id,
+        agent: task.agent,
+        errorCode: "cancelled",
+      })
+    } catch {
+      // 기록 실패는 취소 결과를 막지 않는다
+    }
+    return "cancelled"
+  }
+
+  const notifyBackgroundTask = (task: TaskRecord, state: "completed" | "failed" | "cancelled", text: string): void => {
+    const firstLine = text.split("\n")[0]?.slice(0, 160) || "(결과 없음)"
+    const label = state === "completed" ? "완료" : state === "cancelled" ? "취소" : "실패"
+    pendingTaskNotices.push(
+      `- ${task.id} [${state}] ${task.agent}: ${task.description}\n${text.slice(0, 2000)}`,
+    )
+    if (pendingTaskNotices.length > 10) pendingTaskNotices.shift()
+    try {
+      emit(`(백그라운드 ${label}) ${task.agent}: ${firstLine}`)
+      if (state === "completed") emit(`(백그라운드 결과) ${task.id} — /tasks show ${task.id}`)
+    } catch {
+      // 세션이 닫힌 뒤 완료된 백그라운드 태스크의 알림은 무시한다
+    }
+  }
+
+  const runDelegatedTask = async (
+    task: TaskRecord,
+    child: AgentDefinition,
+    childSystem: string,
+    childTools: unknown[],
+    depth: number,
+    parentSignal: AbortSignal | undefined,
+  ): Promise<{ state: "completed"; text: string } | { state: "failed" | "cancelled"; reason: string }> => {
+    const controller = new AbortController()
+    taskControllers.set(task.id, controller)
+    const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal
+    recordTaskAudit({
+      eventType: "run.started",
+      taskId: task.id,
+      parentSessionId: inbox.info.id,
+      agent: child.name,
+    })
+    try {
+      // 이어가는 태스크는 이전 대화(시스템 제외)를 유지하고 새 prompt만 덧붙인다.
+      const prior = (task.messages ?? []).filter((message) => message.role !== "system")
+      const result = await chatTurn(
+        getGate(),
+        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        [{ role: "system", content: childSystem }, ...prior, { role: "user", content: task.prompt }],
+        childTools,
+        runTool(child, depth + 1, task.id),
+        CHILD_MAX_ROUNDS,
+        undefined,
+        undefined,
+        pluginContext(child),
+        (call) => call.function.name === "task",
+        signal,
+      )
+      const text = result.text.trim()
+      try {
+        finishTask(task.id, "completed", { result: text, messages: result.messages })
+      } catch {
+        // 결과 저장 실패가 이미 끝난 실행을 되돌리지는 않는다
+      }
+      recordTaskAudit({
+        eventType: "run.ended",
+        taskId: task.id,
+        parentSessionId: inbox.info.id,
+        agent: child.name,
+      })
+      return { state: "completed", text }
+    } catch (error) {
+      const aborted = controller.signal.aborted || signal.aborted || (error as Error)?.name === "AbortError"
+      const reason = aborted
+        ? "사용자가 취소했다"
+        : error instanceof SafeError
+          ? error.code
+          : ((error as Error).message ?? "오류")
+      try {
+        finishTask(task.id, aborted ? "cancelled" : "failed", { error: reason })
+      } catch {
+        // 상태 기록 실패가 실행 결과를 막지 않는다
+      }
+      recordTaskAudit({
+        eventType: aborted ? "run.aborted" : "run.ended",
+        taskId: task.id,
+        parentSessionId: inbox.info.id,
+        agent: child.name,
+        errorCode: aborted ? "cancelled" : "task_failed",
+      })
+      return { state: aborted ? "cancelled" : "failed", reason }
+    } finally {
+      taskControllers.delete(task.id)
+    }
+  }
+
+  const taskTool = async (
+    args: Record<string, unknown>,
+    parent: AgentDefinition,
+    depth: number,
+    parentTaskId?: string,
+  ): Promise<string> => {
     if (!canDelegate(parent, depth)) {
       return `오류: '${parent.name}' 역할은 이 깊이(${depth})에서 task를 쓸 수 없다(최대 ${MAX_DELEGATION_DEPTH}단계)`
     }
@@ -1905,6 +2177,22 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       typeof args.description === "string" && args.description.trim()
         ? args.description.trim().slice(0, 120)
         : prompt.split("\n")[0]?.slice(0, 60) || "위임 작업"
+    const taskId = typeof args.task_id === "string" ? args.task_id.trim() : ""
+    const background = args.background === true
+
+    // task_id는 이 세션이 만든 같은 역할의 태스크만 이어갈 수 있다(다른 세션 탈취 방지).
+    let existing: TaskRecord | null = null
+    if (taskId) {
+      existing = getTask(taskId)
+      if (!existing) return `오류: task_id를 찾을 수 없다: ${taskId}`
+      if (existing.parentSessionId !== inbox.info.id) {
+        return `오류: task_id ${taskId} 는 이 세션의 태스크가 아니다`
+      }
+      if (existing.agent !== child.name) {
+        return `오류: task_id ${taskId} 는 ${existing.agent} 태스크다. subagent_type=${child.name} 로 이어갈 수 없다`
+      }
+      if (existing.status === "running") return `오류: 태스크 ${taskId} 는 이미 실행 중이다`
+    }
 
     // 부모와 자식 역할의 공통 도구만 넘긴다. 권한은 넓어질 수 없고 좁아지기만 한다.
     const parentTools = new Set(agentTools(parent, depth, false).map(toolName))
@@ -1913,40 +2201,90 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       child.prompt,
       "",
       `[위임 컨텍스트] 상위 에이전트 '${parent.name}'가 이 작업을 위임했다. 깊이 ${depth + 1}/${MAX_DELEGATION_DEPTH}.`,
+      existing
+        ? "같은 하위 세션의 이전 대화를 이어간다. 이전 결과를 재사용하고 새 prompt에만 집중하라."
+        : "새 하위 세션이다.",
       "사용 가능한 도구만 쓰고, 게이트 승인과 사용자 정책을 우회하지 마라. 최종 결과 텍스트만 돌려줘라.",
       skillPrompt(),
       projectInstructions,
     ].join("\n")
 
-    emit(`(위임) ${child.name}: ${description}`)
-    inbox.setStatus("busy")
-    syncStatus("busy")
+    let task: TaskRecord
     try {
-      const result = await chatTurn(
-        getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
-        [
-          { role: "system", content: childSystem },
-          { role: "user", content: prompt },
-        ],
+      if (existing) {
+        restartTask(existing.id, {
+          description,
+          prompt,
+          background,
+          messages: existing.messages,
+        })
+        task = {
+          ...existing,
+          description,
+          prompt,
+          background,
+          status: "running",
+          result: null,
+          error: null,
+          updatedAt: Date.now(),
+          endedAt: null,
+        }
+      } else {
+        task = createTask({
+          parentSessionId: inbox.info.id,
+          parentTaskId: parentTaskId ?? null,
+          agent: child.name,
+          description,
+          prompt,
+          background,
+          depth: depth + 1,
+        })
+      }
+    } catch (error) {
+      return `오류: 태스크를 저장하지 못했다: ${(error as Error).message}`
+    }
+
+    const verb = existing ? "위임 재개" : background ? "백그라운드 위임" : "위임"
+    emit(`(${verb}) ${child.name}: ${description}`)
+    if (!background) {
+      inbox.setStatus("busy")
+      syncStatus("busy")
+      const result = await runDelegatedTask(
+        task,
+        child,
+        childSystem,
         childTools,
-        runTool(child, depth + 1),
-        CHILD_MAX_ROUNDS,
-        undefined,
-        undefined,
-        pluginContext(child),
-        (call) => call.function.name === "task",
+        depth,
         activeAbort?.signal,
       )
-      const text = result.text.trim()
-      const firstLine = text.split("\n")[0]?.slice(0, 120) || "(결과 없음)"
-      emit(`(위임 완료) ${child.name}: ${firstLine}`)
-      return `<task agent="${child.name}" state="completed">\n<task_result>\n${text}\n</task_result>\n</task>`
-    } catch (error) {
-      const reason = error instanceof SafeError ? error.code : ((error as Error).message ?? "오류")
-      emit(`(위임 실패) ${child.name}: ${reason}`)
-      return `오류: 하위 에이전트(${child.name}) 실행 실패: ${reason}`
+      if (result.state === "completed") {
+        const firstLine = result.text.split("\n")[0]?.slice(0, 120) || "(결과 없음)"
+        emit(`(위임 완료) ${child.name}: ${firstLine}`)
+        return taskOutput(task.id, child.name, "completed", result.text)
+      }
+      if (result.state === "cancelled") {
+        emit(`(위임 취소) ${child.name}: ${result.reason}`)
+        return `오류: 하위 에이전트(${child.name}) 작업이 취소되었다: ${result.reason}`
+      }
+      emit(`(위임 실패) ${child.name}: ${result.reason}`)
+      return `오류: 하위 에이전트(${child.name}) 실행 실패: ${result.reason}`
     }
+
+    // 백그라운드는 부모 턴을 막지 않는다. 세션 종료 시 shutdown이 컨트롤러를 취소한다.
+    const running = (async () => {
+      const result = await runDelegatedTask(task, child, childSystem, childTools, depth, undefined)
+      const latest = getTask(task.id) ?? task
+      if (result.state === "completed") notifyBackgroundTask(latest, "completed", result.text)
+      else notifyBackgroundTask(latest, result.state, result.reason)
+      syncStatus()
+    })()
+    backgroundTasks.add(running)
+    void running
+      .catch(() => {
+        // runDelegatedTask가 상태를 남기므로 알림/동기화 실패는 백그라운드 실행을 되돌리지 않는다.
+      })
+      .finally(() => backgroundTasks.delete(running))
+    return backgroundTaskOutput(task.id)
   }
 
   const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<boolean> => {
@@ -1972,12 +2310,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           : { role: "user" as const, content: text },
       )
       // 시스템 프롬프트는 매 턴 현재 역할로 새로 넣고, 이력에는 남기지 않는다.
+      // 끝난 백그라운드 태스크 결과는 다음 턴에 한 번만 알린다.
+      const notices = pendingTaskNotices.splice(0)
+      const taskNotice =
+        notices.length > 0 ? `\n\n[백그라운드 태스크 알림]\n${notices.join("\n")}` : ""
       const conversation = history.filter((message) => message.role !== "system")
       const before = conversation.length
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
-        [{ role: "system", content: activeAgent.prompt + skillPrompt() + projectInstructions }, ...conversation, user],
+        [{ role: "system", content: activeAgent.prompt + skillPrompt() + projectInstructions + taskNotice }, ...conversation, user],
         agentTools(activeAgent, 0),
         runTool(activeAgent, 0),
         8,
@@ -2576,6 +2918,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         note: "litellm-head를 고르면 게이트 로그인을 시작한다. 플러그인 공급자는 표시만 한다.",
       }
     }
+    if (kind === "tasks") {
+      const rows = listTasks(inbox.info.id, 50)
+      const items = rows.map((task) => ({
+        value: task.id,
+        label: `${task.id} · ${task.agent}`,
+        description: `${task.status} · ${task.description}${task.background ? " · 백그라운드" : ""}`,
+        current: task.status === "running",
+      }))
+      return {
+        items,
+        note: items.length === 0 ? "위임 태스크가 없다." : "선택하면 태스크 상태·결과·감사를 본다.",
+      }
+    }
     if (kind === "sessions") {
       const rows = listHistory(50)
       const items = rows.map((row) => {
@@ -2755,6 +3110,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       pendingQuestion = null
       resolve("")
     }
+    // 진행 중인 모델 요청과 백그라운드 위임을 취소하고, 잠깐만 정리를 기다린다.
+    activeAbort?.abort()
+    for (const controller of taskControllers.values()) controller.abort()
+    if (backgroundTasks.size > 0) {
+      await Promise.race([
+        Promise.allSettled([...backgroundTasks]),
+        new Promise((resolve) => setTimeout(resolve, 2_000)),
+      ])
+    }
     lineQueue?.close()
     saveHeld(heldName, held)
     await runEvent(plugins, { type: "session.deleted", properties: { info: { id: inbox.info.id } } })
@@ -2773,6 +3137,46 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const summary = todoSummary(todos)
     emit(`할 일: ${summary.done}/${summary.total} 완료${summary.active > 0 ? `, 진행 ${summary.active}` : ""}`)
     emitBlock(renderTodos(todos).join("\n"))
+  }
+
+  const tasksCommand = (argText: string): void => {
+    const [action, id] = argText.split(/\s+/u).filter(Boolean)
+    if (!action || action === "list") {
+      const tasks = listTasks(inbox.info.id, 50)
+      if (tasks.length === 0) {
+        emit("위임 태스크가 없다. 모델이 task 도구로 하위 에이전트를 실행하면 여기에 쌓인다.")
+        return
+      }
+      const running = tasks.filter((task) => task.status === "running").length
+      emit(`태스크 ${tasks.length}개${running > 0 ? ` (실행 중 ${running})` : ""}`)
+      emitBlock(tasks.map(formatTaskLine).join("\n"))
+      return
+    }
+    if (action === "show") {
+      if (!id) {
+        emit("사용법: /tasks show <id>")
+        return
+      }
+      const task = taskForThisSession(id)
+      if (!task) {
+        emit(`오류: 이 세션의 태스크가 아니다: ${id}`)
+        return
+      }
+      emitBlock(formatTaskView(task))
+      return
+    }
+    if (action === "cancel") {
+      if (!id) {
+        emit("사용법: /tasks cancel <id>")
+        return
+      }
+      const result = cancelTaskById(id)
+      if (result === "cancelled") emit(`태스크 취소: ${id}`)
+      else if (result === "not_running") emit(`오류: 태스크 ${id} 는 실행 중이 아니다`)
+      else emit(`오류: 이 세션의 태스크가 아니다: ${id}`)
+      return
+    }
+    emit("사용법: /tasks [list|show <id>|cancel <id>]")
   }
 
   const pluginsCommand = (): void => {
@@ -3471,6 +3875,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("모델: /model [별칭] [수준] — 게이트 모델 목록에서 모델과 추론 수준을 고른다")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
+        emit("위임: /tasks [list|show <id>|cancel <id>] — 영속 태스크 상태·결과·감사, 백그라운드 취소")
         emit("스킬: /skills [이름] — 설치된 스킬 보기, /<스킬명> [인자...] — 스킬 지침으로 대화")
         emit("명령: /commands — /init, /review, 사용자 명령, 스킬, MCP 프롬프트 목록을 본다")
         emit("확장: /plugins — 로드한 플러그인과 도구, 건너뛴 프로젝트 플러그인을 본다")
@@ -3536,6 +3941,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "todos":
         todosCommand()
+        return
+      case "tasks":
+        tasksCommand(argText)
         return
       case "skills":
         skillsCommand(argText)
@@ -3692,6 +4100,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     historyView,
     lastAssistantText,
     transcriptText,
+    tasks: () => listTasks(inbox.info.id, 50),
+    taskView(id: string) {
+      const task = taskForThisSession(id)
+      return task ? formatTaskView(task) : null
+    },
+    cancelTask(id: string) {
+      return cancelTaskById(id) === "cancelled"
+    },
   }
 
   emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound} 에이전트: ${activeAgent.name}`)

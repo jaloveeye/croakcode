@@ -2380,7 +2380,7 @@ describe("task delegation", () => {
     expect(childTools).not.toContain("ListAgents")
     expect(childTools).not.toContain("SendMessage")
     const toolResult = bodies[2]?.messages.find((message) => message.role === "tool")
-    expect(toolResult?.content).toContain("<task agent=\"explorer\" state=\"completed\">")
+    expect(toolResult?.content).toContain("<task agent=\"explorer\" state=\"completed\" id=\"tsk_")
     expect(toolResult?.content).toContain("탐색 결과")
   })
 
@@ -2510,6 +2510,180 @@ describe("task delegation", () => {
     const toolsLine = output.split("\n").findLast((line) => line.startsWith("이 역할의 도구:")) ?? ""
     expect(toolsLine).toContain("write")
     expect(toolsLine).not.toContain("task")
+  })
+
+  test("완료한 태스크는 결과와 감사 이벤트를 영속화한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) {
+        return tool("task", { description: "감사 대상", prompt: "조사해", subagent_type: "explorer" })
+      }
+      if (index === 1) {
+        return tool("glob", { pattern: "secret-needle-*" }, "call_glob")
+      }
+      if (index === 2) return textEvents("감사 결과")
+      return textEvents("통합 완료")
+    })
+    const session = await openWith("delegate-persist", out, { gate })
+
+    await session.handleLine("조사해")
+
+    const tasks = session.tasks()
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0]?.status).toBe("completed")
+    expect(tasks[0]?.agent).toBe("explorer")
+    expect(tasks[0]?.result).toBe("감사 결과")
+    expect(tasks[0]?.endedAt).not.toBeNull()
+    const view = session.taskView(tasks[0]!.id) ?? ""
+    expect(view).toContain("결과:")
+    expect(view).toContain("감사 결과")
+    expect(view).toContain("run.started")
+    expect(view).toContain("run.ended")
+    expect(view).toContain("tool.allowed")
+    expect(view).toContain("tool=glob")
+    // 감사 테이블에는 도구 인자를 남기지 않는다(AU-INV-3).
+    expect(view).not.toContain("secret-needle")
+
+    out.length = 0
+    await session.handleLine("/tasks")
+    expect(out.join("")).toContain(tasks[0]!.id)
+    expect(out.join("")).toContain("completed")
+  })
+
+  test("task_id 로 같은 하위 세션의 대화를 이어간다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) {
+        return tool("task", { description: "첫 조사", prompt: "첫 작업", subagent_type: "explorer" })
+      }
+      if (index === 1) return textEvents("첫 결과")
+      if (index === 2) {
+        const toolMessage = [...body.messages].reverse().find((message) => message.role === "tool")
+        const id = /<task [^>]*id="([^"]+)"/.exec(String(toolMessage?.content ?? ""))?.[1]
+        expect(id).toBeTruthy()
+        return tool("task", {
+          task_id: id,
+          description: "이어 조사",
+          prompt: "이어 작업",
+          subagent_type: "explorer",
+        })
+      }
+      if (index === 3) return textEvents("이어 결과")
+      return textEvents("완료")
+    })
+    const session = await openWith("delegate-resume", [], { gate })
+
+    await session.handleLine("이어서 조사해")
+
+    const tasks = session.tasks()
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0]?.status).toBe("completed")
+    expect(tasks[0]?.result).toBe("이어 결과")
+    const resumed = bodies[3]?.messages ?? []
+    expect(resumed.filter((message) => message.role === "user").map((message) => message.content)).toEqual([
+      "첫 작업",
+      "이어 작업",
+    ])
+    expect(resumed.some((message) => message.role === "assistant" && message.content === "첫 결과")).toBe(true)
+    expect(session.transcript().join("\n")).toContain("(위임 재개) explorer: 이어 조사")
+  })
+
+  test("백그라운드 완료 결과를 다음 턴 시스템 프롬프트에 한 번 알린다", async () => {
+    const bodies: CapturedBody[] = []
+    let parentCalls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        bodies.push(body)
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          await sleep(20)
+          return sse(textEvents("백그라운드 결과"))
+        }
+        parentCalls += 1
+        if (parentCalls === 1) {
+          return sse(
+            tool("task", {
+              description: "뒤 작업",
+              prompt: "백그라운드로 조사해",
+              subagent_type: "explorer",
+              background: true,
+            }),
+          )
+        }
+        return sse(textEvents("알림 확인"))
+      },
+    }
+    const session = await openWith("delegate-background", [], { gate })
+
+    await session.handleLine("백그라운드로 조사해")
+    for (let i = 0; i < 50 && session.tasks()[0]?.status === "running"; i += 1) await sleep(20)
+    expect(session.tasks()[0]?.status).toBe("completed")
+    expect(session.transcript().join("\n")).toContain("(백그라운드 완료) explorer: 백그라운드 결과")
+
+    bodies.length = 0
+    await session.handleLine("계속")
+    const system = String(bodies[0]?.messages[0]?.content ?? "")
+    expect(system).toContain("[백그라운드 태스크 알림]")
+    expect(system).toContain("백그라운드 결과")
+
+    // 알림은 한 번만 주입한다.
+    bodies.length = 0
+    await session.handleLine("또 계속")
+    expect(String(bodies[0]?.messages[0]?.content ?? "")).not.toContain("[백그라운드 태스크 알림]")
+  })
+
+  test("실행 중인 백그라운드 태스크를 /tasks cancel 로 취소하고 감사에 남긴다", async () => {
+    let parentCalls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw, _identity, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          return await new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => resolve(sse(textEvents("늦은 결과"))), 500)
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer)
+                reject(new DOMException("aborted", "AbortError"))
+              },
+              { once: true },
+            )
+          })
+        }
+        parentCalls += 1
+        if (parentCalls === 1) {
+          return sse(
+            tool("task", {
+              description: "긴 작업",
+              prompt: "오래 걸려",
+              subagent_type: "explorer",
+              background: true,
+            }),
+          )
+        }
+        return sse(textEvents("시작함"))
+      },
+    }
+    const session = await openWith("delegate-cancel", [], { gate })
+
+    await session.handleLine("오래 걸리는 작업을 맡겨")
+    const task = session.tasks()[0]
+    expect(task?.status).toBe("running")
+    await session.handleLine(`/tasks cancel ${task!.id}`)
+    for (let i = 0; i < 50 && session.tasks()[0]?.status === "running"; i += 1) await sleep(20)
+
+    expect(session.tasks()[0]?.status).toBe("cancelled")
+    expect(session.transcript().join("\n")).toContain(`태스크 취소: ${task!.id}`)
+    const view = session.taskView(task!.id) ?? ""
+    expect(view).toContain("run.aborted")
+    expect(view).toContain("cancelled")
   })
 })
 

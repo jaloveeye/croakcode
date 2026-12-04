@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-04 |
-| 기준 커밋 | `e88297f` |
+| 기준 커밋 | `e88297f` + 미커밋 작업 트리(위임 Phase 4) |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 658 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
+| `next` 테스트 기록 | 663 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-04 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -64,7 +64,7 @@
 | 비대화형 `run` | 메시지·도구·세션·포맷·첨부·모델·에이전트·권한 옵션을 갖춘 완전한 에이전트 실행 | 프롬프트를 세션 에이전트로 실행하고 `--format text\|json`, `--attach`, `--agent`, `--model`, `--yes` 지원. 기존 `run <file> [prompt]`는 파일 요약 모드로 유지 | 부분~동등 | 권한 규칙 세밀도·MCP/플러그인 옵션 차이 |
 | 대화형 세션 | 풀 TUI + 서버/세션 코어 | 자체 TUI + 자체 세션 루프 | 부분 | TUI·세션 코어가 별도 구현이라 세부 동작 차이 |
 | 에이전트 역할 | `opencode.json`/`.croakcode/agent/*.md` 커스텀 정의 | 내장 12개 + `.croakcode`/`.opencode`의 `agent(s)/*.md` frontmatter와 `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
-| 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | 한 턴 동기 위임, 깊이 3, 최대 4 병렬 | 부분 | 장기 실행·감사·재개·취소·백그라운드 없음 |
+| 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | `tasks`·`task_audit` 영속, `task_id` 재개, 백그라운드 실행, `/tasks` 상태·결과·감사·취소, 깊이 3, 최대 4 병렬 | 부분~동등 | 업스트림 `TaskPromptOps` 산출물(deliverable) 위임, permit nonce/principal 기반 감사, 원격 취소 없음 |
 | `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현 | 부분 | 세부 정책·UI 차이 |
 | 프로젝트 지시문 | `AGENTS.md`, `CLAUDE.md`, `config.instructions` 로드 | cwd→루트 `AGENTS.md`/`CLAUDE.md` + 전역 + `instructions` 추가 파일을 시스템 프롬프트에 연결 | 부분~동등 | 조건부/중첩 규칙 우선순위 없음 |
 | 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider, `contextLimit`(`252K`/`1M`), `compaction` 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 모델 라우팅·다중 provider 설정은 아직 분리 |
@@ -82,7 +82,7 @@
 | `apply_patch` | upstream 형식 | 동일 형식·다중 파일·permit | 부분 | cwd 밖·대용량 제한 |
 | `glob` / `grep` | ripgrep 기반 범용 | cwd 한정, grep은 대소문자 무시 부분 문자열 | 부분 | 정규식·복잡한 include/탐색 범위 제한 |
 | `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성 | 부분~동등 | 세밀한 영속 승인 규칙/대화상자 없음 |
-| `task` | 영속·감사·백그라운드 위임 | 동기 위임 | 부분 | 장기 태스크·감사·취소 |
+| `task` | 영속·감사·백그라운드 위임 | 영속 태스크·`task_id` 재개·백그라운드·`/tasks` 취소·도구 결정 감사 | 부분~동등 | 산출물(deliverable) 위임·permit/principal 감사·원격 취소 |
 | `todowrite` | todo 도구 | 세션별 JSON, `/todos` | 부분 | 영속·표시는 충분, 모델/서버 연동 차이 |
 | `skill` | 스킬 도구 + 슬래시 명령 | 스킬 도구 + `/skills` + `/<스킬명>` 실행 | 동등 | — |
 | `lsp` | 다중 서버 | 확장자·설정·루트 자동 감지, 세션 재사용 | 부분~동등 | 일부 서버/기능 차이 |
@@ -147,6 +147,7 @@
 | 인증 | `/login`, `/logout`, `/whoami` | 동일 | 동등 | gate 한정 |
 | 모델/에이전트 | `/model`, `/agents` | 동일 | 부분~동등 | 모델 변형·공급자 전환 없음 |
 | 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 + `/context` 런타임 맥락 한도/압축 비율, `/title [제목]` | 부분 | 세션 항목의 깊이 차이 |
+| 위임 태스크 | 없음 | `/tasks [list\|show <id>\|cancel <id>]` — 영속 상태·결과·감사 조회, 실행 중 백그라운드 취소 | 신규 | 산출물(deliverable) 위임·원격 취소 없음 |
 | 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound` | 신규 | 기존에 없던 기능 |
 
 슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하고 첫 사용자 턴 뒤 모델이 제목을 요약하고 실패하면 첫 메시지로 대체하지만, 워크스페이스·전용 승인 대화상자·공급자 전환의 깊이는 아직 따라오지 않았다.
@@ -176,7 +177,7 @@
 |---|---|---|---|---|
 | 풀스크린 UI | 성숙한 TUI | 자체 TUI | 부분 | 레이아웃·상태 표시 단순 |
 | 마크다운 렌더링 | 마크다운 + 구문 강조 | 여러 줄 응답 분리, 제목/굵게/인라인 코드/링크/인용/목록/구분선 렌더링, 코드 펜스 안 키워드·문자열·숫자·주석 단순 강조(`next/tui.ts`, 테스트) | 부분 | 표·중첩 목록·언어별 정밀 구문 강조 없음 |
-| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 메시지 포크/revert·공급자 전환(로그인만) 없음 |
+| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/tasks`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/tasks`는 이 세션의 위임 태스크 상태·결과·감사를 열며, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 메시지 포크/revert·공급자 전환(로그인만) 없음 |
 | 파일 멘션 `@` | 파일 컨텍스트 첨부 | 입력 중 `@질의`로 파일 경로 후보를 최대 6개 보여 주고 방향키·Tab/Enter로 삽입, Esc로 취소(`next/tui.ts`, 테스트) | 부분 | 삽입은 경로 텍스트만이며 파일 내용 자동 첨부·디렉터리 확장·라인 범위는 없음 |
 | 에디터 컨텍스트 | 열린 파일/선택 영역 전달 | 없음 | 없음 | IDE 연동 대화 컨텍스트 없음 |
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
@@ -220,7 +221,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 사용자 승인 뒤 permit | 부분 | 일반 도구 승인 UI·세밀한 영속 규칙 없음 |
 | 프로젝트 신뢰 옵트인 | 있음 | MCP/LSP/plugin trust env | 부분~동등 | — |
 | 경로/비밀/네트워크 차단 | 있음 | cwd·비밀 경로·사설망·symlink 차단 | 동등 이상 | 안전 측면은 강화 |
-| 감사/관측 | 위임 감사 포함 | 경량 task만 | 부분 | 위임 감사·영속 태스크 없음 |
+| 감사/관측 | 위임 감사 포함 | `tasks`·`task_audit` 영속. 실행 시작/종료/취소와 하위 도구 allow/deny/ask 결정을 기록하며 프롬프트·도구 인자·출력은 저장하지 않는다(AU-INV-3) | 부분~동등 | 실행 주체(principal)·permit nonce·정책 출처 감사 없음 |
 | console/org | 있음 | device-code 로그인·계정 파일·조직 조회/전환/열기/로그아웃 | 부분~동등 | 업스트림 DB 대신 `console.json`, 다중 계정 동시 갱신 캐시 없음 |
 
 보안은 오히려 `next/`가 더 보수적인 부분이 있다. 반면 **승인 UX**는 기존 대비 부족하고, 다중 공급자는 게이트 단일 공급자로 의도적으로 범위를 좁혔다.
@@ -247,7 +248,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass / 0 fail | next 658 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
+| 테스트 | 루트 179 pass / 0 fail | next 663 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -258,7 +259,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환 |
+| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환, 위임 산출물(deliverable)·permit/principal 감사·원격 태스크 취소 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -288,7 +289,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] TUI 명령 팔레트: `/palette`·Ctrl+G로 명령 목록을 열고 선택한 명령을 입력줄에 채운다 (`next/tui.ts`, `next/tui-config.ts`, 테스트)
 - [x] TUI 공급자·세션·상태 대화상자: `/providers`(게이트 로그인·자격 증명 상태), `/sessions`(저장 세션 타임라인 뷰어), `/status`(세션·토큰·비용·MCP·LSP·수정 파일)를 읽기 전용 대화상자로 연다 (`next/tui.ts`, `next/session.ts`, 테스트)
 - [x] TUI 메시지 액션: `/copy [last|all]`로 마지막 assistant 메시지나 전체 마크다운 트랜스크립트를 클립보드에 복사하고, `messages_copy`/`session_copy` 키바인드와 팔레트 항목을 추가한다. 세션은 `lastAssistantText()`·`transcriptText()`를 제공하고 비TUI `/copy`는 본문을 출력한다 (`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트)
-- [ ] 위임 Phase 4: 영속 태스크, 감사, 취소, 백그라운드
+- [x] 위임 Phase 4: `tasks`/`task_audit` 영속, `task_id` 재개, 백그라운드 실행과 완료 알림, `/tasks cancel`, 하위 도구 allow/deny/ask 감사(프롬프트·인자·출력 미저장) — `next/tasks.ts`, `next/store.ts`, `next/session.ts`, `next/session.test.ts`
+- [ ] 위임 Phase 4 후속: 업스트림 `TaskPromptOps` 산출물(deliverable) 위임, permit nonce/principal 감사, 원격 태스크 취소
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
 - [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
 - [x] CLI `uninstall`: 데이터·설정·캐시·상태와 설치본 실행 파일을 제거하고 `--keep-config`/`--keep-data`/`--dry-run`/`--force`를 지원한다 (`next/uninstall.ts`, `next/cli.ts`, 테스트)
@@ -318,6 +320,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-04 | task-phase4 | 위임 Phase 4: `tasks`·`task_audit` 테이블과 `next/tasks.ts`로 태스크·대화·결과를 영속화하고, `task_id`로 같은 세션·같은 역할의 하위 대화를 재개한다. `background: true`는 부모 턴을 막지 않고 실행하며 완료·실패·취소 결과를 다음 턴 시스템 프롬프트에 한 번 알린다. `/tasks [list\|show <id>\|cancel <id>]`와 TUI `/tasks` 대화상자·팔레트를 추가하고, 세션 종료·`/abort`가 실행 중 태스크를 취소한다. 하위 도구 allow/deny/ask 결정을 감사하되 프롬프트·도구 인자·출력은 저장하지 않는다(AU-INV-3). `next/tasks.ts`, `next/store.ts`, `next/session.ts`, `next/tui.ts`, 테스트 | `bun run test:next` 663 pass / 0 fail, `bun run build:next` 통과, 태스크 영속·감사·`task_id` 재개·백그라운드 완료 알림/1회 주입·`/tasks cancel`·TUI `/tasks` 대화상자 테스트 통과 |
 | 2026-12-03 | e2e-tui-width | E2E PTY 크기를 120x40으로 고정한다. 기본 80열에서는 attach 세션 헤더의 세션 id가 잘려 `attach 세션 헤더` 검사가 상시 실패했다(`next/e2e-tui.py`) | `bun run test:e2e-tui` 전체 통과 |
 | 2026-12-04 | `e88297f` | 업스트림에만 있던 CLI 3개를 연결한다. `generate`는 serve API의 OpenAPI 3.1 문서와 `x-codeSamples`를 출력하고(`next/openapi.ts`), `console`은 device-code 로그인·계정 저장(0600)·조직 조회/전환/열기/로그아웃(`next/console.ts`), `tui-thread`는 프로젝트 경로·`--continue/--session/--fork`·첫 프롬프트·`--dangerously-skip-permissions`를 받는 TUI 별칭이고, 명령이 아닌 첫 인자도 업스트림 `$0 [project]`처럼 기본 TUI 경로로 전달된다. `session`/`resume`에도 `--prompt`와 자동 승인 옵션을 추가했다(`next/cli.ts`, `next/session.ts`, 테스트) | `bun run test:next` 658 pass / 0 fail, `bun run test` 179 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `generate` 문서/코드샘플·`console` 로그인→조직 전환/열기/로그아웃·`tui-thread` 도움말/검증 테스트 통과 |
 | 2026-12-04 | tui-copy | TUI 메시지 복사 액션: `/copy`(기본 전체), `/copy last`(마지막 assistant), `/copy all`을 클립보드로 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)와 팔레트 항목을 추가한다. 세션은 마크다운 헤더·메시지 순번·도구 호출을 포함한 `transcriptText()`와 `lastAssistantText()`를 공급하며, 비TUI `/copy`는 같은 본문을 출력한다(`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트) | `bun run test:next` 652 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `/copy` 기본/last/all·잘못된 인자·키바인드·세션 트랜스크립트 테스트 통과 |
