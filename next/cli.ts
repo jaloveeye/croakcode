@@ -87,8 +87,14 @@ import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, sniffImageMime, type ImageAttachment 
 import {
   GITHUB_WORKFLOW_FILE,
   GithubError,
+  createGithubComment,
+  createGithubPullRequest,
+  getGithubDefaultBranch,
+  githubEventContext,
   githubPrompt,
   githubWorkflow,
+  resolveGithubToken,
+  type GithubEventContext,
 } from "./github"
 import { createPlugTask } from "./plugin-install"
 import { commandArguments } from "./commands"
@@ -156,7 +162,10 @@ const USAGE = `사용법: croakcode-next [project] [options]
                              GitHub Actions 코멘트 워크플로를 만든다
     run [--event <JSON|파일>] [--event-name <이름>] [--prompt <문장>]
         [--mentions <목록>] [--agent <역할>] [--model <별칭>] [--dry-run]
-                             /croak·/oc·/opencode 코멘트 이벤트를 에이전트 프롬프트로 실행한다
+        [--comment] [--create-pr] [--head <브랜치>] [--base <브랜치>] [--title <제목>]
+        [--use-github-token|--token <OIDC|PAT>]
+                             /croak·/oc·/opencode 코멘트 이벤트를 에이전트 프롬프트로 실행하고
+                             App 토큰으로 결과 댓글/PR을 게시한다
   providers list|login|logout
                             공급자 자격 증명을 조회·로그인·로그아웃한다 (별칭: auth)
     list [--format table|json]  자격 증명 파일·환경 변수·로그인 상태
@@ -692,6 +701,7 @@ async function commandSession(argv: string[]): Promise<void> {
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
       onTitle: (title) => store.setTitle(title),
+      onSwitchAway: () => store.setStatus("closed"),
       prompt,
       approveShell,
       forceTui,
@@ -2852,6 +2862,14 @@ function gitRoot(cwd: string): string {
   return root
 }
 
+function gitBranch(cwd: string): string {
+  const result = runExternal(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
+  if (result.code !== 0) fail("not_git_repo", "PR 을 만들려면 git 저장소 안에서 실행해야 한다")
+  const branch = result.stdout.trim()
+  if (!branch || branch === "HEAD") fail("github_branch_required", "PR 을 만들 현재 브랜치를 찾을 수 없다. --head 로 지정하라")
+  return branch
+}
+
 function parsePrNumber(raw: string): number {
   const match = /(?:^#?|\/pull\/)(\d+)\/?$/.exec(raw)
   if (!match) fail("usage", "PR 번호가 필요하다")
@@ -3043,6 +3061,13 @@ async function commandGithubRun(argv: string[]): Promise<void> {
   let model: string | undefined
   let agent: string | undefined
   let dryRun = false
+  let comment = false
+  let createPr = false
+  let useGithubToken = false
+  let exchangeToken: string | undefined
+  let head: string | undefined
+  let base: string | undefined
+  let title: string | undefined
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string
     if (arg === "--event") {
@@ -3079,6 +3104,40 @@ async function commandGithubRun(argv: string[]): Promise<void> {
       agent = argv[i + 1] ?? ""
       if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
       i++
+    } else if (arg === "--comment") {
+      comment = true
+    } else if (arg === "--create-pr") {
+      createPr = true
+    } else if (arg === "--use-github-token") {
+      useGithubToken = true
+    } else if (arg === "--token") {
+      exchangeToken = argv[i + 1] ?? ""
+      if (!exchangeToken.trim()) fail("usage", "--token 뒤에 교환 토큰이 필요하다")
+      i++
+    } else if (arg.startsWith("--token=")) {
+      exchangeToken = arg.slice("--token=".length)
+      if (!exchangeToken.trim()) fail("usage", "--token 뒤에 교환 토큰이 필요하다")
+    } else if (arg === "--head") {
+      head = argv[i + 1] ?? ""
+      if (!head.trim()) fail("usage", "--head 뒤에 브랜치 이름이 필요하다")
+      i++
+    } else if (arg.startsWith("--head=")) {
+      head = arg.slice("--head=".length)
+      if (!head.trim()) fail("usage", "--head 뒤에 브랜치 이름이 필요하다")
+    } else if (arg === "--base") {
+      base = argv[i + 1] ?? ""
+      if (!base.trim()) fail("usage", "--base 뒤에 브랜치 이름이 필요하다")
+      i++
+    } else if (arg.startsWith("--base=")) {
+      base = arg.slice("--base=".length)
+      if (!base.trim()) fail("usage", "--base 뒤에 브랜치 이름이 필요하다")
+    } else if (arg === "--title") {
+      title = argv[i + 1] ?? ""
+      if (!title.trim()) fail("usage", "--title 뒤에 PR 제목이 필요하다")
+      i++
+    } else if (arg.startsWith("--title=")) {
+      title = arg.slice("--title=".length)
+      if (!title.trim()) fail("usage", "--title 뒤에 PR 제목이 필요하다")
     } else if (arg === "--dry-run") {
       dryRun = true
     } else {
@@ -3119,6 +3178,16 @@ async function commandGithubRun(argv: string[]): Promise<void> {
     process.stdout.write(userPrompt + "\n")
     return
   }
+  let context: GithubEventContext | null = null
+  if (comment || createPr) {
+    try {
+      context = githubEventContext(name, payload)
+    } catch (error) {
+      if (error instanceof GithubError) fail(error.code, error.message)
+      throw error
+    }
+    if (comment && !context.issueNumber) fail("github_issue_required", "이 이벤트에는 댓글을 달 이슈/PR 번호가 없다")
+  }
   const input = new PassThrough()
   const session = await startSession({
     name: `github-${process.pid}`,
@@ -3128,10 +3197,52 @@ async function commandGithubRun(argv: string[]): Promise<void> {
     input,
     output: process.stdout,
   })
+  let response = ""
   try {
     await session.handleLine(userPrompt)
+    response = session.lastAssistantText()?.trim() ?? ""
   } finally {
     await session.interrupt()
+  }
+  if (!context) return
+  let token: string
+  try {
+    token = (
+      await resolveGithubToken({
+        useGithubToken,
+        token: exchangeToken,
+        owner: context.owner,
+        repo: context.repo,
+      })
+    ).token
+  } catch (error) {
+    if (error instanceof GithubError) fail(error.code, error.message)
+    throw error
+  }
+  const rest = { token, owner: context.owner, repo: context.repo }
+  const body = response || "(응답 본문이 없다)"
+  try {
+    if (comment && context.issueNumber) {
+      const posted = await createGithubComment({ ...rest, issueNumber: context.issueNumber, body })
+      process.stdout.write(`댓글을 게시했다: ${posted.html_url ?? posted.id}\n`)
+    }
+    if (createPr) {
+      const headBranch = head?.trim() || gitBranch(process.cwd())
+      const baseBranch = base?.trim() || context.baseRef || (await getGithubDefaultBranch(rest))
+      if (headBranch === baseBranch) fail("github_branch_invalid", "PR head 와 base 브랜치가 같다")
+      const prTitle = title?.trim() || response.split("\n").find((line) => line.trim())?.trim() || body
+      const number = await createGithubPullRequest({
+        ...rest,
+        head: headBranch,
+        base: baseBranch,
+        title: prTitle.slice(0, 120),
+        body,
+      })
+      process.stdout.write(`PR #${number} 를 게시했다\n`)
+    }
+  } catch (error) {
+    if (error instanceof GithubError) fail(error.code, error.message)
+    throw error
   }
 }
 
@@ -3234,6 +3345,8 @@ type LaunchOptions = {
   prompt?: string
   /** `--dangerously-skip-permissions`: 도구 승인 질문을 자동 승인한다. */
   approveShell?: boolean
+  /** 프로젝트 전환으로 현재 실행을 떠날 때 호출된다. 이전 저장소를 닫는 데 쓴다. */
+  onSwitchAway?: () => void
   forceTui: boolean
   forceNoTui: boolean
 }
@@ -3327,6 +3440,8 @@ async function launchSession(options: LaunchOptions): Promise<void> {
       if (!switched) return
       owned?.setStatus("closed")
       owned?.close()
+      // 첫 전환에서는 호출자가 넘긴 원래 저장소를 닫는다. 이후 전환은 위 owned가 맡는다.
+      current.onSwitchAway?.()
       let agent = current.agent
       try {
         agent = resolveAgent(current.agent, switched).name
@@ -3346,6 +3461,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
         onReplace: (messages) => store.replace(messages),
         onAgent: (next) => store.setAgent(next),
         onTitle: (title) => store.setTitle(title),
+        onSwitchAway: undefined,
         title: undefined,
         prompt: undefined,
       }
@@ -3494,6 +3610,7 @@ async function commandResume(argv: string[]): Promise<void> {
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
       onTitle: (title) => store.setTitle(title),
+      onSwitchAway: () => store.setStatus("closed"),
       title: target.title ?? undefined,
       prompt,
       approveShell,

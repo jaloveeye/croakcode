@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { createHistoryStore, createStore } from "./store"
+import { registerProject } from "./project"
 import type { Message } from "./chat"
 
 const ENTRY = join(import.meta.dir, "cli.ts")
@@ -125,9 +126,16 @@ type Mode =
   | "modelAlt"
 
 let lastPermit = { tool: "", argsHash: "", calls: 0 }
+let githubPosting = {
+  exchangeAuth: "",
+  exchangeBody: null as Record<string, unknown> | null,
+  comments: [] as string[],
+  prs: [] as Array<Record<string, unknown>>,
+}
 
 function startServer(mode: Mode): void {
   lastPermit = { tool: "", argsHash: "", calls: 0 }
+  githubPosting = { exchangeAuth: "", exchangeBody: null, comments: [], prs: [] }
   const state = { toolCallId: "", toolArgsHash: "", sawTool: false, permitCalls: 0 }
   server = Bun.serve({
     port: 0,
@@ -300,6 +308,24 @@ function startServer(mode: Mode): void {
       if (url.pathname === "/api/share/test/data" || url.pathname === "/share/test") {
         return Response.json(SHARE_DATA)
       }
+      if (url.pathname === "/exchange_github_app_token_with_pat" && req.method === "POST") {
+        githubPosting.exchangeAuth = req.headers.get("authorization") ?? ""
+        githubPosting.exchangeBody = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        return Response.json({ token: "app-token" })
+      }
+      if (url.pathname === "/repos/acme/widgets/issues/7/comments" && req.method === "POST") {
+        const body = (await req.json()) as { body?: string }
+        githubPosting.comments.push(String(body.body ?? ""))
+        return Response.json({ id: 99, html_url: "https://github.com/acme/widgets/issues/7#issuecomment-99" })
+      }
+      if (url.pathname === "/repos/acme/widgets/pulls" && req.method === "GET") {
+        return Response.json([])
+      }
+      if (url.pathname === "/repos/acme/widgets/pulls" && req.method === "POST") {
+        const body = (await req.json()) as Record<string, unknown>
+        githubPosting.prs.push(body)
+        return Response.json({ number: 43 })
+      }
       return new Response("not found", { status: 404 })
     },
   })
@@ -385,6 +411,38 @@ async function runCli(
 
 function openSessions(workspace: string): Database {
   return new Database(join(workspace, ".data", "croakcode-next", "sessions.db"))
+}
+
+type SessionRow = { id: string; status: string; cwd: string }
+
+function sessionRows(workspace: string): SessionRow[] {
+  const db = openSessions(workspace)
+  try {
+    return db.query("SELECT id, status, cwd FROM sessions ORDER BY created_at").all() as SessionRow[]
+  } finally {
+    db.close()
+  }
+}
+
+async function waitForRows(workspace: string, predicate: (rows: SessionRow[]) => boolean): Promise<SessionRow[]> {
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    const rows = sessionRows(workspace)
+    if (predicate(rows)) return rows
+    await Bun.sleep(25)
+  }
+  throw new Error(`세션 상태를 기다리다 시간이 초과됐다: ${JSON.stringify(sessionRows(workspace))}`)
+}
+
+function seedProject(workspace: string, directory: string): { id: string; worktree: string } {
+  const prevData = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = join(workspace, ".data")
+  try {
+    return registerProject(directory)
+  } finally {
+    if (prevData === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = prevData
+  }
 }
 
 /** 이력 DB 에 run 세션 하나를 심는다. */
@@ -1337,6 +1395,83 @@ exit 1
     ])
     expect(issues.code).toBe(0)
     expect(issues.stdout.trim()).toBe("이 이슈를 요약하라")
+  })
+
+  test("프로젝트를 전환하면 이전 세션 저장소를 closed 로 마감한다", async () => {
+    const workspace = makeWorkspace()
+    const target = makeWorkspace()
+    const project = seedProject(workspace, target)
+    const proc = Bun.spawn([binPath, "session", "--no-tui", "--name", "switch-status"], {
+      cwd: workspace,
+      env: makeEnv(workspace),
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const stdout = new Response(proc.stdout).text()
+    const stderr = new Response(proc.stderr).text()
+    try {
+      const initial = await waitForRows(workspace, (rows) => rows.some((row) => row.status === "running"))
+      const source = initial.find((row) => row.status === "running") as SessionRow
+      proc.stdin.write(`/projects switch ${project.id}\n`)
+      await proc.stdin.flush()
+      const rows = await waitForRows(
+        workspace,
+        (next) =>
+          next.some((row) => row.id === source.id && row.status === "closed") &&
+          next.some((row) => row.id !== source.id && row.status === "running"),
+      )
+      expect(rows.find((row) => row.id === source.id)?.status).toBe("closed")
+      expect(rows.find((row) => row.id !== source.id)?.cwd).toBe(target)
+    } finally {
+      proc.stdin.end()
+      await proc.exited
+      await Promise.all([stdout, stderr])
+    }
+  })
+
+  test("github run 은 App 토큰을 교환해 결과 댓글과 PR을 게시한다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const event = JSON.stringify({
+        repository: { full_name: "acme/widgets" },
+        issue: { number: 7 },
+        sender: { login: "octo" },
+        comment: { body: "/croak README.md 를 읽어라" },
+      })
+      const run = await runCli(
+        workspace,
+        [
+          "github",
+          "run",
+          "--event",
+          event,
+          "--event-name",
+          "issue_comment",
+          "--comment",
+          "--create-pr",
+          "--head",
+          "feature",
+          "--base",
+          "main",
+          "--token",
+          "github_pat_test",
+        ],
+        { env: { GITHUB_API_URL: baseUrl } },
+      )
+      expect(run.code).toBe(0)
+      expect(run.stdout).toContain(KOREAN_REPLY)
+      expect(run.stdout).toContain("PR #43")
+      expect(githubPosting.exchangeAuth).toBe("Bearer github_pat_test")
+      expect(githubPosting.exchangeBody).toEqual({ owner: "acme", repo: "widgets" })
+      expect(githubPosting.comments).toHaveLength(1)
+      expect(githubPosting.comments[0]).toContain(KOREAN_REPLY)
+      expect(githubPosting.prs).toHaveLength(1)
+      expect(githubPosting.prs[0]).toMatchObject({ head: "feature", base: "main" })
+    } finally {
+      stopServer()
+    }
   })
 
   test("session delete 는 next 세션을 지우고 legacy 세션은 거부한다", async () => {

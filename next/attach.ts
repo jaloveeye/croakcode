@@ -1,4 +1,4 @@
-import type { ImageAttachment } from "./image"
+import { MAX_ATTACHMENTS, describeImage, imageDataUrl, type ImageAttachment } from "./image"
 import type { Session } from "./session"
 import type { Status } from "./tui"
 
@@ -101,6 +101,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
   let busy = false
   let closed = false
   let announced = false
+  let pendingImages: ImageAttachment[] = []
   let seen = new Set<string>()
   let lastList: RemoteInfo[] = []
   let resolveStop!: () => void
@@ -256,6 +257,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     currentStatus = {}
     announced = false
     seen = new Set<string>()
+    pendingImages = []
     remote.id = next.id
     remote.name = next.title?.trim() || next.slug || next.id
     notifyStatus()
@@ -361,10 +363,11 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       "  /agent [역할]          에이전트 조회·변경",
       "  /status                세션 상태",
       "  /abort                 진행 중인 응답 중단",
+      "  /compact [초점]        이전 대화를 요약하고 최근 두 턴만 남긴다",
       "  /dir                   서버 작업 디렉터리",
       "  /help                  이 도움말",
       "  /quit                  연결 종료",
-      "그 밖의 입력은 프롬프트로 보낸다. 이미지·undo/redo/compact는 원격에서 지원하지 않는다.",
+      "그 밖의 입력은 프롬프트로 보낸다. 이미지는 다음 메시지에 함께 전송된다.",
     ]) {
       emit(line)
     }
@@ -460,6 +463,9 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
         await call(`/session/${encodeURIComponent(info.id)}/abort`, { method: "POST" })
         emit("(중단 요청)")
         return
+      case "compact":
+        await sendPrompt(`/compact${argument ? ` ${argument}` : ""}`, false)
+        return
       case "dir":
         if (info?.directory) emit(info.directory)
         else emit("(서버가 작업 디렉터리를 보고하지 않았다)")
@@ -469,16 +475,27 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     }
   }
 
-  async function sendPrompt(text: string): Promise<void> {
+  async function sendPrompt(text: string, withImages = true): Promise<void> {
     if (!info) throw new AttachError("session_missing", "세션이 선택되지 않았다")
     if (busy) {
       emit("(이미 응답을 기다리는 중이다)")
       return
     }
+    const images = withImages ? pendingImages : []
+    if (withImages) pendingImages = []
     busy = true
     notifyStatus()
     try {
-      const body: Record<string, unknown> = { parts: [{ type: "text", text }] }
+      const parts: Array<Record<string, unknown>> = [{ type: "text", text }]
+      for (const image of images) {
+        parts.push({
+          type: "file",
+          mime: image.mime,
+          ...(image.filename ? { filename: image.filename } : {}),
+          url: imageDataUrl(image),
+        })
+      }
+      const body: Record<string, unknown> = { parts }
       if (activeAgent) body.agent = activeAgent
       if (activeModel) body.model = activeModel
       await call(`/session/${encodeURIComponent(info.id)}/message`, {
@@ -487,6 +504,9 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
         body: JSON.stringify(body),
       })
       await loadHistory()
+    } catch (error) {
+      if (images.length > 0) pendingImages = [...images, ...pendingImages]
+      throw error
     } finally {
       busy = false
       notifyStatus()
@@ -529,9 +549,15 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     },
     handleLine,
     attach(images: ImageAttachment[]) {
-      if (images.length > 0) emit("(원격 세션은 이미지 첨부를 지원하지 않는다)")
+      if (images.length === 0) return
+      if (pendingImages.length + images.length > MAX_ATTACHMENTS) {
+        emit(`(이미지는 한 메시지에 최대 ${MAX_ATTACHMENTS}개까지 붙일 수 있다)`)
+        return
+      }
+      pendingImages.push(...images)
+      for (const image of images) emit(`[이미지 첨부] ${describeImage(image)}`)
     },
-    attachments: () => [],
+    attachments: () => [...pendingImages],
     transcript: () => [...lines],
     get closed() {
       return closed

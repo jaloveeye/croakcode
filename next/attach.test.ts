@@ -237,6 +237,66 @@ describe("attach", () => {
     expect(remote.info()?.title).toBe("보호된 세션")
   })
 
+  test("원격에서 /compact 로 이력을 요약한다", async () => {
+    const server = await serve()
+    const created = await newSession(server, { title: "압축 세션" })
+    const id = created.id as string
+    for (const text of ["첫 번째", "두 번째", "세 번째"]) {
+      const response = await request(server, `/session/${id}/message`, "POST", {
+        parts: [{ type: "text", text }],
+      })
+      expect(response.status).toBe(200)
+    }
+
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: id,
+      output: (line: string) => lines.push(line),
+    })
+    await remote.handleLine("/compact 파일 변경")
+    const history = (await (await request(server, `/session/${id}/message`)).json()) as Array<{
+      parts?: Array<{ type?: string; text?: string }>
+    }>
+    const userTexts = history
+      .flatMap((item) => item.parts ?? [])
+      .filter((part) => part.type === "text")
+      .map((part) => part.text ?? "")
+    expect(userTexts.some((text) => text.startsWith("[이전 대화 요약]"))).toBe(true)
+    expect(lines.some((line) => line.startsWith("[user] [이전 대화 요약]"))).toBe(true)
+  })
+
+  test("원격 세션에 이미지를 첨부해 다음 프롬프트로 보낸다", async () => {
+    const server = await serve()
+    const created = await newSession(server, { title: "이미지 세션" })
+    const id = created.id as string
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: id,
+      output: (line: string) => lines.push(line),
+    })
+
+    remote.attach([{ mime: "image/png", data: png, size: 68, filename: "dot.png" }])
+    expect(remote.attachments()).toHaveLength(1)
+    expect(lines.some((line) => line.includes("[이미지 첨부] dot.png"))).toBe(true)
+
+    await remote.handleLine("이미지를 확인해 줘")
+    expect(remote.attachments()).toHaveLength(0)
+    const history = (await (await request(server, `/session/${id}/message`)).json()) as Array<{
+      info?: { role?: string }
+      parts?: Array<Record<string, unknown>>
+    }>
+    const user = history.find((item) => item.info?.role === "user")
+    expect(user?.parts?.some((part) => part.type === "file" && part.url === `data:image/png;base64,${png}`)).toBe(true)
+    expect(history.at(-1)?.info?.role).toBe("assistant")
+
+    remote.attach(Array.from({ length: 5 }, () => ({ mime: "image/png", data: png, size: 68 })))
+    expect(remote.attachments()).toHaveLength(0)
+    expect(lines.some((line) => line.includes("최대 4개"))).toBe(true)
+  })
+
   test("비TTY에서 attach CLI가 라인 REPL로 동작한다", async () => {
     const server = await serve()
     const created = await newSession(server, { title: "CLI 세션" })

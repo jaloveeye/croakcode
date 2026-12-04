@@ -1439,7 +1439,10 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             if (running) await running.catch(() => {})
             return withCors(new Response(null, { status: 204 }), origin, cors)
           }
-          if (action === "compact") return withCors(new Response(null, { status: 204 }), origin, cors)
+          if (action === "compact") {
+            await startRun(id, { text: "/compact", images: [] }, {})
+            return withCors(new Response(null, { status: 204 }), origin, cors)
+          }
           const body = await readJson(request)
           const prompt = body.prompt
           let text = ""

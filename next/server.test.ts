@@ -1032,6 +1032,22 @@ describe("serve API 동등 표면", () => {
     expect((await request(server, "/api/provider/other")).status).toBe(404)
   })
 
+  test("v2 compact 는 이력을 실제로 요약한다", async () => {
+    const server = await serve({ gate: textGate("압축 응답") })
+    const created = await createSession(server, { title: "v2 압축" })
+    const id = created.id as string
+    for (const text of ["첫 턴", "둘째 턴", "셋째 턴"]) {
+      const response = await request(server, `/session/${id}/message`, "POST", {
+        parts: [{ type: "text", text }],
+      })
+      expect(response.status).toBe(200)
+    }
+
+    const compact = await request(server, `/api/session/${id}/compact`, "POST")
+    expect(compact.status).toBe(204)
+    expect(JSON.stringify(await messages(server, id))).toContain("[이전 대화 요약]")
+  })
+
   test("TUI 제어 경로가 이벤트를 발행하고 요청/응답 큐를 연결한다", async () => {
     const server = await serve()
     const controller = new AbortController()
