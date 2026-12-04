@@ -316,6 +316,18 @@ describe("tui markdown", () => {
     expect(frame).toContain('const s = "**그대로**" // 주석')
   })
 
+  test("마크다운 표는 셀 구분선을 유지하고 헤더를 강조한다", async () => {
+    open = harness({ color: true, width: 60 })
+    open.tui.writeLine("| 이름 | 값 |\n| --- | --- |\n| 알파 | **베타** |")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("이름 │ 값")
+    expect(frame).toContain("알파 │")
+    expect(frame).toContain("베타")
+    expect(frame).not.toContain("---")
+    expect(frame).toContain("\x1b[1m\x1b[38;5;81m이름 │ 값")
+  })
+
   test("색상 모드에서 코드 키워드·문자열·주석을 강조한다", async () => {
     open = harness({ color: true })
     open.tui.writeLine("```ts")

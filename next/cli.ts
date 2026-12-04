@@ -28,6 +28,7 @@ import {
   statsHistory,
 } from "./store"
 import { startSession, SessionError } from "./session"
+import type { LoadedHistory } from "./store"
 import { formatSize, planUninstall, removeUninstallTargets } from "./uninstall"
 import { check as checkUpdate, install as installUpdate } from "./update"
 import { AGENT_PERMISSIONS, AgentError, createAgentFile, listAgents, resolveAgent } from "./agents"
@@ -3351,8 +3352,11 @@ type LaunchOptions = {
   forceNoTui: boolean
 }
 
-async function launchSessionOnce(options: LaunchOptions): Promise<string | null> {
+type LaunchOutcome = { project: string } | { fork: LoadedHistory }
+
+async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome | null> {
   let switched: string | null = null
+  let forked: LoadedHistory | null = null
   const useTui = options.forceTui || (!options.forceNoTui && Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const common = {
     name: options.name,
@@ -3370,6 +3374,9 @@ async function launchSessionOnce(options: LaunchOptions): Promise<string | null>
     approveShell: options.approveShell,
     onSwitchProject: (cwd) => {
       switched = cwd
+    },
+    onFork: (fork) => {
+      forked = fork
     },
     input: process.stdin,
     output: process.stdout,
@@ -3389,7 +3396,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<string | null>
       process.off("SIGINT", shutdown)
       process.off("SIGTERM", shutdown)
     }
-    return switched
+    return forked ? { fork: forked } : switched ? { project: switched } : null
   }
 
   const tui = createTui(
@@ -3424,11 +3431,11 @@ async function launchSessionOnce(options: LaunchOptions): Promise<string | null>
     process.off("SIGTERM", shutdown)
     tui.close()
   }
-  return switched
+  return forked ? { fork: forked } : switched ? { project: switched } : null
 }
 
 /**
- * 세션을 실행한다. TUI에서 프로젝트를 전환하면 현재 세션을 닫고,
+ * 세션을 실행한다. TUI에서 프로젝트를 전환하거나 포크하면 현재 세션을 닫고,
  * 새 프로젝트의 작업 디렉터리에 새 이력 저장소를 만들어 이어서 띄운다.
  */
 async function launchSession(options: LaunchOptions): Promise<void> {
@@ -3436,12 +3443,34 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   let owned: ReturnType<typeof createHistoryStore> | null = null
   try {
     while (true) {
-      const switched = await launchSessionOnce(current)
-      if (!switched) return
+      const outcome = await launchSessionOnce(current)
+      if (!outcome) return
       owned?.setStatus("closed")
       owned?.close()
       // 첫 전환에서는 호출자가 넘긴 원래 저장소를 닫는다. 이후 전환은 위 owned가 맡는다.
       current.onSwitchAway?.()
+      if ("fork" in outcome) {
+        const fork = outcome.fork
+        const store = createHistoryStore(fork.cwd, fork.id, fork.agent ?? undefined)
+        owned = store
+        current = {
+          ...options,
+          name: store.id,
+          agent: fork.agent ?? options.agent,
+          cwd: fork.cwd,
+          history: fork.messages,
+          snapshotID: fork.id,
+          title: fork.title ?? undefined,
+          onAppend: (message) => store.persist(message),
+          onReplace: (messages) => store.replace(messages),
+          onAgent: (next) => store.setAgent(next),
+          onTitle: (title) => store.setTitle(title),
+          onSwitchAway: undefined,
+          prompt: undefined,
+        }
+        continue
+      }
+      const switched = outcome.project
       let agent = current.agent
       try {
         agent = resolveAgent(current.agent, switched).name

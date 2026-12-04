@@ -92,7 +92,7 @@ type Dialog = {
   /** 단축키 → 항목 인덱스. 승인 대화상자의 y/a/n 처리에 쓴다. */
   quick?: Record<string, number>
 }
-type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted"
+type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted" | "table" | "tableHeader" | "tableRule"
 type LogLine = { text: string; diff: boolean; prefix?: string; tone?: LogTone; lang?: string }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
 type Point = { row: number; col: number }
@@ -255,8 +255,8 @@ export function createTui(
   const write = (s: string) => stdout.write(s)
   const writeClipboard = options.writeClipboard ?? ((text: string) => defaultWriteClipboard(text, write))
 
-  // 모델 응답의 마크다운 코드 펜스 상태. 로그에 들어오는 줄 순서대로 갱신한다.
-  const markdown = { code: false, lang: "" }
+  // 모델 응답의 마크다운 코드 펜스/표 상태. 로그에 들어오는 줄 순서대로 갱신한다.
+  const markdown = { code: false, lang: "", table: false }
   const addLog = (line: string, diff = false) => {
     // 사용자가 위로 스크롤해 읽는 중이면 보던 줄이 밀리지 않게 앵커를 유지한다.
     if (state.logScroll > 0) state.logScroll += 1
@@ -272,18 +272,30 @@ export function createTui(
       if (fence) {
         markdown.code = !markdown.code
         if (markdown.code) markdown.lang = fence[1]?.toLowerCase() ?? ""
+        markdown.table = false
         tone = "muted"
       } else if (markdown.code) {
         tone = "code"
         lang = markdown.lang
-      } else if (/^\s{0,3}#{1,6}\s+/.test(text)) {
-        tone = "heading"
-      } else if (/^\s{0,3}>\s?/.test(text)) {
-        tone = "quote"
-      } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(text)) {
-        tone = "list"
-      } else if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(text)) {
-        tone = "muted"
+      } else if (tableSeparator(text)) {
+        const previous = state.log.at(-1)
+        if (previous?.tone === "table") previous.tone = "tableHeader"
+        markdown.table = true
+        tone = "tableRule"
+      } else if (tableRow(text)) {
+        markdown.table = true
+        tone = "table"
+      } else {
+        markdown.table = false
+        if (/^\s{0,3}#{1,6}\s+/.test(text)) {
+          tone = "heading"
+        } else if (/^\s{0,3}>\s?/.test(text)) {
+          tone = "quote"
+        } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(text)) {
+          tone = "list"
+        } else if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(text)) {
+          tone = "muted"
+        }
       }
       state.log.push({ text, diff, prefix, tone, lang })
     }
@@ -836,6 +848,7 @@ export function createTui(
     { name: "context", summary: "컨텍스트 한도와 사용률을 본다" },
     { name: "undo", summary: "마지막 턴을 되돌린다" },
     { name: "redo", summary: "되돌린 턴을 복구한다" },
+    { name: "fork", summary: "현재 세션을 복제해 새 세션으로 이어간다" },
     { name: "thinking", summary: "모델 사고 본문을 펼치거나 접는다" },
     { name: "plugins", summary: "로드한 플러그인과 도구를 본다" },
     { name: "whoami", summary: "로그인 사용자를 본다" },
@@ -1727,6 +1740,30 @@ function highlightCode(text: string, lang: string, color: boolean, theme: Theme)
   )
 }
 
+function tableCells(line: string): string[] | null {
+  const text = line.trim()
+  if (!text.startsWith("|") || !text.endsWith("|") || text.length < 2) return null
+  return text.slice(1, -1).split("|").map((cell) => cell.trim())
+}
+
+function tableRow(line: string): boolean {
+  return tableCells(line) !== null
+}
+
+/** `| --- | :---: |` 처럼 각 열이 구분선인 행. */
+function tableSeparator(line: string): boolean {
+  const cells = tableCells(line)
+  return cells !== null && cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell))
+}
+
+function renderTable(line: string, color: boolean, theme: Theme, header: boolean): string {
+  const cells = tableCells(line) ?? [line]
+  const body = cells.map((cell) => (header ? stripInlineMarkdown(cell) : inlineMarkdown(cell, color, theme))).join(" │ ")
+  if (!color) return body
+  const style = header ? `${BOLD}${FG(theme.title)}` : FG(theme.barName)
+  return `${style}${body}${RESET}`
+}
+
 function renderLine(
   line: string,
   width: number,
@@ -1761,6 +1798,17 @@ function renderLine(
       break
     case "list":
       rendered = inlineMarkdown(text, color, theme)
+      break
+    case "table":
+      rendered = renderTable(text, color, theme, false)
+      break
+    case "tableHeader":
+      rendered = renderTable(text, color, theme, true)
+      break
+    case "tableRule":
+      rendered = color
+        ? `${DIM}${"─".repeat(Math.max(0, width - prefixWidth))}${RESET}`
+        : "─".repeat(Math.max(0, width - prefixWidth))
       break
     case "muted":
       rendered = color ? `${DIM}${text}${RESET}` : text

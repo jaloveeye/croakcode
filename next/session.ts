@@ -97,7 +97,9 @@ import {
   listEffectiveApprovalRules,
   loadHistory,
   listHistory,
+  forkHistory,
   removeApprovalRule,
+  type LoadedHistory,
 } from "./store"
 import {
   addWorkspace,
@@ -311,6 +313,8 @@ export type SessionOptions = {
   approveShell?: boolean
   /** TUI에서 프로젝트를 전환할 때 새 세션을 시작할 디렉터리를 알린다. */
   onSwitchProject?: (cwd: string) => void
+  /** `/fork`가 만든 새 세션으로 전환하도록 호스트에 알린다. */
+  onFork?: (fork: LoadedHistory) => void
 }
 
 
@@ -3638,6 +3642,29 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit("`/permissions remove <id>`, `/permissions clear [project|workspace|global]`로 지운다.")
   }
 
+  /** 현재 세션을 새 id로 복제하고 호스트에 전환을 요청한다. */
+  const forkCommand = (argText: string): void => {
+    const raw = argText.trim()
+    const at = raw ? Number(raw) : undefined
+    if (raw && (!Number.isSafeInteger(at) || (at as number) < 1)) {
+      emit("사용법: /fork [메시지 번호] (1부터 센다)")
+      return
+    }
+    if (!options.onFork) {
+      emit("이 실행 모드에서는 세션을 바로 포크할 수 없다. `--fork`로 새로 실행하라.")
+      return
+    }
+    try {
+      const forked = forkHistory(inbox.info.id, cwd, activeAgent.name, at)
+      emit(`포크됨: ${forked.id} (${forked.messages.length}개 메시지)`)
+      options.onFork(forked)
+      void shutdown()
+    } catch (error) {
+      const message = (error as Error).message
+      emit(message === "fork_point_invalid" ? "포크 지점이 올바르지 않다." : `포크하지 못했다: ${message}`)
+    }
+  }
+
   /** 등록된 프로젝트와 현재 세션의 프로젝트를 보여 주거나, 지정한 프로젝트로 전환한다. */
   const projectsCommand = (argText: string): void => {
     const args = argText.trim().split(/\s+/).filter(Boolean)
@@ -4840,6 +4867,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리], /diff [--staged] [경로...]")
         emit("이미지: /image <경로> [list|clear] — 다음 메시지에 붙일 이미지를 모은다 (TUI: Ctrl+V)")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
+        emit("대화: /fork [메시지 번호] — 현재 세션을 복제해 새 세션으로 이어간다")
         emit("대화: /compact [초점] — 이전 대화를 요약하고 최근 두 턴만 남긴다")
         emit("맥락: /context [한도] [비율] — 예: /context 1M 80%, /context auto off, /context reset")
         emit("대화: /timeline [0-10000|all] — 현재 대화의 메시지 타임라인을 본다")
@@ -4901,6 +4929,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "timeline":
         timelineCommand(argText)
+        return
+      case "fork":
+        forkCommand(argText)
         return
       case "copy":
         copyCommand(argText)

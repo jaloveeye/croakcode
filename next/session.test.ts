@@ -15,9 +15,12 @@ import { peersDir } from "./paths"
 import {
   addApprovalRule,
   addGlobalApprovalRule,
+  createHistoryStore,
   listApprovalRules,
+  openDb,
   listGlobalApprovalRules,
   listWorkspaceApprovalRules,
+  type LoadedHistory,
 } from "./store"
 import { listProjects, listWorkspaces, registerProject } from "./project"
 import {
@@ -1829,6 +1832,7 @@ async function openWith(
     cwd?: string
     approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
     onSwitchProject?: (cwd: string) => void
+    onFork?: (fork: LoadedHistory) => void
   },
 ): Promise<Session> {
   const session = await startSession({
@@ -1850,6 +1854,7 @@ async function openWith(
     ask: options.ask,
     approve: options.approve,
     onSwitchProject: options.onSwitchProject,
+    onFork: options.onFork,
   })
   opened.push(session)
   return session
@@ -2554,6 +2559,32 @@ describe("config permission", () => {
     expect(otherBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
       "다른 프로젝트도 읽는다",
     )
+  })
+
+  test("/fork 는 현재 이력을 새 세션으로 복제하고 호스트에 알린다", async () => {
+    const source: string[] = []
+    const forks: LoadedHistory[] = []
+    const session = await openWith("session-fork", source, {
+      gate: scriptGate([], () => textEvents("포크")),
+      onFork: (fork) => forks.push(fork),
+    })
+    const now = Date.now()
+    const db = openDb()
+    db.query(
+      "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, agent) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?)",
+    ).run(session.id, root, now, now, "orchestrator")
+    db.close()
+    const store = createHistoryStore(root, session.id, "orchestrator")
+    store.persist({ role: "user", content: "첫 메시지" } as Message)
+    store.persist({ role: "assistant", content: "둘째 메시지" } as Message)
+    store.close()
+
+    await session.handleLine("/fork 1")
+
+    expect(forks).toHaveLength(1)
+    expect(forks[0]?.parentId).toBe(session.id)
+    expect(forks[0]?.messages).toEqual([{ role: "user", content: "첫 메시지" } as Message])
+    expect(source.join("")).toContain("포크됨:")
   })
 
   test("/projects switch 는 호스트에 새 세션 디렉터리를 알린다", async () => {
