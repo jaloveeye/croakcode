@@ -11,6 +11,7 @@ import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
+import { createTask, taskDeliverable } from "./tasks"
 
 let root = ""
 let prevConfigDir: string | undefined
@@ -2684,6 +2685,18 @@ describe("task delegation", () => {
     const view = session.taskView(task!.id) ?? ""
     expect(view).toContain("run.aborted")
     expect(view).toContain("cancelled")
+  })
+
+  test("태스크 결과는 위임한 세션에만 전달 가능하다", () => {
+    const task = createTask({
+      parentSessionId: "ses_delegator",
+      agent: "explorer",
+      description: "전달 가드",
+      prompt: "결과를 내라",
+    })
+    expect(taskDeliverable(task.id, "ses_delegator")).toBe(true)
+    expect(taskDeliverable(task.id, "ses_other")).toBe(false)
+    expect(taskDeliverable("tsk_missing", "ses_delegator")).toBe(false)
   })
 })
 

@@ -185,6 +185,12 @@ export function getTask(id: string): TaskRecord | null {
   return row ? toTask(row) : null
 }
 
+/** CX-03: 태스크 결과는 그 태스크를 위임한 세션에만 전달할 수 있다. */
+export function taskDeliverable(id: string, sessionId: string): boolean {
+  const task = getTask(id)
+  return task !== null && task.parentSessionId === sessionId
+}
+
 /** 부모 세션에 속한 태스크만 최신순으로 돌려준다(다른 세션의 task_id 탈취 방지). */
 export function listTasks(parentSessionId: string, limit = 50): TaskRecord[] {
   const rows = withDb(

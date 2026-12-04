@@ -96,6 +96,7 @@ import {
   listTasks,
   recordTaskAudit,
   restartTask,
+  taskDeliverable,
   type TaskRecord,
 } from "./tasks"
 import {
@@ -2116,6 +2117,22 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         signal,
       )
       const text = result.text.trim()
+      // CX-03: 결과는 이 태스크를 위임한 세션에만 전달한다.
+      if (!taskDeliverable(task.id, inbox.info.id)) {
+        try {
+          finishTask(task.id, "failed", { error: "not_deliverable" })
+        } catch {
+          // 상태 기록 실패가 실행 결과를 막지 않는다
+        }
+        recordTaskAudit({
+          eventType: "run.ended",
+          taskId: task.id,
+          parentSessionId: inbox.info.id,
+          agent: child.name,
+          errorCode: "not_deliverable",
+        })
+        return { state: "failed", reason: "not_deliverable" }
+      }
       try {
         finishTask(task.id, "completed", { result: text, messages: result.messages })
       } catch {
