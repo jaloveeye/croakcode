@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
-import { authorizeTool, openGate, type Gate } from "./gate"
+import { authorizeTool, openGate, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { chatTurn, type Call, type Message, type TokenUsage } from "./chat"
@@ -1198,6 +1198,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   /** 하위 태스크에서 실행한 도구 결정을 감사 테이블에 남긴다(프롬프트·인자·출력 제외). */
   const auditChildTool = (
     taskId: string | undefined,
+    principal: string,
     eventType: "tool.allowed" | "tool.denied" | "tool.asked",
     tool: string,
     decision: "allow" | "deny" | "ask",
@@ -1211,17 +1212,38 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       tool,
       decision,
       errorCode,
+      principal,
+    })
+  }
+
+  /** 게이트가 검증한 permit의 nonce를 위임 감사에 남긴다(도구 인자·출력 제외). */
+  const auditChildPermit = (
+    taskId: string | undefined,
+    principal: string,
+    tool: string,
+    permit: PermitPayload,
+  ): void => {
+    if (!taskId) return
+    recordTaskAudit({
+      eventType: "permit.verified",
+      taskId,
+      parentSessionId: taskParentID,
+      tool,
+      decision: "allow",
+      principal,
+      permitNonce: permit.nonce,
     })
   }
 
   const executeTool = (agent: AgentDefinition, depth: number, taskId?: string) => async (call: Call): Promise<string> => {
     const name = call.function.name
+    const recordPermit = (permit: PermitPayload) => auditChildPermit(taskId, agent.name, name, permit)
     if (!agentAllows(agent, name)) {
-      auditChildTool(taskId, "tool.denied", name, "deny", "agent_denied")
+      auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "agent_denied")
       return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
     }
     if (depth > 0 && SESSION_ONLY_TOOLS.includes(name)) {
-      auditChildTool(taskId, "tool.denied", name, "deny", "session_only")
+      auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "session_only")
       return `오류: 하위 에이전트는 ${name} 도구를 쓸 수 없다`
     }
     let args: Record<string, unknown>
@@ -1233,11 +1255,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const mcpTool = mcp.tools.find((tool) => tool.exposedName === name)
     if (mcpTool) {
       if (!agentAllows(agent, "mcp")) {
-        auditChildTool(taskId, "tool.denied", name, "deny", "agent_denied")
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "agent_denied")
         return `오류: '${agent.name}' 역할은 MCP 도구를 쓸 수 없다`
       }
       if (hasPolicyDeny(inbox.info.id, "mcp") || hasPolicyDeny(inbox.info.id, name)) {
-        auditChildTool(taskId, "tool.denied", name, "deny", "policy")
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "policy")
         return `오류: 로컬 정책이 ${name} 도구를 금지한다`
       }
       if (!args || typeof args !== "object" || Array.isArray(args)) {
@@ -1245,20 +1267,20 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       const decision = permissionFor("mcp", args) ?? permissionFor(name, args)
       if (decision === "deny") {
-        auditChildTool(taskId, "tool.denied", name, "deny", "permission")
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permission")
         return `오류: 설정 권한이 ${name} 도구를 금지한다`
       }
       if (decision === "ask" || (decision === null && agent.ask.includes("mcp"))) {
-        auditChildTool(taskId, "tool.asked", name, "ask")
+        auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
         const answer = await askUser(
           `MCP 도구 '${mcpTool.exposedName}'(${mcpTool.server})를 실행할까?\n계속하려면 yes, 거부하려면 no:`,
         )
         if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
-          auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
+          auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 MCP 도구 ${mcpTool.exposedName} 실행을 거부했다`
         }
       }
-      auditChildTool(taskId, "tool.allowed", name, "allow")
+      auditChildTool(taskId, agent.name, "tool.allowed", name, "allow")
       try {
         const text = await mcp.call(name, args)
         const clamped = clampOutput(text)
@@ -1272,20 +1294,20 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (name !== "shell" && name !== "plan" && name !== "question") {
       const decision = permissionFor(name, args)
       if (decision === "deny") {
-        auditChildTool(taskId, "tool.denied", name, "deny", "permission")
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permission")
         return `오류: 설정 권한이 ${name} 도구를 금지한다`
       }
       if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
-        auditChildTool(taskId, "tool.asked", name, "ask")
+        auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
         const answer = await askUser(
           `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
         )
         if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
-          auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
+          auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 ${name} 도구 실행을 거부했다`
         }
       }
-      auditChildTool(taskId, "tool.allowed", name, "allow")
+      auditChildTool(taskId, agent.name, "tool.allowed", name, "allow")
     }
     if (name === "plan") {
       if (agent.name !== "planner" || depth > 0) return "오류: plan 도구는 planner 역할에서만 쓸 수 있다"
@@ -1389,13 +1411,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (typeof args.character === "number") permitArgs.character = args.character
       if (typeof args.query === "string") permitArgs.query = args.query
       try {
-        await authorizeTool(
+        const permit = await authorizeTool(
           getGate(),
           { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
           "lsp",
           permitArgs,
-          () => true,
+          claimNonce,
         )
+        recordPermit(permit)
       } catch (error) {
         return `오류: 허가 실패: ${(error as Error).message}`
       }
@@ -1442,25 +1465,25 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await sendTo(String(args.to ?? ""), String(args.text ?? ""))
     }
     if (name === "read") {
-      return await readTool(args.filePath, args.offset, args.limit)
+      return await readTool(args.filePath, args.offset, args.limit, recordPermit)
     }
     if (name === "write") {
-      return await writeTool(args.filePath, args.content)
+      return await writeTool(args.filePath, args.content, recordPermit)
     }
     if (name === "edit") {
-      return await editTool(args.filePath, args.oldString, args.newString, args.replaceAll)
+      return await editTool(args.filePath, args.oldString, args.newString, args.replaceAll, recordPermit)
     }
     if (name === "glob") {
-      return await globTool(args.pattern, args.path)
+      return await globTool(args.pattern, args.path, recordPermit)
     }
     if (name === "grep") {
-      return await grepTool(args.pattern, args.include, args.path)
+      return await grepTool(args.pattern, args.include, args.path, recordPermit)
     }
     if (name === "shell") {
-      return await shellTool(args.command, args.args, agent, call.id, taskId)
+      return await shellTool(args.command, args.args, agent, call.id, taskId, recordPermit)
     }
     if (name === "apply_patch") {
-      return await applyPatchTool(args.patchText)
+      return await applyPatchTool(args.patchText, recordPermit)
     }
     return "오류: 알 수 없는 도구다"
   }
@@ -1470,12 +1493,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const name = call.function.name
     const pluginTool = plugins.tools[name]
     if (!agentAllows(agent, name)) {
-      auditChildTool(taskId, "tool.denied", name, "deny", "agent_denied")
+      auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "agent_denied")
       return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
     }
     if (pluginTool) {
       if (hasPolicyDeny(inbox.info.id, name)) {
-        auditChildTool(taskId, "tool.denied", name, "deny", "policy")
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "policy")
         return `오류: 로컬 정책이 ${name} 도구를 금지한다`
       }
       let args: Record<string, unknown>
@@ -1488,18 +1511,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       const decision = permissionFor(name, args)
       if (decision === "deny") {
-        auditChildTool(taskId, "tool.denied", name, "deny", "permission")
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permission")
         return `오류: 설정 권한이 ${name} 도구를 금지한다`
       }
       if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
-        auditChildTool(taskId, "tool.asked", name, "ask")
+        auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
         const answer = await askUser(`도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`)
         if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
-          auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
+          auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 ${name} 도구 실행을 거부했다`
         }
       }
-      auditChildTool(taskId, "tool.allowed", name, "allow")
+      auditChildTool(taskId, agent.name, "tool.allowed", name, "allow")
       const before = await runToolBefore(plugins, { tool: name, sessionID: inbox.info.id, callID: call.id }, args)
       if (before.error) return before.error
       let result: string
@@ -1522,17 +1545,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
               metadata: request.metadata ?? {},
             })
             if (decision === "deny") {
-              auditChildTool(taskId, "tool.denied", name, "deny", "plugin")
+              auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "plugin")
               throw new Error("플러그인이 권한 요청을 거부했다")
             }
             if (decision === "allow") return
-            auditChildTool(taskId, "tool.asked", name, "ask")
+            auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
             const answer = await askUser(
               `플러그인 도구 '${name}'가 ${request.permission ?? "edit"} 권한을 요청한다.\n` +
                 `${target}\n계속하려면 yes, 거부하려면 no:`,
             )
             if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
-              auditChildTool(taskId, "tool.denied", name, "deny", "user_rejected")
+              auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
               throw new Error("사용자가 플러그인 도구 실행을 거부했다")
             }
           },
@@ -1596,7 +1619,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return `보냄: ${target.name}`
   }
 
-  const readTool = async (rawPath: unknown, rawOffset: unknown, rawLimit: unknown): Promise<string> => {
+  const readTool = async (
+    rawPath: unknown,
+    rawOffset: unknown,
+    rawLimit: unknown,
+    onPermit?: (permit: PermitPayload) => void,
+  ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "read")) return "오류: 로컬 정책이 read 도구를 금지한다"
     const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
     if (!filePath) return "오류: filePath가 비어 있거나 문자열이 아니다"
@@ -1626,7 +1654,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (offset !== undefined) permitArgs.offset = offset
     if (limit !== undefined) permitArgs.limit = limit
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", permitArgs, claimNonce)
+      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", permitArgs, claimNonce)
+      onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1646,7 +1675,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const writeTool = async (rawPath: unknown, content: unknown): Promise<string> => {
+  const writeTool = async (
+    rawPath: unknown,
+    content: unknown,
+    onPermit?: (permit: PermitPayload) => void,
+  ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "write")) return "오류: 로컬 정책이 write 도구를 금지한다"
     const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
     if (!filePath) return "오류: filePath가 비어 있다"
@@ -1660,7 +1693,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", { filePath, content }, claimNonce)
+      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", { filePath, content }, claimNonce)
+      onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1682,7 +1716,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const editTool = async (rawPath: unknown, oldString: unknown, newString: unknown, replaceAll: unknown): Promise<string> => {
+  const editTool = async (
+    rawPath: unknown,
+    oldString: unknown,
+    newString: unknown,
+    replaceAll: unknown,
+    onPermit?: (permit: PermitPayload) => void,
+  ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "edit")) return "오류: 로컬 정책이 edit 도구를 금지한다"
     const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
     if (!filePath) return "오류: filePath가 비어 있다"
@@ -1699,7 +1739,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const pid = `apr_${randomUUID()}`
     const args = { filePath, oldString, newString, replaceAll: replaceAll === true }
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", args, claimNonce)
+      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", args, claimNonce)
+      onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1742,7 +1783,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const globTool = async (rawPattern: unknown, rawPath: unknown): Promise<string> => {
+  const globTool = async (
+    rawPattern: unknown,
+    rawPath: unknown,
+    onPermit?: (permit: PermitPayload) => void,
+  ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "glob")) return "오류: 로컬 정책이 glob 도구를 금지한다"
     const pattern = typeof rawPattern === "string" ? rawPattern.trim() : ""
     if (!pattern) return "오류: pattern이 비어 있다"
@@ -1758,7 +1803,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", permitArgs, claimNonce)
+      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", permitArgs, claimNonce)
+      onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1773,7 +1819,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const grepTool = async (rawPattern: unknown, rawInclude: unknown, rawPath: unknown): Promise<string> => {
+  const grepTool = async (
+    rawPattern: unknown,
+    rawInclude: unknown,
+    rawPath: unknown,
+    onPermit?: (permit: PermitPayload) => void,
+  ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "grep")) return "오류: 로컬 정책이 grep 도구를 금지한다"
     const pattern = typeof rawPattern === "string" ? rawPattern.trim() : ""
     if (!pattern) return "오류: pattern이 비어 있다"
@@ -1787,7 +1838,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern, include }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", permitArgs, claimNonce)
+      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", permitArgs, claimNonce)
+      onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1865,9 +1917,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     agent: AgentDefinition,
     callID?: string,
     taskId?: string,
+    onPermit?: (permit: PermitPayload) => void,
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "shell")) {
-      auditChildTool(taskId, "tool.denied", "shell", "deny", "policy")
+      auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "policy")
       return "오류: 로컬 정책이 shell 도구를 금지한다"
     }
     let request: ReturnType<typeof validateShellRequest>
@@ -1879,7 +1932,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const [command, ...args] = request.argv
     const decision = permissionFor("shell", { command, args })
     if (decision === "deny") {
-      auditChildTool(taskId, "tool.denied", "shell", "deny", "permission")
+      auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "permission")
       return "오류: 설정 권한이 shell 도구를 금지한다"
     }
     // allow 는 허용목록 밖 명령도 승인 없이 실행한다. ask/에이전트 ask 는 허용목록도 다시 묻는다.
@@ -1887,7 +1940,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       decision === "allow" ? false : decision === "ask" ? true : !request.allowlisted || wantsAsk(agent, "shell")
     // 승인 전에는 게이트 permit 을 만들지 않는다. 거부된 명령이 서명 permit 을 남기면 안 된다.
     if (needsApproval) {
-      auditChildTool(taskId, "tool.asked", "shell", "ask")
+      auditChildTool(taskId, agent.name, "tool.asked", "shell", "ask")
       let answer: string
       try {
         answer = await askUser(
@@ -1904,15 +1957,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const approved =
         value === "y" || value === "yes" || value === "예" || value === "응" || value === "실행" || value === "승인"
       if (!approved) {
-        auditChildTool(taskId, "tool.denied", "shell", "deny", "user_rejected")
+        auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "user_rejected")
         return "오류: shell 실행이 승인되지 않았다"
       }
     }
-    auditChildTool(taskId, "tool.allowed", "shell", "allow")
+    auditChildTool(taskId, agent.name, "tool.allowed", "shell", "allow")
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", { command, args }, claimNonce)
+      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", { command, args }, claimNonce)
+      onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1932,7 +1986,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
 
-  const applyPatchTool = async (rawPatch: unknown): Promise<string> => {
+  const applyPatchTool = async (
+    rawPatch: unknown,
+    onPermit?: (permit: PermitPayload) => void,
+  ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "apply_patch")) return "오류: 로컬 정책이 apply_patch 도구를 금지한다"
     if (typeof rawPatch !== "string" || rawPatch.trim().length === 0) return "오류: patchText가 비어 있다"
     let hunks: ReturnType<typeof parsePatch>
@@ -1944,7 +2001,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", { patchText: rawPatch }, claimNonce)
+      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", { patchText: rawPatch }, claimNonce)
+      onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -2034,6 +2092,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           event.decision ? `decision=${event.decision}` : "",
           event.errorCode ? `error=${event.errorCode}` : "",
           event.agent ? `agent=${event.agent}` : "",
+          event.principal ? `principal=${event.principal}` : "",
+          event.permitNonce ? `nonce=${event.permitNonce}` : "",
         ].filter(Boolean)
         lines.push(`- ${taskStamp(event.createdAt)} ${event.eventType}${facts.length > 0 ? ` (${facts.join(", ")})` : ""}`)
       }
@@ -2064,6 +2124,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         taskId: task.id,
         parentSessionId: taskParentID,
         agent: task.agent,
+        principal: task.agent,
         errorCode: "cancelled",
       })
     } catch {
@@ -2103,6 +2164,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       taskId: task.id,
       parentSessionId: taskParentID,
       agent: child.name,
+      principal: child.name,
     })
     try {
       // 이어가는 태스크는 이전 대화(시스템 제외)를 유지하고 새 prompt만 덧붙인다.
@@ -2133,6 +2195,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           taskId: task.id,
           parentSessionId: taskParentID,
           agent: child.name,
+          principal: child.name,
           errorCode: "not_deliverable",
         })
         return { state: "failed", reason: "not_deliverable" }
@@ -2147,6 +2210,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         taskId: task.id,
         parentSessionId: taskParentID,
         agent: child.name,
+        principal: child.name,
       })
       return { state: "completed", text }
     } catch (error) {
@@ -2166,6 +2230,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         taskId: task.id,
         parentSessionId: taskParentID,
         agent: child.name,
+        principal: child.name,
         errorCode: aborted ? "cancelled" : "task_failed",
       })
       return { state: aborted ? "cancelled" : "failed", reason }

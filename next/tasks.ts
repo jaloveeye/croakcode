@@ -31,6 +31,7 @@ export type TaskAuditEventType =
   | "tool.allowed"
   | "tool.denied"
   | "tool.asked"
+  | "permit.verified"
 
 export type TaskAuditEvent = {
   id: number
@@ -41,6 +42,10 @@ export type TaskAuditEvent = {
   tool: string | null
   decision: "allow" | "deny" | "ask" | null
   errorCode: string | null
+  /** 도구를 실행한 위임 주체(하위 에이전트) id. */
+  principal: string | null
+  /** 게이트가 서명한 permit nonce. 도구 인자·출력은 저장하지 않는다. */
+  permitNonce: string | null
   createdAt: number
 }
 
@@ -71,6 +76,8 @@ type AuditRow = {
   tool: string | null
   decision: "allow" | "deny" | "ask" | null
   error_code: string | null
+  principal: string | null
+  permit_nonce: string | null
   created_at: number
 }
 
@@ -129,6 +136,8 @@ function toAudit(row: AuditRow): TaskAuditEvent {
     tool: row.tool,
     decision: row.decision,
     errorCode: row.error_code,
+    principal: row.principal ?? null,
+    permitNonce: row.permit_nonce ?? null,
     createdAt: row.created_at,
   }
 }
@@ -252,11 +261,13 @@ export function recordTaskAudit(input: {
   tool?: string | null
   decision?: "allow" | "deny" | "ask" | null
   errorCode?: string | null
+  principal?: string | null
+  permitNonce?: string | null
 }): void {
   try {
     withDb((db) => {
       db.query(
-        "INSERT INTO task_audit (event_type, task_id, parent_session_id, agent, tool, decision, error_code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO task_audit (event_type, task_id, parent_session_id, agent, tool, decision, error_code, principal, permit_nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         input.eventType,
         input.taskId,
@@ -265,6 +276,8 @@ export function recordTaskAudit(input: {
         input.tool ?? null,
         input.decision ?? null,
         input.errorCode ?? null,
+        input.principal ?? null,
+        input.permitNonce ?? null,
         Date.now(),
       )
     })

@@ -2539,7 +2539,7 @@ describe("task delegation", () => {
   test("완료한 태스크는 결과와 감사 이벤트를 영속화한다", async () => {
     const bodies: CapturedBody[] = []
     const out: string[] = []
-    const gate = scriptGate(bodies, (body, index) => {
+    const gate = permitScriptGate(bodies, (body, index) => {
       if (index === 0) {
         return tool("task", { description: "감사 대상", prompt: "조사해", subagent_type: "explorer" })
       }
@@ -2565,7 +2565,10 @@ describe("task delegation", () => {
     expect(view).toContain("run.started")
     expect(view).toContain("run.ended")
     expect(view).toContain("tool.allowed")
+    expect(view).toContain("permit.verified")
     expect(view).toContain("tool=glob")
+    expect(view).toContain("principal=explorer")
+    expect(view).toContain("nonce=")
     // 감사 테이블에는 도구 인자를 남기지 않는다(AU-INV-3).
     expect(view).not.toContain("secret-needle")
 

@@ -64,7 +64,7 @@
 | 비대화형 `run` | 메시지·도구·세션·포맷·첨부·모델·에이전트·권한 옵션을 갖춘 완전한 에이전트 실행 | 프롬프트를 세션 에이전트로 실행하고 `--format text\|json`, `--attach`, `--agent`, `--model`, `--yes` 지원. 기존 `run <file> [prompt]`는 파일 요약 모드로 유지 | 부분~동등 | 권한 규칙 세밀도·MCP/플러그인 옵션 차이 |
 | 대화형 세션 | 풀 TUI + 서버/세션 코어 | 자체 TUI + 자체 세션 루프 | 부분 | TUI·세션 코어가 별도 구현이라 세부 동작 차이 |
 | 에이전트 역할 | `opencode.json`/`.croakcode/agent/*.md` 커스텀 정의 | 내장 12개 + `.croakcode`/`.opencode`의 `agent(s)/*.md` frontmatter와 `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
-| 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | `tasks`·`task_audit` 영속, `task_id` 재개, 백그라운드 실행, `/tasks` 상태·결과·감사·취소, 결과 전달 가드(CX-03), 깊이 3, 최대 4 병렬, 원격 목록·상세·취소 API | 부분~동등 | 업스트림 `TaskPromptOps` 산출물(deliverable) 위임 정책, principal 기반 감사·permit nonce 감사 |
+| 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | `tasks`·`task_audit` 영속, `task_id` 재개, 백그라운드 실행, `/tasks` 상태·결과·감사·취소, 결과 전달 가드(CX-03), 깊이 3, 최대 4 병렬, 원격 목록·상세·취소 API, principal·permit nonce 감사 | 부분~동등 | 업스트림 run-id 기반 산출물(deliverable) 위임 정책 정밀 대조 |
 | `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현 | 부분 | 세부 정책·UI 차이 |
 | 프로젝트 지시문 | `AGENTS.md`, `CLAUDE.md`, `config.instructions` 로드 | cwd→루트 `AGENTS.md`/`CLAUDE.md` + 전역 + `instructions` 추가 파일을 시스템 프롬프트에 연결 | 부분~동등 | 조건부/중첩 규칙 우선순위 없음 |
 | 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider, `contextLimit`(`252K`/`1M`), `compaction` 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 모델 라우팅·다중 provider 설정은 아직 분리 |
@@ -82,7 +82,7 @@
 | `apply_patch` | upstream 형식 | 동일 형식·다중 파일·permit | 부분 | cwd 밖·대용량 제한 |
 | `glob` / `grep` | ripgrep 기반 범용 | cwd 한정, grep은 대소문자 무시 부분 문자열 | 부분 | 정규식·복잡한 include/탐색 범위 제한 |
 | `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성 | 부분~동등 | 세밀한 영속 승인 규칙/대화상자 없음 |
-| `task` | 영속·감사·백그라운드 위임 | 영속 태스크·`task_id` 재개·백그라운드·`/tasks` 취소·도구 결정 감사·결과 전달 가드(CX-03)·원격 목록/상세/취소 API | 부분~동등 | 산출물(deliverable) 위임 정책·principal 감사·permit nonce 감사 |
+| `task` | 영속·감사·백그라운드 위임 | 영속 태스크·`task_id` 재개·백그라운드·`/tasks` 취소·도구 결정 감사·결과 전달 가드(CX-03)·원격 목록/상세/취소 API, principal·permit nonce 감사 | 부분~동등 | 산출물(deliverable) 위임 정책의 run-id 모델 대조 |
 | `todowrite` | todo 도구 | 세션별 JSON, `/todos` | 부분 | 영속·표시는 충분, 모델/서버 연동 차이 |
 | `skill` | 스킬 도구 + 슬래시 명령 | 스킬 도구 + `/skills` + `/<스킬명>` 실행 | 동등 | — |
 | `lsp` | 다중 서버 | 확장자·설정·루트 자동 감지, 세션 재사용 | 부분~동등 | 일부 서버/기능 차이 |
@@ -221,7 +221,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 사용자 승인 뒤 permit | 부분 | 일반 도구 승인 UI·세밀한 영속 규칙 없음 |
 | 프로젝트 신뢰 옵트인 | 있음 | MCP/LSP/plugin trust env | 부분~동등 | — |
 | 경로/비밀/네트워크 차단 | 있음 | cwd·비밀 경로·사설망·symlink 차단 | 동등 이상 | 안전 측면은 강화 |
-| 감사/관측 | 위임 감사 포함 | `tasks`·`task_audit` 영속. 실행 시작/종료/취소와 하위 도구 allow/deny/ask 결정을 기록하며 프롬프트·도구 인자·출력은 저장하지 않는다(AU-INV-3) | 부분~동등 | 실행 주체(principal)·permit nonce·정책 출처 감사 없음 |
+| 감사/관측 | 위임 감사 포함 | `tasks`·`task_audit` 영속. 실행 시작/종료/취소, 하위 도구 allow/deny/ask 결정, 검증된 permit nonce(`permit.verified`)와 실행 principal을 기록하며 프롬프트·도구 인자·출력은 저장하지 않는다(AU-INV-3) | 부분~동등 | 정책 출처(policy revision) 감사 없음 |
 | console/org | 있음 | device-code 로그인·계정 파일·조직 조회/전환/열기/로그아웃 | 부분~동등 | 업스트림 DB 대신 `console.json`, 다중 계정 동시 갱신 캐시 없음 |
 
 보안은 오히려 `next/`가 더 보수적인 부분이 있다. 반면 **승인 UX**는 기존 대비 부족하고, 다중 공급자는 게이트 단일 공급자로 의도적으로 범위를 좁혔다.
@@ -259,7 +259,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환, 위임 산출물(deliverable)·principal 감사·permit nonce 감사 |
+| 단순 미구현 | 프로젝트/워크스페이스, 전용 승인 대화상자, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환, 위임 산출물(deliverable)의 run-id 모델·정책 출처 감사 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -293,7 +293,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] 위임 결과 전달 가드(CX-03): `taskDeliverable(taskId, sessionId)`가 위임한 세션에만 결과 전달을 허용하고, 위반 시 `run.ended` 감사에 `not_deliverable`을 남긴다 — `next/tasks.ts`, `next/session.ts`, `next/session.test.ts`
 - [x] 원격 태스크 조회·취소 API: `GET /session/:id/tasks[/:taskId]`와 `POST /session/:id/tasks/:taskId/cancel`, attach `/tasks [list\|show\|cancel]` — `next/server.ts`, `next/attach.ts`, 테스트
 - [x] permit nonce 재사용 방지: 게이트 permit nonce를 `nonces` 테이블에 원자적으로 기록해 같은 permit 재사용을 거부한다 — `next/store.ts`, `next/session.ts`, `next/store.test.ts`, `next/session.test.ts`
-- [ ] 위임 Phase 4 후속: 업스트림 `TaskPromptOps` 산출물(deliverable) 위임 정책, principal 기반 감사·permit nonce 감사
+- [x] 위임 주체(principal)·permit nonce 감사: 하위 도구 결정과 permit 검증에 실행 에이전트(principal)와 게이트 nonce를 `task_audit`에 남기고 `/tasks`·원격 상세에 표시한다 — `next/tasks.ts`, `next/store.ts`, `next/session.ts`, `next/gate.ts`, 테스트
+- [ ] 위임 Phase 4 후속: 업스트림 run-id 기반 산출물(deliverable) 위임 정책 정밀 대조
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
 - [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
 - [x] CLI `uninstall`: 데이터·설정·캐시·상태와 설치본 실행 파일을 제거하고 `--keep-config`/`--keep-data`/`--dry-run`/`--force`를 지원한다 (`next/uninstall.ts`, `next/cli.ts`, 테스트)
@@ -323,6 +324,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-04 | principal-audit | 하위 도구 감사에 실행 에이전트(principal)를 남기고, 게이트가 검증한 permit의 nonce를 `permit.verified` 이벤트로 기록한다. `authorizeTool`이 검증된 payload를 돌려주도록 바꾸고 `/tasks`·원격 상세에 principal/nonce를 표시하며, 하위 LSP도 nonce 재사용을 막는다(`next/tasks.ts`, `next/store.ts`, `next/session.ts`, `next/gate.ts`, 테스트) | `bun run test:next` 669 pass / 0 fail, `bun run build:next` 통과, `permit.verified`·`principal=explorer`·`nonce=` 노출 테스트 통과 |
 | 2026-12-04 | permit-nonce | 세션 도구 실행의 게이트 permit nonce를 `nonces` 테이블에 원자적으로 기록해 같은 permit의 재사용을 거부한다. 기존 `() => true` 클레임을 `claimNonce`로 바꾸고 만료 행을 정리한다(`next/store.ts`, `next/session.ts`, 테스트) | `bun run test:next` 669 pass / 0 fail, `bun run build:next` 통과, nonce 최초 허용/재사용 거부 테스트 통과 |
 | 2026-12-04 | remote-task-api | 원격 태스크 조회·취소를 추가한다. `GET /session/:id/tasks`·`GET /session/:id/tasks/:taskId`는 태스크 요약/결과와 감사를 돌려주되 프롬프트·하위 대화는 노출하지 않고, `POST /session/:id/tasks/:taskId/cancel`은 실행 중인 세션의 하위 태스크를 취소한다. attach는 `/tasks [list\|show <id>\|cancel <id>]`로 같은 API를 쓴다. 서버 세션은 `taskParentID`로 URL 세션 id를 태스크 부모 id에 써서 API 조회와 맞춘다(`next/server.ts`, `next/session.ts`, `next/attach.ts`, 테스트) | `bun run test:next` 667 pass / 0 fail, `bun run build:next` 통과, 원격 목록/상세/404/409·attach 조회/취소 오류 테스트 통과 |
 | 2026-12-04 | task-deliverable | 위임 결과 전달 가드(CX-03)를 추가한다. `taskDeliverable(taskId, sessionId)`가 태스크를 위임한 세션에만 결과 전달을 허용하고, 위반 시 태스크를 `failed`로 끝내며 감사에 `not_deliverable`을 남긴다(`next/tasks.ts`, `next/session.ts`, 테스트) | `bun run test:next` 664 pass / 0 fail, `bun run build:next` 통과, 위임 세션/다른 세션/없는 태스크 전달 가드 테스트 통과 |

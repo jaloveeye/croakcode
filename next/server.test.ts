@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Gate } from "./gate"
 import { startServer, type ServeHandle, type ServeOptions } from "./server"
-import { createTask } from "./tasks"
+import { createTask, recordTaskAudit } from "./tasks"
 import { authStoreFile } from "./provider-auth"
 import { nextTuiResponse, resetTuiControl, submitTuiRequest } from "./tui-control"
 
@@ -329,12 +329,27 @@ describe("serve API", () => {
     expect(rows[0]?.prompt).toBeUndefined()
     expect(rows[0]?.messages).toBeUndefined()
 
+    recordTaskAudit({
+      eventType: "permit.verified",
+      taskId: task.id,
+      parentSessionId: id,
+      tool: "read",
+      decision: "allow",
+      principal: "explorer",
+      permitNonce: "nonce-detail",
+    })
+
     const detail = await request(server, `/session/${id}/tasks/${task.id}`)
     expect(detail.status).toBe(200)
     const body = (await detail.json()) as Json
     expect(body.task).toMatchObject({ id: task.id, description: "원격 조사" })
     expect((body.task as Json).prompt).toBeUndefined()
-    expect(body.audit).toEqual([])
+    expect(body.audit).toHaveLength(1)
+    expect(body.audit[0]).toMatchObject({
+      eventType: "permit.verified",
+      principal: "explorer",
+      permitNonce: "nonce-detail",
+    })
 
     const other = await createSession(server)
     const missing = await request(server, `/session/${other.id}/tasks/${task.id}`)

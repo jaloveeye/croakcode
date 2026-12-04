@@ -287,7 +287,7 @@ function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex")
 }
 
-type PermitPayload = {
+export type PermitPayload = {
   aud: string
   sid: string
   pid: string
@@ -437,7 +437,7 @@ export async function authorizeTool(
   tool: PermitTool,
   args: Record<string, unknown>,
   claim: (nonce: string, exp: number) => boolean,
-): Promise<void> {
+): Promise<PermitPayload> {
   validatePermitArgs(tool, args)
 
   const argsHash = sha256Hex(JSON.stringify(args))
@@ -468,7 +468,7 @@ export async function authorizeTool(
   const token = (data as Record<string, unknown>).token
   if (!isString(token)) throw new Error("permit_malformed")
 
-  verifyPermit(token, { sid: ids.sid, pid: ids.pid, rid: ids.rid, tool, args: argsHash }, gate.publicKey, claim)
+  return verifyPermit(token, { sid: ids.sid, pid: ids.pid, rid: ids.rid, tool, args: argsHash }, gate.publicKey, claim)
 }
 
 export async function authorizeRead(
@@ -476,6 +476,6 @@ export async function authorizeRead(
   ids: { sid: string; rid: string; pid: string },
   args: { filePath: string },
   claim: (nonce: string, exp: number) => boolean,
-): Promise<void> {
-  await authorizeTool(gate, ids, "read", args, claim)
+): Promise<PermitPayload> {
+  return await authorizeTool(gate, ids, "read", args, claim)
 }
