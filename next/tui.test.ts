@@ -1081,6 +1081,23 @@ describe("tui 대화상자", () => {
     expect(await decision).toBe("always-project")
   })
 
+  test("승인 대화상자는 전역 허용 선택을 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "전역 승인",
+      detail: "read · a.txt",
+      patterns: ["a.txt"],
+      rule: { permission: "read", patterns: ["a.txt"] },
+      prompt: "전역 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("모든 프로젝트에서 항상 허용 (g)")
+    open.send("g")
+    expect(await decision).toBe("always-global")
+  })
+
   test("승인 대화상자는 요청을 큐에 두고 하나씩 처리한다", async () => {
     open = harness()
     const first = open.tui.approve({
@@ -1125,6 +1142,7 @@ describe("tui 대화상자", () => {
     expect(open.frame()).toContain("위임 권한 승인")
     expect(open.frame()).not.toContain("이 세션에서 항상 허용")
     expect(open.frame()).not.toContain("이 프로젝트에서 항상 허용")
+    expect(open.frame()).not.toContain("모든 프로젝트에서 항상 허용")
     open.send("\x1b")
     expect(await decision).toBe("deny")
     await sleep(30)

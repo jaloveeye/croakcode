@@ -11,7 +11,7 @@
 ## 한 줄 결론
 
 **아니다.** `next/`는 기존 croakcode의 부분집합 프로토타입이며, 이번 작업
-(세션 간 메시징 + TUI, 인증/토큰 갱신, 위임 태스크 영속·감사·백그라운드·취소)으로
+(세션 간 메시징 + TUI, 인증/토큰 갱신, 위임 태스크 영속·감사·백그라운드·취소, 프로젝트/워크스페이스 레지스트리, 전역 승인 규칙)으로
 **추가된 기능**이 있는 반면, 명령·도구·세션 관리의 나머지와 위임의 고급 경로 등 사용자 경험의 상당 부분은 **미구현**이다. 기존 croakcode와
 "동일 사용성"을 보장하려면 아래 "동등성 도달 로드맵"이 필요하다.
 
@@ -81,8 +81,8 @@
 | `write`, `edit` | ✗ | ✅ cwd 내 상대 경로·64KB·permit | △ |
 | `apply_patch` | ✗ | ✅ upstream `*** Begin Patch` 형식·다중 파일·permit | △ |
 | `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep`·repo 캐시 경로 | △ |
-| `shell` | ✗ | ✅ 임의 argv·허용목록 밖 전용 승인 대화상자·프로젝트 단위 승인 규칙 영속·60초·출력 16KB·permit | △ 전역/워크스페이스 승인 규칙 공유 없음 |
-| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책·다중 호출 병렬) + `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 태스크 조회/취소 API·permit nonce 재사용 방지·run/grant 레지스트리·principal 발급/폐기·grant capability/만료·세션 루트 run(1세션 1활성)·실행 직전 정책∩principal∩부모 run∩모든 grant∩scope 검사·규칙 기반 capability/scope/constraint 상승 차단·위임 권한 전용 승인 대화상자 | △ 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이, 전역/워크스페이스 승인 규칙 공유 없음 |
+| `shell` | ✗ | ✅ 임의 argv·허용목록 밖 전용 승인 대화상자·전역/프로젝트 단위 승인 규칙 영속·60초·출력 16KB·permit | △ 워크스페이스별 승인 규칙 없음 |
+| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책·다중 호출 병렬) + `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 태스크 조회/취소 API·permit nonce 재사용 방지·run/grant 레지스트리·principal 발급/폐기·grant capability/만료·세션 루트 run(1세션 1활성)·실행 직전 정책∩principal∩부모 run∩모든 grant∩scope 검사·규칙 기반 capability/scope/constraint 상승 차단·위임 권한 전용 승인 대화상자 | △ 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이, 워크스페이스별 승인 규칙 없음 |
 | `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
 | `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
@@ -269,6 +269,7 @@ rename으로 원자적으로 쓴다.
 | 세션 공유(share) | `/share`·`/unshare` — 업스트림 croakcode와 같이 외부 공유 서버 업로드를 거부하고, 원격 공유가 없음을 알린다. TUI `session_share`/`session_unshare` 키바인드(기본 `none`)도 같은 명령을 보낸다 | ✅ |
 | 세션 export/import | `export [id] [--sanitize] [--format v1\|v2]`, `import <file\|url>`(next/ JSON + upstream v2, 공유 URL) | △ |
 | 세션 제목 | `sessions.db`의 `title` 컬럼. 첫 사용자 턴 뒤 모델에 제목 요약을 요청해 한 줄 제목을 만들고 TUI 사이드바·`session list`·v2/export·fork·legacy `session.title` mirror에 반영. 요약 실패 시 첫 사용자 문장으로 대체하며 `/title [제목]`로 수동 변경, 저장된 제목이 있으면 자동 생성을 건너뛴다 | ○ 제목 요약은 세션 모델 재사용 |
+| 프로젝트/워크스페이스 | `project`/`workspace` 테이블에 git worktree·remote·추가 디렉터리를 영속하고 세션 시작 시 현재 디렉터리를 자동 등록한다. `/projects`·`/workspaces [list\|add <경로>\|remove <id>]`, `GET /project[/current]`·`POST /project/init`·`GET/POST /project/:id/workspace`·`GET/POST /project/:id/session`과 `DELETE /project/:id/workspace/:wid`로 노출한다 | △ TUI 프로젝트 전환·워크스페이스별 설정 없음 |
 | 세션 간 메시징, 보류 큐, idle 구독 | `/send`, `/held`, `/notify` | ＋ 신규 |
 
 파일 복구는 사용자 턴마다 `write`·`edit`·`apply_patch`(이동 대상 포함)가 처음 건드리는 파일의 이전 내용을
@@ -284,12 +285,12 @@ rename으로 원자적으로 쓴다.
 |---|---|---|
 | 풀스크린 대화 UI | 자체 풀스크린(상태줄·로그·입력줄) | △ 단순 |
 | 마크다운/구문 강조 | 여러 줄 응답을 줄 단위로 나누고 제목·굵게·인라인 코드·링크·인용·목록·구분선을 렌더링한다. 코드 펜스는 마크다운 기호를 보존하고 키워드·문자열·숫자·주석을 정규식으로 강조한다 | △ 표·중첩 목록·정밀 구문 강조 없음 |
-| 목록 대화상자 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/status` 입력 시 현재 항목과 설명을 목록으로 보여 주고 ↑/↓·j/k·PageUp/PageDown·휠·Enter·Esc로 고른다. 선택은 역할/모델 적용, 스킬 입력 삽입, MCP 재연결, 테마 즉시 적용으로 이어진다. `/providers`는 자격 증명 상태를 보여 주고 게이트 선택 시 `/login`을 실행하며, `/sessions`는 저장 세션을 읽기 전용 타임라인 뷰어로, `/status`는 세션·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette`·Ctrl+G는 주요 명령을 골라 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 승인 대화상자에서 한 번 허용/세션 전체 허용/프로젝트 전체 허용/거부를 고르며 기본 선택은 거부다. 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다 | △ 메시지 포크/revert·공급자 전환(로그인만) 없음 |
+| 목록 대화상자 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/status` 입력 시 현재 항목과 설명을 목록으로 보여 주고 ↑/↓·j/k·PageUp/PageDown·휠·Enter·Esc로 고른다. 선택은 역할/모델 적용, 스킬 입력 삽입, MCP 재연결, 테마 즉시 적용으로 이어진다. `/providers`는 자격 증명 상태를 보여 주고 게이트 선택 시 `/login`을 실행하며, `/sessions`는 저장 세션을 읽기 전용 타임라인 뷰어로, `/status`는 세션·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette`·Ctrl+G는 주요 명령을 골라 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 승인 대화상자에서 한 번 허용/세션 전체 허용/프로젝트 전체 허용/모든 프로젝트에서 항상 허용/거부를 고르며 기본 선택은 거부다. 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다 | △ 메시지 포크/revert·공급자 전환(로그인만) 없음 |
 | 메시지 복사 액션 | `/copy`(기본 전체)·`/copy last`(마지막 assistant)·`/copy all`로 본문을 클립보드에 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다. 세션은 마크다운 헤더·메시지 순번·도구 호출을 포함한 트랜스크립트와 `lastAssistantText()`를 공급하며, 비TUI `/copy`는 같은 본문을 출력한다 | △ 포크/revert 연동 없음 |
 | 모델/에이전트 전환 | `/agents`로 에이전트를 바꾸고, Tab(설정 가능)으로 subagent를 건너뛰며 primary/all 역할을 순환한다. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`이면 Tab은 입력 문자로 남는다 | △ 이전 역할 단축키 없음 |
 | 파일 멘션 `@` | 입력 중 `@질의`로 프로젝트 파일 후보를 최대 6개 보여 주고(파일명 시작/포함/경로 순), 방향키 선택·Tab/Enter 삽입·Esc 닫기를 지원한다. 삽입은 `@경로 ` 텍스트이며 목록은 1.5초 캐시한다 | △ 파일 내용 자동 첨부·디렉터리 확장·라인 범위 없음 |
 | thinking 모드 | `reasoning_content`/`reasoning` 스트림을 모아 `(사고: 제목)` 헤더로 표시하고, `/thinking` 또는 `display_thinking` 키바인드(기본 `none`)로 본문 펼침/접힘을 전환한다. 선택은 설정 파일에 유지된다 | △ 스트리밍 표시 없음 |
-| 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI 전용 승인 대화상자에 명령 argv와 한 번 허용/세션 전체 허용/프로젝트 전체 허용/거부를 보여 주고(기본 거부, y/a/p/n 단축키, 요청 큐), 승인한 경우에만 permit 후 실행한다. 프로젝트 전체 허용은 `approval_rules`에 cwd별로 저장돼 새 세션·ACP에도 적용되고 `/permissions [list\|remove <id>\|clear]`로 관리한다. REPL은 `[y/N]` 텍스트 승인으로 되돌아가며 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다 | △ 전역/워크스페이스 공유 규칙과 deny 규칙 편집 UI 없음 |
+| 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI 전용 승인 대화상자에 명령 argv와 한 번 허용/세션 전체 허용/프로젝트 전체 허용/모든 프로젝트에서 항상 허용/거부를 보여 주고(기본 거부, y/a/p/g/n 단축키, 요청 큐), 승인한 경우에만 permit 후 실행한다. 프로젝트 전체 허용은 cwd별, 전역 허용은 `*` 범위로 `approval_rules`에 저장돼 새 세션·ACP에도 적용되고 `/permissions [list\|remove <id>\|clear [global]]`로 관리한다. REPL은 `[y/N]` 텍스트 승인으로 되돌아가며 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다 | △ 워크스페이스별 규칙과 deny 규칙 편집 UI 없음 |
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
 | `$EDITOR` | Ctrl+X(설정 가능)로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 되돌린다. 실행 중 화면·raw 입력을 해제하고 종료 후 복구한다 | ✅ |
 | 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫는다. 세션 id·모델/수준·에이전트·수신 규칙·피어·thinking, 작업 디렉터리, 마지막 턴 토큰/맥락 비율·세션 누적 비용(USD), MCP 서버 상태, 연결된 LSP 서버 목록, 할 일, 도구가 고친 파일의 누적 추가/삭제 줄 수를 보여주고 상태 변경을 즉시 반영한다. 왼쪽 패널 위 휠로 사이드바를 스크롤한다 | ✅ |
@@ -316,7 +317,7 @@ rename으로 원자적으로 쓴다.
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
 | 모델·variant | 게이트 모델 목록, `/model <별칭> <수준>`, `reasoning_effort`, `/provider`의 `variants` | △ 다중 공급자 없음(의도적 gate 범위) |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
-| 위임 런타임(Phase 4: 감사·영속 태스크·백그라운드·취소) | `task`(깊이 3, 부모∩자식 도구, 한 턴 다중 task 병렬) + `tasks`/`task_audit` 영속, `task_id` 재개, 백그라운드 실행·완료 알림, `/tasks` 상태·결과·감사·취소/principal 폐기, 결과 전달 가드(CX-03), 원격 태스크 조회/취소 API, permit nonce 재사용 방지, principal 발급·폐기·capability/만료, permit nonce 감사, run-id 기반 deliverable, 정책 리비전 감사, run/grant 레지스트리·감사 연결, 세션 루트 run(1세션 1활성), 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability(pattern/action)·scope/constraint 상승 차단·위임 권한 전용 승인 대화상자 | △ 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이, 전역/워크스페이스 승인 규칙 공유 없음 |
+| 위임 런타임(Phase 4: 감사·영속 태스크·백그라운드·취소) | `task`(깊이 3, 부모∩자식 도구, 한 턴 다중 task 병렬) + `tasks`/`task_audit` 영속, `task_id` 재개, 백그라운드 실행·완료 알림, `/tasks` 상태·결과·감사·취소/principal 폐기, 결과 전달 가드(CX-03), 원격 태스크 조회/취소 API, permit nonce 재사용 방지, principal 발급·폐기·capability/만료, permit nonce 감사, run-id 기반 deliverable, 정책 리비전 감사, run/grant 레지스트리·감사 연결, 세션 루트 run(1세션 1활성), 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability(pattern/action)·scope/constraint 상승 차단·위임 권한 전용 승인 대화상자 | △ 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이, 워크스페이스별 승인 규칙 없음 |
 | 에이전트 역할(`/agents`), task 위임 | `/agents [역할]`, `--agent`, `task`(역할 deny·permit·정책) | ✅ |
 
 범례: ✅ 동등 · △ 부분/다름 · ✗ 미구현 · ＋ 기존에 없는 신규
@@ -328,7 +329,7 @@ rename으로 원자적으로 쓴다.
 | 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider`, `contextLimit`(`252K`/`1M`/숫자), `compaction`(`auto`, `at` 0~1/`80%`) | △ | `/auth` API로 자격 증명을 저장하지만 모델 라우팅은 게이트 단일 공급자, 다중 provider 설정 없음 |
 | 프로젝트 지시문 | cwd→루트의 `AGENTS.md`/`CLAUDE.md`, 전역 `dataDir` 지시문, `instructions` 추가 경로를 시스템 프롬프트에 연결 | △ | 조건부 규칙·중첩 우선순위·크기 초과 시 경고 없음 |
 | 커스텀 에이전트 | `.croakcode\|.opencode`의 `agent(s)/**/*.md` frontmatter(`description`, `mode`, `tools`, `deny`, `ask`, 중첩 `permission` deny/ask) + 설정 `agent` 정의, `agent create`로 생성 | △ | 도구 표현·권한 세밀도, 생성이 모델 대화형이 아니라 결정적 스캐폴드 |
-| 셸 승인 | TUI 전용 승인 대화상자, REPL, 서버 API, ACP `session/request_permission`, `run --yes`, 프로젝트 단위 영속 승인 규칙과 `/permissions` 관리 | △ | 전역/워크스페이스 공유 규칙과 deny 규칙 편집 UI 없음 |
+| 셸 승인 | TUI 전용 승인 대화상자, REPL, 서버 API, ACP `session/request_permission`, `run --yes`, 전역/프로젝트 단위 영속 승인 규칙과 `/permissions` 관리 | △ | 워크스페이스별 규칙과 deny 규칙 편집 UI 없음 |
 | 설정 권한 | `permission`의 `allow`/`deny`/`ask`와 패턴 객체를 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용. `apply_patch`는 패치 경로별 규칙, 셸은 argv 문자열로 매칭. 선언 순서대로 마지막 일치 규칙이 이기고 규칙이 없으면 기존 에이전트 `ask`를 존중 | △ | 세션 중 규칙 변경·와일드카드 이외 정규식 없음 |
 
 설정은 뒤에 읽는 프로젝트 파일이 전역을 덮는다. 지시문은 64 KiB·16개 상한으로 읽고, 커스텀 에이전트는
@@ -435,7 +436,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **690 pass / 0 fail** (2026-12-04 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·태스크 영속/감사/`task_id` 재개/백그라운드 완료 알림/1회 주입/`/tasks cancel`/결과 전달 가드(CX-03)/원격 태스크 목록·상세·취소/permit nonce 재사용 거부/principal·permit nonce 감사/run-id deliverable/정책 리비전 감사/run·grant 레지스트리/principal 발급·폐기·grant 만료/capability 제한·상승 거부·`/tasks revoke`/TUI `/tasks` 대화상자·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한·252K/1M 파싱·자동 압축 임계/auto=false/contextLimit 우선·`/context` 런타임/reset·세션 제목 자동/모델 요약/요약 실패 대체/수동/저장 유지/store·fork·search·TUI 사이드바·프로젝트별 stats/`--project` 필터·`agent create`/permission frontmatter·TUI `@` 파일 멘션 후보/삽입/취소·마크다운/코드 강조/여러 줄 분리·목록 대화상자/테마 전환/MCP 재연결·명령 팔레트·전용 승인 대화상자(기본 거부/단축키/큐)·승인 콜백/세션 전체 허용/프로젝트 승인 규칙 영속·`/permissions` 관리·공급자/세션/상태 대화상자·TUI 메시지 복사 `/copy`/키바인드/트랜스크립트·uninstall 제거 대상/유지/안전 경로/dry-run·upgrade 버전 비교/매니페스트/캐시/오프라인/설치/체크섬/롤백·generate OpenAPI/x-codeSamples·console device 로그인/계정 파일/조직 전환·tui-thread 옵션 검증 |
+| `bun run test:next` | **700 pass / 0 fail** (2026-12-04 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·태스크 영속/감사/`task_id` 재개/백그라운드 완료 알림/1회 주입/`/tasks cancel`/결과 전달 가드(CX-03)/원격 태스크 목록·상세·취소/permit nonce 재사용 거부/principal·permit nonce 감사/run-id deliverable/정책 리비전 감사/run·grant 레지스트리/principal 발급·폐기·grant 만료/capability 제한·상승 거부·`/tasks revoke`/TUI `/tasks` 대화상자·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한·252K/1M 파싱·자동 압축 임계/auto=false/contextLimit 우선·`/context` 런타임/reset·세션 제목 자동/모델 요약/요약 실패 대체/수동/저장 유지/store·fork·search·TUI 사이드바·프로젝트별 stats/`--project` 필터·`agent create`/permission frontmatter·TUI `@` 파일 멘션 후보/삽입/취소·마크다운/코드 강조/여러 줄 분리·목록 대화상자/테마 전환/MCP 재연결·명령 팔레트·전용 승인 대화상자(기본 거부/단축키/큐)·승인 콜백/세션 전체 허용/전역/프로젝트 승인 규칙 영속·`/permissions` 관리·프로젝트/워크스페이스 레지스트리/API·공급자/세션/상태 대화상자·TUI 메시지 복사 `/copy`/키바인드/트랜스크립트·uninstall 제거 대상/유지/안전 경로/dry-run·upgrade 버전 비교/매니페스트/캐시/오프라인/설치/체크섬/롤백·generate OpenAPI/x-codeSamples·console device 로그인/계정 파일/조직 전환·tui-thread 옵션 검증 |
 | `bun run test:e2e-tui` | **통과** (2026-12-04 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit). PTY는 120x40으로 고정해 80열에서 세션 id가 잘리는 문제를 없앴다 |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |

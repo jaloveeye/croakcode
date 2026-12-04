@@ -49,6 +49,15 @@ import {
   socketDir,
 } from "./paths"
 import { findFiles, grepFiles } from "./scan"
+import {
+  addWorkspace,
+  getProject,
+  listProjects,
+  listWorkspaces,
+  projectContains,
+  registerProject,
+  removeWorkspace,
+} from "./project"
 import { loadSettings, saveSettings } from "./settings"
 import { discoverSkills } from "./skills"
 import {
@@ -871,6 +880,9 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               "/global/health",
               "/global/config",
               "/path",
+              "/project",
+              "/project/current",
+              "/project/init",
               "/event",
               "/agent",
               "/skill",
@@ -993,6 +1005,115 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             repos: repoCacheDir(),
             sockets: socketDir(),
           })
+        }
+
+        if (path === "/project" && request.method === "GET") {
+          try {
+            registerProject(cwd)
+          } catch {
+            // 현재 디렉터리를 기록하지 못해도 기존 프로젝트 목록은 돌려준다.
+          }
+          return respond(listProjects())
+        }
+
+        if ((path === "/project/current" || path === "/project/init") && request.method === (path === "/project/init" ? "POST" : "GET")) {
+          return respond(registerProject(cwd), path === "/project/init" ? 201 : 200)
+        }
+
+        if (path === "/project/workspaces" && request.method === "GET") {
+          const project = registerProject(cwd)
+          return respond(listWorkspaces(project.id))
+        }
+
+        const projectRoute = /^\/project\/([^/]+)(?:\/(session|workspace))?$/.exec(path)
+        if (projectRoute) {
+          const projectID = decodePart(projectRoute[1] as string)
+          const project = getProject(projectID)
+          if (!project) throw new ServerError(404, "project_not_found", `프로젝트를 찾을 수 없다: ${projectID}`)
+          const sub = projectRoute[2]
+
+          if (!sub && request.method === "GET") return respond(project)
+
+          if (sub === "workspace" && request.method === "GET") {
+            return respond(listWorkspaces(project.id))
+          }
+
+          if (sub === "workspace" && request.method === "POST") {
+            const body = await readJson(request)
+            const directory =
+              typeof body.directory === "string" ? body.directory : typeof body.path === "string" ? body.path : ""
+            if (!directory) {
+              throw new ServerError(400, "invalid_workspace", "워크스페이스 directory 가 필요하다")
+            }
+            try {
+              return respond(
+                addWorkspace(project.id, directory, {
+                  type: typeof body.type === "string" ? body.type : undefined,
+                  name: typeof body.name === "string" ? body.name : undefined,
+                }),
+                201,
+              )
+            } catch (error) {
+              throw new ServerError(400, "workspace_unavailable", (error as Error).message)
+            }
+          }
+
+          if (sub === "session" && request.method === "GET") {
+            const limit = parseLimit(url.searchParams.get("limit"), 20, MAX_LIST_LIMIT)
+            const search = (url.searchParams.get("search") ?? "").trim().toLowerCase()
+            const out: Array<Record<string, unknown>> = []
+            for (const row of listHistory(MAX_LIST_LIMIT * 5)) {
+              if (!row.cwd || !projectContains(project, row.cwd)) continue
+              const info = exportHistoryV2(row.id)?.info
+              if (!info) continue
+              if (
+                search &&
+                !`${row.id} ${row.title ?? ""} ${String(info.title ?? "")} ${row.cwd}`.toLowerCase().includes(search)
+              )
+                continue
+              out.push(info)
+              if (out.length >= limit) break
+            }
+            return respond(out)
+          }
+
+          if (sub === "session" && request.method === "POST") {
+            const body = await readJson(request)
+            const target = sessionCwd(body, project.worktree)
+            if (!projectContains(project, target)) {
+              throw new ServerError(400, "invalid_cwd", "세션 디렉터리가 이 프로젝트 안에 있지 않다")
+            }
+            const agent = promptAgent(body, target)
+            const title =
+              typeof body.title === "string" && body.title.trim()
+                ? body.title.trim().slice(0, 200)
+                : `세션 ${new Date().toISOString()}`
+            const store = createHistoryStore(target, undefined, agent, {
+              ...(newLegacyOptions(title) ?? {}),
+              title,
+            })
+            try {
+              store.setStatus("idle")
+            } finally {
+              store.close()
+            }
+            const info = historyInfo(store.id)
+            if (info) publish("session.updated", { info })
+            return respond(info, 201)
+          }
+        }
+
+        const workspaceRoute = /^\/project\/([^/]+)\/workspace\/([^/]+)$/.exec(path)
+        if (workspaceRoute && request.method === "DELETE") {
+          const projectID = decodePart(workspaceRoute[1] as string)
+          const workspaceID = decodePart(workspaceRoute[2] as string)
+          if (!getProject(projectID)) {
+            throw new ServerError(404, "project_not_found", `프로젝트를 찾을 수 없다: ${projectID}`)
+          }
+          if (!removeWorkspace(projectID, workspaceID)) {
+            throw new ServerError(404, "workspace_not_found", `워크스페이스를 찾을 수 없다: ${workspaceID}`)
+          }
+          return respond(true)
         }
 
         if (path === "/agent" && request.method === "GET") {

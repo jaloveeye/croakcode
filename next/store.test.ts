@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import {
   addApprovalRule,
+  addGlobalApprovalRule,
   claimNonce,
   clearApprovalRules,
   createHistoryStore,
@@ -19,6 +20,8 @@ import {
   legacyMirrorFile,
   legacySessionFile,
   listApprovalRules,
+  listEffectiveApprovalRules,
+  listGlobalApprovalRules,
   listHistory,
   loadHistory,
   openDb,
@@ -319,6 +322,29 @@ describe("history store", () => {
     expect(listApprovalRules(other)).toEqual([])
     expect(clearApprovalRules(other)).toBe(0)
     expect(listApprovalRules(root)).toHaveLength(1)
+  })
+
+  test("전역 승인 규칙은 모든 프로젝트에 적용되고 프로젝트 규칙이 덮는다", () => {
+    const other = join(root, "other-global")
+    mkdirSync(other, { recursive: true })
+    addGlobalApprovalRule("read", "*.txt")
+    addApprovalRule(root, "read", "blocked.txt", "deny")
+
+    expect(listGlobalApprovalRules()).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "*.txt", scope: "global" }),
+    )
+    expect(listApprovalRules(other)).toEqual([])
+    expect(listEffectiveApprovalRules(other)).toHaveLength(1)
+    expect(listEffectiveApprovalRules(root).map((rule) => [rule.pattern, rule.action, rule.scope])).toEqual([
+      ["*.txt", "allow", "global"],
+      ["blocked.txt", "deny", "project"],
+    ])
+
+    const global = listGlobalApprovalRules()[0]!
+    expect(removeApprovalRule(other, global.id, "global")).toBe(true)
+    expect(listGlobalApprovalRules()).toEqual([])
+    expect(listApprovalRules(root)).toHaveLength(1)
+    expect(clearApprovalRules(root, "global")).toBe(0)
   })
 
   test("run 저장소도 이력 목록과 재개 대상에 포함된다", () => {

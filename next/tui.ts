@@ -666,7 +666,13 @@ export function createTui(
         items.push({
           label: "이 프로젝트에서 항상 허용 (p)",
           value: "always-project",
-          description: "다음 세션에도 적용되는 승인 규칙으로 저장",
+          description: "이 프로젝트의 다음 세션에도 적용되는 규칙으로 저장",
+        })
+        quick.g = items.length
+        items.push({
+          label: "모든 프로젝트에서 항상 허용 (g)",
+          value: "always-global",
+          description: "모든 프로젝트에 적용되는 전역 승인 규칙으로 저장",
         })
       }
     }
@@ -677,7 +683,11 @@ export function createTui(
       items,
       (item) => {
         const value = item.value
-        finishApproval(value === "once" || value === "always" || value === "always-project" ? value : "deny")
+        finishApproval(
+          value === "once" || value === "always" || value === "always-project" || value === "always-global"
+            ? value
+            : "deny",
+        )
       },
       request.detail ?? request.patterns?.join(", "),
       () => finishApproval("deny"),
@@ -819,7 +829,9 @@ export function createTui(
     { name: "login", summary: "croak-gate에 로그인한다" },
     { name: "logout", summary: "로그인 세션을 지운다" },
     { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
-    { name: "permissions", summary: "저장된 프로젝트 승인 규칙을 본다" },
+    { name: "permissions", summary: "저장된 프로젝트/전역 승인 규칙을 본다" },
+    { name: "projects", summary: "등록된 프로젝트와 현재 프로젝트를 본다" },
+    { name: "workspaces", summary: "현재 프로젝트의 워크스페이스를 관리한다" },
     { name: "share", summary: "세션 공유를 요청한다" },
     { name: "unshare", summary: "세션 공유를 해제한다" },
   ]

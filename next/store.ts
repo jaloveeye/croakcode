@@ -94,6 +94,16 @@ export function openDb(): Database {
     "CREATE TABLE IF NOT EXISTS approval_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, cwd TEXT NOT NULL, permission TEXT NOT NULL, pattern TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(cwd, permission, pattern))",
   )
   db.exec("CREATE INDEX IF NOT EXISTS approval_rules_cwd_idx ON approval_rules (cwd, id)")
+  // 프로젝트(cwd/git worktree)와 그 안의 추가 작업 디렉터리(워크스페이스)를 기록한다.
+  // 세션의 cwd는 그대로 두고, 프로젝트 API·/projects 명령이 이 레지스트리를 읽는다.
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS project (id TEXT PRIMARY KEY, worktree TEXT NOT NULL, vcs TEXT, name TEXT, remote TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, time_initialized INTEGER)",
+  )
+  db.exec("CREATE INDEX IF NOT EXISTS project_worktree_idx ON project (worktree)")
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'local', name TEXT NOT NULL DEFAULT '', branch TEXT, directory TEXT, time_created INTEGER NOT NULL, time_used INTEGER NOT NULL)",
+  )
+  db.exec("CREATE INDEX IF NOT EXISTS workspace_project_idx ON workspace (project_id, time_used)")
   return db
 }
 
@@ -145,25 +155,30 @@ export function claimNonce(value: string, exp: number): boolean {
   }
 }
 
+export type ApprovalScope = "project" | "global"
+
 export type StoredApprovalRule = {
   id: number
   permission: string
   pattern: string
   action: "allow" | "deny"
+  scope: ApprovalScope
   createdAt: number
 }
+
+/** 전역 규칙은 실제 cwd와 겹치지 않는 sentinel에 저장한다. approvalScope 는 항상 절대 경로다. */
+export const GLOBAL_APPROVAL_SCOPE = "*"
 
 function approvalScope(cwd: string): string {
   return resolve(cwd)
 }
 
-/** 프로젝트(cwd)에 저장된 승인 규칙을 선언 순서대로 읽는다. */
-export function listApprovalRules(cwd: string): StoredApprovalRule[] {
+function readApprovalRules(scopeValue: string, scope: ApprovalScope): StoredApprovalRule[] {
   const db = openDb()
   try {
     const rows = db
       .query("SELECT id, permission, pattern, action, created_at FROM approval_rules WHERE cwd = ? ORDER BY id")
-      .all(approvalScope(cwd)) as Array<{
+      .all(scopeValue) as Array<{
       id: number
       permission: string
       pattern: string
@@ -177,8 +192,43 @@ export function listApprovalRules(cwd: string): StoredApprovalRule[] {
         permission: row.permission,
         pattern: row.pattern,
         action: row.action as "allow" | "deny",
+        scope,
         createdAt: row.created_at,
       }))
+  } finally {
+    db.close()
+  }
+}
+
+/** 프로젝트(cwd)에 저장된 승인 규칙을 선언 순서대로 읽는다. */
+export function listApprovalRules(cwd: string): StoredApprovalRule[] {
+  return readApprovalRules(approvalScope(cwd), "project")
+}
+
+/** 모든 프로젝트에 적용되는 승인 규칙을 읽는다. */
+export function listGlobalApprovalRules(): StoredApprovalRule[] {
+  return readApprovalRules(GLOBAL_APPROVAL_SCOPE, "global")
+}
+
+/**
+ * 실제 판정에 쓰는 규칙 목록. 전역 규칙을 먼저, 프로젝트 규칙을 나중에 두어
+ * 같은 권한·패턴에서는 프로젝트 규칙이 전역 규칙을 덮게 한다.
+ */
+export function listEffectiveApprovalRules(cwd: string): StoredApprovalRule[] {
+  return [...listGlobalApprovalRules(), ...listApprovalRules(cwd)]
+}
+
+function writeApprovalRule(
+  scopeValue: string,
+  permission: string,
+  pattern: string,
+  action: "allow" | "deny",
+): void {
+  const db = openDb()
+  try {
+    db.query(
+      "INSERT INTO approval_rules (cwd, permission, pattern, action, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cwd, permission, pattern) DO UPDATE SET action = excluded.action, created_at = excluded.created_at",
+    ).run(scopeValue, permission, pattern, action, Date.now())
   } finally {
     db.close()
   }
@@ -191,31 +241,35 @@ export function addApprovalRule(
   pattern: string,
   action: "allow" | "deny" = "allow",
 ): void {
+  writeApprovalRule(approvalScope(cwd), permission, pattern, action)
+}
+
+/** 같은 전역·권한·패턴의 규칙은 하나만 남기고 마지막 결정으로 갱신한다. */
+export function addGlobalApprovalRule(
+  permission: string,
+  pattern: string,
+  action: "allow" | "deny" = "allow",
+): void {
+  writeApprovalRule(GLOBAL_APPROVAL_SCOPE, permission, pattern, action)
+}
+
+/** 규칙 하나를 지운다. 스코프를 생략하면 기존처럼 프로젝트 규칙만 지운다. */
+export function removeApprovalRule(cwd: string, id: number, scope: ApprovalScope = "project"): boolean {
   const db = openDb()
   try {
-    db.query(
-      "INSERT INTO approval_rules (cwd, permission, pattern, action, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cwd, permission, pattern) DO UPDATE SET action = excluded.action, created_at = excluded.created_at",
-    ).run(approvalScope(cwd), permission, pattern, action, Date.now())
+    const scopeValue = scope === "global" ? GLOBAL_APPROVAL_SCOPE : approvalScope(cwd)
+    return db.query("DELETE FROM approval_rules WHERE cwd = ? AND id = ?").run(scopeValue, id).changes === 1
   } finally {
     db.close()
   }
 }
 
-/** 이 프로젝트의 규칙 하나를 지운다. 다른 프로젝트의 같은 id는 건드리지 않는다. */
-export function removeApprovalRule(cwd: string, id: number): boolean {
+/** 이 프로젝트(또는 전역)의 승인 규칙을 모두 지운다. */
+export function clearApprovalRules(cwd: string, scope: ApprovalScope = "project"): number {
   const db = openDb()
   try {
-    return db.query("DELETE FROM approval_rules WHERE cwd = ? AND id = ?").run(approvalScope(cwd), id).changes === 1
-  } finally {
-    db.close()
-  }
-}
-
-/** 이 프로젝트의 승인 규칙을 모두 지운다. */
-export function clearApprovalRules(cwd: string): number {
-  const db = openDb()
-  try {
-    return db.query("DELETE FROM approval_rules WHERE cwd = ?").run(approvalScope(cwd)).changes
+    const scopeValue = scope === "global" ? GLOBAL_APPROVAL_SCOPE : approvalScope(cwd)
+    return db.query("DELETE FROM approval_rules WHERE cwd = ?").run(scopeValue).changes
   } finally {
     db.close()
   }

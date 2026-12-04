@@ -201,6 +201,43 @@ describe("serve API", () => {
     expect(await todo.json()).toEqual([])
   })
 
+  test("project API는 현재 프로젝트·워크스페이스·프로젝트 세션을 노출한다", async () => {
+    const server = await serve()
+    const currentResponse = await request(server, "/project/current")
+    expect(currentResponse.status).toBe(200)
+    const current = (await currentResponse.json()) as Json
+    expect(current.worktree).toBe(root)
+    expect(String(current.id)).toStartWith("prj_")
+
+    const projectList = (await (await request(server, "/project")).json()) as Json[]
+    expect(projectList.map((item) => item.id)).toContain(current.id)
+
+    const initialized = await request(server, "/project/init", "POST")
+    expect(initialized.status).toBe(201)
+    expect(((await initialized.json()) as Json).id).toBe(current.id)
+
+    const extra = join(root, "extra-workspace")
+    mkdirSync(extra, { recursive: true })
+    const added = await request(server, `/project/${current.id}/workspace`, "POST", {
+      directory: extra,
+      name: "extra",
+    })
+    expect(added.status).toBe(201)
+    const workspace = (await added.json()) as Json
+    expect(workspace.directory).toBe(extra)
+    expect(workspace.projectID).toBe(current.id)
+
+    const workspaces = (await (await request(server, `/project/${current.id}/workspace`)).json()) as Json[]
+    expect(workspaces.map((item) => item.id)).toContain(workspace.id)
+
+    const created = await createSession(server, { title: "프로젝트 세션" })
+    const sessions = (await (await request(server, `/project/${current.id}/session`)).json()) as Json[]
+    expect(sessions.map((item) => item.id)).toContain(created.id)
+
+    expect((await request(server, `/project/${current.id}/workspace/${workspace.id}`, "DELETE")).status).toBe(200)
+    expect((await request(server, "/project/prj_missing")).status).toBe(404)
+  })
+
   test("메시지를 보내면 이력에 사용자/도우미 메시지가 저장되고 idle이 된다", async () => {
     const server = await serve({ gate: textGate("서버 응답") })
     const created = await createSession(server)

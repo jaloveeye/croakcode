@@ -20,7 +20,7 @@
 | 배포 대체 | 기존 `croakcode` 바이너리를 실제로 대체할 수 있는가 | 25~30% |
 
 **현재 한 줄 결론:** 표면 기능은 상당히 갖췄고 `run`·서버/ACP 셸 승인·지시문·커스텀 에이전트까지 연결했지만,
-장기 세션 자동 압축과 모델 요약 자동 제목이 들어갔지만 모델 요약 제목·워크스페이스·성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
+장기 세션 자동 압축·모델 요약 자동 제목·프로젝트/워크스페이스 레지스트리·전역 승인 규칙까지 들어갔지만 프로젝트 전환 UI와 성숙한 TUI가 부족하고 다중 공급자는 게이트 단일 공급자로 범위를 고정해 아직 **“부분 대체 시제품”** 단계다.
 
 ## 1. 갱신 규칙 (필수)
 
@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-04 |
-| 기준 커밋 | `a78c899` + task-phase4/task-deliverable/remote-task-api/principal-grant-lifecycle 커밋 + delegation-effective-authority/approval-ux/approval-rules |
+| 기준 커밋 | `a78c899` + task-phase4/task-deliverable/remote-task-api/principal-grant-lifecycle 커밋 + delegation-effective-authority/approval-ux/approval-rules/global-approval/project-workspace |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 690 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
+| `next` 테스트 기록 | 700 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-04 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | `next/commands.ts`가 `upstream/.../initialize.txt`, `review.txt`를 import |
@@ -64,7 +64,7 @@
 | 비대화형 `run` | 메시지·도구·세션·포맷·첨부·모델·에이전트·권한 옵션을 갖춘 완전한 에이전트 실행 | 프롬프트를 세션 에이전트로 실행하고 `--format text\|json`, `--attach`, `--agent`, `--model`, `--yes` 지원. 기존 `run <file> [prompt]`는 파일 요약 모드로 유지 | 부분~동등 | 권한 규칙 세밀도·MCP/플러그인 옵션 차이 |
 | 대화형 세션 | 풀 TUI + 서버/세션 코어 | 자체 TUI + 자체 세션 루프 | 부분 | TUI·세션 코어가 별도 구현이라 세부 동작 차이 |
 | 에이전트 역할 | `opencode.json`/`.croakcode/agent/*.md` 커스텀 정의 | 내장 12개 + `.croakcode`/`.opencode`의 `agent(s)/*.md` frontmatter와 `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
-| 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | `tasks`·`task_audit` 영속, `task_id` 재개, 백그라운드 실행, `/tasks` 상태·결과·감사·취소·principal 폐기, 결과 전달 가드(CX-03), 깊이 3, 최대 4 병렬, 원격 목록·상세·취소 API, principal 발급·폐기·capability/만료, permit nonce·정책 리비전 감사, run-id 기반 결과 전달 가드, run/grant 레지스트리 영속·감사 연결, 세션 루트 run(1세션 1활성), 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability·scope/constraint 상승 차단, 위임 권한 전용 승인 대화상자 | 부분~동등 | 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이, 전역/워크스페이스 승인 규칙 공유 없음 |
+| 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | `tasks`·`task_audit` 영속, `task_id` 재개, 백그라운드 실행, `/tasks` 상태·결과·감사·취소·principal 폐기, 결과 전달 가드(CX-03), 깊이 3, 최대 4 병렬, 원격 목록·상세·취소 API, principal 발급·폐기·capability/만료, permit nonce·정책 리비전 감사, run-id 기반 결과 전달 가드, run/grant 레지스트리 영속·감사 연결, 세션 루트 run(1세션 1활성), 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability·scope/constraint 상승 차단, 위임 권한 전용 승인 대화상자 | 부분~동등 | 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이, 워크스페이스별 승인 규칙 없음 |
 | `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현 | 부분 | 세부 정책·UI 차이 |
 | 프로젝트 지시문 | `AGENTS.md`, `CLAUDE.md`, `config.instructions` 로드 | cwd→루트 `AGENTS.md`/`CLAUDE.md` + 전역 + `instructions` 추가 파일을 시스템 프롬프트에 연결 | 부분~동등 | 조건부/중첩 규칙 우선순위 없음 |
 | 통합 설정 | `opencode.json`의 model, agent, permission, instructions, command, provider 등 | `croakcode.json`/`opencode.json`에서 model, `default_agent`, instructions, `agent` 정의, `permission`, `command`, provider, `contextLimit`(`252K`/`1M`), `compaction` 병합. permission은 `shell`/`edit`/`apply_patch`/MCP·플러그인 도구에 적용되고 command는 파일 명령보다 우선 | 부분~동등 | 공급자 모델 라우팅·다중 provider 설정은 아직 분리 |
@@ -81,8 +81,8 @@
 | `write` / `edit` | 범용, 크기 제한 완화 | session 전용, 64 KiB/16 KiB, permit | 부분 | `run` 불가, 대용량 파일 불가 |
 | `apply_patch` | upstream 형식 | 동일 형식·다중 파일·permit | 부분 | cwd 밖·대용량 제한 |
 | `glob` / `grep` | ripgrep 기반 범용 | cwd 한정, grep은 대소문자 무시 부분 문자열 | 부분 | 정규식·복잡한 include/탐색 범위 제한 |
-| `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성. 프로젝트 단위 승인 규칙을 저장하고 `/permissions`로 조회·삭제 | 부분~동등 | 전역/워크스페이스 승인 규칙 공유 없음 |
-| `task` | 영속·감사·백그라운드 위임 | 영속 태스크·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 목록/상세/취소 API, principal 발급·폐기·capability/만료, permit nonce·정책 리비전 감사, run-id 기반 결과 전달 가드, run/grant 레지스트리 영속·감사 연결, 세션 루트 run(1세션 1활성)과 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability(pattern/action)와 grant scope/constraint 상승 차단, 위임 권한 전용 승인 대화상자 | 부분~동등 | 업스트림 delegation 레지스트리·조직 정책 레이어와 세부 구조 차이, 전역/워크스페이스 승인 규칙 공유 없음 |
+| `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성. 전역/프로젝트 단위 승인 규칙을 저장하고 `/permissions`로 조회·삭제 | 부분~동등 | 워크스페이스별 승인 규칙 없음 |
+| `task` | 영속·감사·백그라운드 위임 | 영속 태스크·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 목록/상세/취소 API, principal 발급·폐기·capability/만료, permit nonce·정책 리비전 감사, run-id 기반 결과 전달 가드, run/grant 레지스트리 영속·감사 연결, 세션 루트 run(1세션 1활성)과 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability(pattern/action)와 grant scope/constraint 상승 차단, 위임 권한 전용 승인 대화상자 | 부분~동등 | 업스트림 delegation 레지스트리·조직 정책 레이어와 세부 구조 차이, 워크스페이스별 승인 규칙 없음 |
 | `todowrite` | todo 도구 | 세션별 JSON, `/todos` | 부분 | 영속·표시는 충분, 모델/서버 연동 차이 |
 | `skill` | 스킬 도구 + 슬래시 명령 | 스킬 도구 + `/skills` + `/<스킬명>` 실행 | 동등 | — |
 | `lsp` | 다중 서버 | 확장자·설정·루트 자동 감지, 세션 재사용 | 부분~동등 | 일부 서버/기능 차이 |
@@ -150,7 +150,7 @@
 | 위임 태스크 | 없음 | `/tasks [list\|show <id>\|cancel <id>\|revoke <id>]` — 영속 상태·결과·감사 조회, 실행 중 백그라운드 취소, principal·하위 grant 폐기. 원격 `GET /session/:id/tasks[/:taskId]`·`POST .../cancel`, attach `/tasks` | 신규 | 산출물(deliverable) 위임 정책 없음 |
 | 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound` | 신규 | 기존에 없던 기능 |
 
-슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하고 첫 사용자 턴 뒤 모델이 제목을 요약하고 실패하면 첫 메시지로 대체한다. 프로젝트 단위 승인 규칙은 `/permissions`로 관리하지만, 워크스페이스 공유 규칙·공급자 전환의 깊이는 아직 따라오지 않았다.
+슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하고 첫 사용자 턴 뒤 모델이 제목을 요약하고 실패하면 첫 메시지로 대체한다. 승인 규칙은 전역/프로젝트 범위로 나눠 `/permissions`로 관리하고 프로젝트·워크스페이스는 `/projects`·`/workspaces`와 서버 API로 등록·조회하지만, 세션 TUI에서 프로젝트를 전환하는 흐름과 워크스페이스별 승인 규칙은 아직 따라오지 않았다.
 
 ## 7. 세션 / 영속 / 복구
 
@@ -165,11 +165,11 @@
 | 세션 공유 | croakcode는 외부 업로드 거부 | 동일하게 거부 | 의도적 | 기존 정책과 동일 |
 | export/import | v1/v2/공유 URL | 지원 | 부분~동등 | 세부 포맷 차이 |
 | 세션 제목/요약 | 모델이 대화를 요약해 자동 생성 | 첫 사용자 턴 뒤 모델에 제목 요약을 요청해 `sessions.db`·TUI 사이드바·CLI 목록·v2/export·fork·legacy mirror에 반영하고, 요약 실패 시 첫 메시지로 대체한다. `/title [제목]` 수동 변경 | 동등에 가까움 | 제목 요약은 세션 모델을 재사용하며 별도 소형 모델 라우팅은 없음 |
-| 프로젝트/워크스페이스 | 프로젝트·worktree·workspace | cwd 단일 | 없음 | 멀티 프로젝트·워크스페이스 없음 |
+| 프로젝트/워크스페이스 | 프로젝트·worktree·workspace | `project`/`workspace` 테이블에 git worktree·remote·추가 디렉터리를 등록하고 `/projects`·`/workspaces [list\|add <경로>\|remove <id>]`·`GET /project[/current]`·`POST /project/init`·`GET/POST /project/:id/workspace`·`GET/POST /project/:id/session`로 노출한다. 세션 시작 시 현재 디렉터리를 자동 등록한다(`next/project.ts`, `next/session.ts`, `next/server.ts`, 테스트) | 부분 | TUI 프로젝트 전환·워크스페이스별 설정/승인 규칙 없음 |
 | 세션 간 메시징 | 없음 | 있음 | 신규 | — |
 
 세션은 기본기는 상당히 갖췄고, `/undo`는 이제 메시지 이력과 함께 도구가 바꾼 파일도 되돌린다.
-맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 워크스페이스다.
+맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 프로젝트/워크스페이스는 레지스트리와 API까지 연결됐고 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 프로젝트 전환 UI다.
 
 ## 8. TUI
 
@@ -177,12 +177,12 @@
 |---|---|---|---|---|
 | 풀스크린 UI | 성숙한 TUI | 자체 TUI | 부분 | 레이아웃·상태 표시 단순 |
 | 마크다운 렌더링 | 마크다운 + 구문 강조 | 여러 줄 응답 분리, 제목/굵게/인라인 코드/링크/인용/목록/구분선 렌더링, 코드 펜스 안 키워드·문자열·숫자·주석 단순 강조(`next/tui.ts`, 테스트) | 부분 | 표·중첩 목록·언어별 정밀 구문 강조 없음 |
-| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/tasks`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/tasks`는 이 세션의 위임 태스크 상태·결과·감사를 열며, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 대화상자로 열어 한 번 허용/세션 전체 허용/프로젝트 전체 허용/거부를 고르고, 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다. 기본 선택은 거부이며 y/a/p/n 단축키와 요청 큐를 지원한다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 메시지 포크/revert·공급자 전환(로그인만) 없음 |
+| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/tasks`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/tasks`는 이 세션의 위임 태스크 상태·결과·감사를 열며, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 대화상자로 열어 한 번 허용/세션 전체 허용/프로젝트 전체 허용/모든 프로젝트에서 항상 허용/거부를 고르고, 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다. 기본 선택은 거부이며 y/a/p/g/n 단축키와 요청 큐를 지원한다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, 테스트) | 부분 | 메시지 포크/revert·공급자 전환(로그인만) 없음 |
 | 파일 멘션 `@` | 파일 컨텍스트 첨부 | 입력 중 `@질의`로 파일 경로 후보를 최대 6개 보여 주고 방향키·Tab/Enter로 삽입, Esc로 취소(`next/tui.ts`, 테스트) | 부분 | 삽입은 경로 텍스트만이며 파일 내용 자동 첨부·디렉터리 확장·라인 범위는 없음 |
 | 에디터 컨텍스트 | 열린 파일/선택 영역 전달 | 없음 | 없음 | IDE 연동 대화 컨텍스트 없음 |
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
 | 셸 모드 `!` | 지원 | 지원 — `!명령 [인자...]`을 argv로 파싱해 기존 셸 승인·permit 경로로 실행. 파이프·리다이렉션 없음 | 부분~동등 | 셸 연산자·변수 확장 없음 |
-| 승인 UI | 도구 실행 전 승인 | TUI 전용 승인 대화상자(도구·셸·MCP·플러그인, 한 번/세션 전체/프로젝트 전체, 위임 권한은 한 번/거부, 기본 거부, 요청 큐, y/a/p/n), REPL 텍스트 승인, 게이트 permit(셸 임의 명령), 서버 `/permission`·ACP `session/request_permission`·`run --yes`. 프로젝트 전체 허용은 `sessions.db`의 `approval_rules`에 프로젝트(cwd)별로 저장되고 `/permissions [list\|remove <id>\|clear]`로 관리하며 새 세션에도 적용된다(`next/tui.ts`, `next/session.ts`, `next/store.ts`, `next/permissions.ts`, `next/cli.ts`, 테스트) | 부분~동등 | 전역/워크스페이스 공유 규칙과 deny 규칙 편집 UI 없음 |
+| 승인 UI | 도구 실행 전 승인 | TUI 전용 승인 대화상자(도구·셸·MCP·플러그인, 한 번/세션 전체/프로젝트 전체/모든 프로젝트에서 항상 허용, 위임 권한은 한 번/거부, 기본 거부, 요청 큐, y/a/p/g/n), REPL 텍스트 승인, 게이트 permit(셸 임의 명령), 서버 `/permission`·ACP `session/request_permission`·`run --yes`. 프로젝트 전체 허용은 cwd별, 전역 허용은 `*` 범위로 `sessions.db`의 `approval_rules`에 저장되고 `/permissions [list\|remove <id>\|clear [global]]`로 관리하며 새 세션에도 적용된다(`next/tui.ts`, `next/session.ts`, `next/store.ts`, `next/permissions.ts`, `next/cli.ts`, 테스트) | 부분~동등 | 워크스페이스별 규칙과 deny 규칙 편집 UI 없음 |
 | 사이드바 | 있음 | 제목·세션·모델·비용·MCP·LSP·todo·수정 파일 | 부분~동등 | — |
 | 에이전트 순환 | Tab으로 다음/이전 역할 | Tab(설정 가능)으로 subagent를 건너뛰고 primary/all 역할 순환. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`으로 해제 | 부분~동등 | 이전 역할 단축키 없음 |
 | which-key | 있음 | 전체 키바인드 패널 | 동등 | — |
@@ -196,7 +196,7 @@
 | 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI | 부분 | undo/redo/compact/이미지/승인 없음 |
 
 TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드·`$EDITOR` 편집·`@` 파일 경로 멘션·경량 마크다운도
-들어갔고 역할·모델·스킬·MCP·테마·공급자·세션·상태를 목록 대화상자로, 도구 승인과 프로젝트 단위 승인 규칙을 전용 대화상자·`/permissions`로 다룰 수 있지만, **메시지 포크/revert, 파일 내용 자동 첨부, 전역/워크스페이스 승인 규칙 공유**가 빠져 있어 기존 사용자가 느끼는 완성도 차이가 크다.
+들어갔고 역할·모델·스킬·MCP·테마·공급자·세션·상태를 목록 대화상자로, 도구 승인과 전역/프로젝트 단위 승인 규칙을 전용 대화상자·`/permissions`로 다룰 수 있지만, **메시지 포크/revert, 파일 내용 자동 첨부, 워크스페이스별 승인 규칙**이 빠져 있어 기존 사용자가 느끼는 완성도 차이가 크다.
 
 ## 9. 서버 / 웹 / 원격 / IDE
 
@@ -218,13 +218,13 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | gate 로그인/로그아웃/whoami | 있음 | PKCE, 토큰 자동 갱신 | 부분~동등 | gate 한정 |
 | 다중 공급자 인증 | 있음 | `/auth` API로 API/OAuth/well-known 자격 증명을 저장·삭제하지만 모델 라우팅은 게이트 단일 공급자 범위 고정 | 의도적 | 임의 공급자 모델 호출·공급자별 설정 없음 |
 | 정책(전역/세션 deny, 패턴) | 있음 | `deny`, `sessions[*]`, `prefix*`, `/agent-perm` | 부분~동등 | 세부 규칙 차이 |
-| 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 전용 승인 대화상자 뒤 permit, 세션·프로젝트 한정 항상 허용 지원 | 부분~동등 | 전역/워크스페이스 승인 규칙 공유 없음 |
+| 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 전용 승인 대화상자 뒤 permit, 세션·프로젝트·전역 한정 항상 허용 지원 | 부분~동등 | 워크스페이스별 승인 규칙 없음 |
 | 프로젝트 신뢰 옵트인 | 있음 | MCP/LSP/plugin trust env | 부분~동등 | — |
 | 경로/비밀/네트워크 차단 | 있음 | cwd·비밀 경로·사설망·symlink 차단 | 동등 이상 | 안전 측면은 강화 |
 | 감사/관측 | 위임 감사 포함 | `tasks`·`task_audit` 영속. 실행 시작/종료/취소, 하위 도구 allow/deny/ask 결정, 검증된 permit nonce(`permit.verified`), 실행 principal, 정책 리비전, 실행 run·부모 run·허용 grant를 기록하며 프롬프트·도구 인자·출력은 저장하지 않는다(AU-INV-3) | 부분~동등 | 업스트림 grant id·run registry 대비 구조 차이 |
 | console/org | 있음 | device-code 로그인·계정 파일·조직 조회/전환/열기/로그아웃 | 부분~동등 | 업스트림 DB 대신 `console.json`, 다중 계정 동시 갱신 캐시 없음 |
 
-보안은 오히려 `next/`가 더 보수적인 부분이 있다. **승인 UX**는 전용 대화상자와 프로젝트 단위 영속 규칙까지 보강했지만 전역/워크스페이스 공유 규칙은 아직 없고, 다중 공급자는 게이트 단일 공급자로 의도적으로 범위를 좁혔다.
+보안은 오히려 `next/`가 더 보수적인 부분이 있다. **승인 UX**는 전용 대화상자와 전역/프로젝트 영속 규칙까지 보강했지만 워크스페이스별 규칙은 아직 없고, 다중 공급자는 게이트 단일 공급자로 의도적으로 범위를 좁혔다.
 
 ## 11. 확장성
 
@@ -248,7 +248,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass / 0 fail | next 690 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
+| 테스트 | 루트 179 pass / 0 fail | next 700 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
 | 소스 결합 | — | `next/commands.ts`가 upstream 템플릿 import | 부분 | “완전 독립”은 아직 아님 |
 
 `next/`는 런타임은 독립적이지만, `next/commands.ts`가 `../upstream/.../initialize.txt`,
@@ -259,7 +259,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 프로젝트/워크스페이스 공유, 전역 승인 규칙, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환 |
+| 단순 미구현 | 프로젝트 전환 TUI, 워크스페이스별 설정/승인 규칙, TUI 메시지 포크/revert, 마크다운 표/정밀 구문 강조, attach TUI의 원격 TUI 이벤트 소비, 배포 전환 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -280,7 +280,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] 세션: 자동 압축 — `contextLimit`(`252K`/`1M`)과 `compaction.at`(기본 80%) 기준, 성공 턴 뒤 자동 실행(`next/config.ts`, `next/session.ts`, 테스트)
 - [x] 세션: 자동 제목 — 첫 사용자 메시지에서 한 줄 제목을 만들어 저장하고 사이드바·세션 목록·v2/export·fork·legacy mirror에 반영, `/title [제목]` 수동 변경 (`next/session.ts`, `next/store.ts`, 테스트)
 - [x] 세션: 모델 요약 제목 — 첫 턴 뒤 모델에 한 줄 제목을 요약시키고 실패 시 첫 메시지로 대체 (`next/session.ts`, 테스트)
-- [ ] 세션: 프로젝트/워크스페이스
+- [x] 세션: 프로젝트/워크스페이스 — git worktree·remote를 `project`에, 추가 디렉터리를 `workspace`에 영속하고 세션 시작 시 자동 등록한다. `/projects`·`/workspaces [list\|add <경로>\|remove <id>]`와 `GET /project[/current]`·`POST /project/init`·`GET/POST /project/:id/workspace`·`GET/POST /project/:id/session`을 제공한다(`next/project.ts`, `next/session.ts`, `next/server.ts`, 테스트)
 - [x] TUI `!` 셸 모드: `!명령 [인자...]`을 argv로 파싱해 TUI/REPL 승인·permit 경로로 실행(파이프·리다이렉션 없음)
 - [x] TUI `$EDITOR`: `$VISUAL`/`$EDITOR`로 현재 입력을 편집(Ctrl+X)하고 결과를 입력줄에 반영
 - [x] TUI `@` 파일 멘션: 입력 중 `@질의`로 파일 후보를 최대 6개 보여 주고 방향키·Tab/Enter로 경로를 삽입, Esc로 닫는다 (`next/tui.ts`, 테스트)
@@ -290,6 +290,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] TUI 공급자·세션·상태 대화상자: `/providers`(게이트 로그인·자격 증명 상태), `/sessions`(저장 세션 타임라인 뷰어), `/status`(세션·토큰·비용·MCP·LSP·수정 파일)를 읽기 전용 대화상자로 연다 (`next/tui.ts`, `next/session.ts`, 테스트)
 - [x] TUI 메시지 액션: `/copy [last|all]`로 마지막 assistant 메시지나 전체 마크다운 트랜스크립트를 클립보드에 복사하고, `messages_copy`/`session_copy` 키바인드와 팔레트 항목을 추가한다. 세션은 `lastAssistantText()`·`transcriptText()`를 제공하고 비TUI `/copy`는 본문을 출력한다 (`next/tui.ts`, `next/tui-config.ts`, `next/session.ts`, 테스트)
 - [x] TUI 전용 승인 UX: 도구·셸·MCP·플러그인·위임 권한 요청을 대화상자로 열어 한 번 허용/세션 전체 허용/프로젝트 전체 허용/거부를 고른다. 기본 선택은 거부, y/a/p/n 단축키, 동시 요청 큐, Esc/종료 시 거부 정리를 지원하고 세션의 `approve` 옵션과 TUI를 연결한다. `--dangerously-skip-permissions`는 계속 자동 승인한다 (`next/tui.ts`, `next/session.ts`, `next/cli.ts`, 테스트)
+- [x] 전역 승인 규칙: 대화상자에서 모든 프로젝트에 항상 허용(g)을 고르면 `approval_rules`의 `*` 범위에 저장해 다른 프로젝트의 새 세션에도 적용하고, `/permissions`가 `[전역]`/`[프로젝트]` 범위를 표시하며 `clear global`로 전역만 지운다. 프로젝트 규칙은 전역보다 나중에 적용해 같은 permission/pattern을 덮는다 (`next/store.ts`, `next/session.ts`, `next/tui.ts`, 테스트)
 - [x] 프로젝트 승인 규칙 영속화: 프로젝트 전체 허용 선택을 `sessions.db`의 `approval_rules`에 cwd별로 저장하고 새 세션에서 자동 적용한다. `/permissions [list\|remove <id>\|clear]`로 조회·삭제하며, 설정의 명시적 allow/deny가 저장 규칙보다 우선한다 (`next/store.ts`, `next/permissions.ts`, `next/session.ts`, `next/tui.ts`, 테스트)
 - [x] 위임 Phase 4: `tasks`/`task_audit` 영속, `task_id` 재개, 백그라운드 실행과 완료 알림, `/tasks cancel`, 하위 도구 allow/deny/ask 감사(프롬프트·인자·출력 미저장) — `next/tasks.ts`, `next/store.ts`, `next/session.ts`, `next/session.test.ts`
 - [x] 위임 결과 전달 가드(CX-03): `taskDeliverable(taskId, sessionId)`가 위임한 세션에만 결과 전달을 허용하고, 위반 시 `run.ended` 감사에 `not_deliverable`을 남긴다 — `next/tasks.ts`, `next/session.ts`, `next/session.test.ts`
@@ -330,6 +331,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-04 | project-workspace-global-approval | 프로젝트/워크스페이스 레지스트리와 전역 승인 규칙을 추가한다. `project`/`workspace` 테이블에 git worktree·remote·추가 디렉터리를 저장하고 세션 시작 시 현재 디렉터리를 자동 등록하며, `/projects`·`/workspaces [list\|add <경로>\|remove <id>]`와 `GET /project[/current]`·`POST /project/init`·`GET/POST /project/:id/workspace`·`DELETE /project/:id/workspace/:wid`·`GET/POST /project/:id/session`을 제공한다. 승인 대화상자에 모든 프로젝트에서 항상 허용(g)을 추가해 `approval_rules`의 `*` 범위에 저장하고 `/permissions`가 `[전역]`/`[프로젝트]`를 구분해 `clear global`을 지원하며, 같은 permission/pattern은 프로젝트 규칙이 전역을 덮는다(`next/project.ts`, `next/store.ts`, `next/session.ts`, `next/tui.ts`, `next/server.ts`, 테스트) | `bun run test:next` 700 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 프로젝트 worktree/remote 식별·워크스페이스 추가/삭제·프로젝트 세션 API·전역 승인 다른 프로젝트 재사용·프로젝트 규칙 우선·`/permissions` 범위/`clear global`·대화상자 g 단축키 테스트 통과 |
 | 2026-12-04 | approval-rules | 프로젝트 단위 승인 규칙을 영속화한다. 승인 대화상자에 프로젝트 전체 허용(p)을 추가하고, 도구·셸·MCP·플러그인 요청의 permission/pattern을 `sessions.db` `approval_rules`에 cwd별로 저장해 새 세션에서 자동 적용한다. `/permissions [list\|remove <id>\|clear]`로 조회·삭제하며 설정의 명시적 allow/deny가 저장 규칙보다 우선한다(`next/store.ts`, `next/permissions.ts`, `next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 690 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 프로젝트 전체 허용 새 세션 재사용·셸 규칙·설정 deny 우선·`/permissions` 관리·대화상자 p 단축키 테스트 통과 |
 | 2026-12-04 | approval-ux | 전용 승인 대화상자를 추가한다. 세션의 `approve` 옵션이 도구·셸·MCP·플러그인·위임 권한 요청을 구조화된 `ApprovalRequest`로 넘기고, TUI는 한 번 허용/세션 전체 허용/거부를 기본 거부 선택·y/a/n 단축키·요청 큐로 처리한다. 세션 전체 허용은 메모리에만 두며, Esc/종료 시 대기 승인을 거부로 정리한다. 전용 UI가 없으면 기존 텍스트 승인으로 되돌아가고 `--dangerously-skip-permissions`는 계속 자동 승인한다(`next/session.ts`, `next/tui.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 683 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 승인 콜백·세션 전체 허용 재사용·대화상자 기본 거부/단축키/큐/Esc 거부 테스트 통과 |
 | 2026-12-04 | delegation-effective-authority | 세션 루트 run을 시작·종료해 1세션 1활성 run을 보장하고, 위임 실행 권한을 정책∩principal∩부모 run∩모든 grant 경로∩scope의 교집합으로 계산한다. capability를 `{permission,pattern,action}` 규칙으로 확장하고 grant에 scope/constraint를 저장해 deny/ask/allow 상승과 범위·제약 약화를 발급 시 차단하며, 실행 직전 `taskAuthorityDecision`으로 fail-closed 검사한다. 세션은 도구 인자에서 패턴·경로를 뽑아 deny/ask를 처리한다(`next/tasks.ts`, `next/store.ts`, `next/session.ts`, 테스트) | `bun run test:next` 678 pass / 0 fail, `bun run build:next` 통과, 세션 run 수명주기·run/grant/scope 교집합·ask·scope/constraint 상승 거부·규칙 상승 거부 테스트 통과 |

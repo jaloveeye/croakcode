@@ -11,7 +11,8 @@ import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
-import { addApprovalRule, listApprovalRules } from "./store"
+import { addApprovalRule, addGlobalApprovalRule, listApprovalRules, listGlobalApprovalRules } from "./store"
+import { listProjects, listWorkspaces } from "./project"
 import {
   beginSessionRun,
   createTask,
@@ -1684,6 +1685,7 @@ async function openWith(
     title?: string
     modelTitle?: boolean
     ask?: Ask
+    cwd?: string
     approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
   },
 ): Promise<Session> {
@@ -1691,7 +1693,7 @@ async function openWith(
     name,
     input: new PassThrough() as unknown as NodeJS.ReadableStream,
     output: output(sink),
-    cwd: root,
+    cwd: options.cwd ?? root,
     gate: options.gate,
     agent: options.agent,
     model: options.model,
@@ -2299,6 +2301,89 @@ describe("config permission", () => {
     expect(nextBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
       "새 세션도 읽는다",
     )
+  })
+
+  test("전역 전체 허용은 다른 프로젝트의 새 세션에도 적용된다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-global.txt"), "전역 승인")
+    const firstBodies: CapturedBody[] = []
+    const firstGate = permitScriptGate(firstBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-global.txt" }) : textEvents("전역으로 읽었다"),
+    )
+    const first = await openWith("approval-global-first", [], {
+      gate: firstGate,
+      approve: async () => "always-global",
+    })
+
+    await first.handleLine("파일 읽어줘")
+    expect(firstBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("전역 승인")
+    expect(listGlobalApprovalRules()).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "approval-global.txt", action: "allow" }),
+    )
+
+    const other = join(root, "other-project")
+    mkdirSync(other, { recursive: true })
+    writeFileSync(join(other, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(other, "approval-global.txt"), "다른 프로젝트도 읽는다")
+    const otherBodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const otherGate = permitScriptGate(otherBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-global.txt" }) : textEvents("다른 프로젝트에서 읽었다"),
+    )
+    const second = await openWith("approval-global-second", [], {
+      gate: otherGate,
+      cwd: other,
+      approve: async (request) => {
+        requests.push(request)
+        return "deny"
+      },
+    })
+
+    await second.handleLine("파일 읽어줘")
+    expect(requests).toEqual([])
+    expect(otherBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "다른 프로젝트도 읽는다",
+    )
+  })
+
+  test("/permissions 는 전역 승인 규칙을 표시하고 전역만 지운다", async () => {
+    addGlobalApprovalRule("read", "*.txt")
+    addApprovalRule(root, "shell", "bun test")
+    const out: string[] = []
+    const session = await open("permissions-global", out)
+
+    await session.handleLine("/permissions")
+    expect(out.join("")).toContain("[전역] read *.txt (allow)")
+    expect(out.join("")).toContain("[프로젝트] shell bun test (allow)")
+
+    out.length = 0
+    await session.handleLine("/permissions clear global")
+    expect(out.join("")).toContain("전역 승인 규칙 1개를 지웠다")
+    expect(listGlobalApprovalRules()).toEqual([])
+    expect(listApprovalRules(root)).toHaveLength(1)
+  })
+
+  test("/projects 와 /workspaces 는 현재 프로젝트와 추가 디렉터리를 보여준다", async () => {
+    const extra = join(root, "session-workspace")
+    mkdirSync(extra, { recursive: true })
+    const out: string[] = []
+    const session = await open("projects-command", out)
+    const project = listProjects()[0]!
+
+    await session.handleLine("/projects")
+    expect(out.join("")).toContain("프로젝트")
+    expect(out.join("")).toContain(project.id)
+    expect(out.join("")).toContain(root)
+
+    out.length = 0
+    await session.handleLine(`/workspaces add ${extra}`)
+    expect(out.join("")).toContain(extra)
+    expect(listWorkspaces(project.id).map((item) => item.directory)).toContain(extra)
+
+    out.length = 0
+    await session.handleLine("/workspaces")
+    expect(out.join("")).toContain("기본")
+    expect(out.join("")).toContain(extra)
   })
 
   test("프로젝트 전체 허용은 셸 명령에도 새 세션까지 적용된다", async () => {
