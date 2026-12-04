@@ -14,6 +14,7 @@ import {
   registerProject,
   removeWorkspace,
   resolveProject,
+  workspaceContaining,
 } from "./project"
 
 let root = ""
@@ -78,6 +79,8 @@ describe("project registry", () => {
     expect(workspace.directory).toBe(extra)
     expect(workspace.name).toBe("extra")
     expect(getWorkspace(workspace.id)?.directory).toBe(extra)
+    expect(workspaceContaining(join(extra, "nested", "file.txt"), project.id)?.id).toBe(workspace.id)
+    expect(workspaceContaining(root, project.id)).toBeNull()
     expect(listWorkspaces(project.id).map((item) => item.id)).toEqual([workspace.id])
     expect(getProject(project.id)?.sandboxes).toEqual([extra])
     expect(projectContains(project, join(extra, "file.txt"))).toBe(true)

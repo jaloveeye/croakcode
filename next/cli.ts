@@ -3238,7 +3238,8 @@ type LaunchOptions = {
   forceNoTui: boolean
 }
 
-async function launchSession(options: LaunchOptions): Promise<void> {
+async function launchSessionOnce(options: LaunchOptions): Promise<string | null> {
+  let switched: string | null = null
   const useTui = options.forceTui || (!options.forceNoTui && Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const common = {
     name: options.name,
@@ -3254,6 +3255,9 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     title: options.title,
     modelTitle: true,
     approveShell: options.approveShell,
+    onSwitchProject: (cwd) => {
+      switched = cwd
+    },
     input: process.stdin,
     output: process.stdout,
   }
@@ -3264,10 +3268,15 @@ async function launchSession(options: LaunchOptions): Promise<void> {
     }
     process.on("SIGINT", shutdown)
     process.on("SIGTERM", shutdown)
-    if (options.prompt) await session.handleLine(options.prompt)
-    // 입력이 끝나거나 /quit 이 처리될 때까지 기다린다.
-    await session.stop()
-    return
+    try {
+      if (options.prompt) await session.handleLine(options.prompt)
+      // 입력이 끝나거나 /quit 이 처리될 때까지 기다린다.
+      await session.stop()
+    } finally {
+      process.off("SIGINT", shutdown)
+      process.off("SIGTERM", shutdown)
+    }
+    return switched
   }
 
   const tui = createTui(
@@ -3295,8 +3304,58 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   }
   process.on("SIGINT", shutdown)
   process.on("SIGTERM", shutdown)
-  await session.stop()
-  tui.close()
+  try {
+    await session.stop()
+  } finally {
+    process.off("SIGINT", shutdown)
+    process.off("SIGTERM", shutdown)
+    tui.close()
+  }
+  return switched
+}
+
+/**
+ * 세션을 실행한다. TUI에서 프로젝트를 전환하면 현재 세션을 닫고,
+ * 새 프로젝트의 작업 디렉터리에 새 이력 저장소를 만들어 이어서 띄운다.
+ */
+async function launchSession(options: LaunchOptions): Promise<void> {
+  let current = options
+  let owned: ReturnType<typeof createHistoryStore> | null = null
+  try {
+    while (true) {
+      const switched = await launchSessionOnce(current)
+      if (!switched) return
+      owned?.setStatus("closed")
+      owned?.close()
+      let agent = current.agent
+      try {
+        agent = resolveAgent(current.agent, switched).name
+      } catch {
+        // 새 프로젝트에 같은 역할이 없으면 기존 이름을 그대로 넘기고 세션 쪽에서 처리한다.
+      }
+      const store = createHistoryStore(switched, undefined, agent)
+      owned = store
+      current = {
+        ...options,
+        name: store.id,
+        agent,
+        cwd: switched,
+        history: undefined,
+        snapshotID: store.id,
+        onAppend: (message) => store.persist(message),
+        onReplace: (messages) => store.replace(messages),
+        onAgent: (next) => store.setAgent(next),
+        onTitle: (title) => store.setTitle(title),
+        title: undefined,
+        prompt: undefined,
+      }
+    }
+  } finally {
+    if (owned) {
+      owned.setStatus("closed")
+      owned.close()
+    }
+  }
 }
 
 function legacyWriteDisabled(): boolean {

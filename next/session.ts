@@ -90,6 +90,7 @@ import { askQuestionsOutcome, type Ask } from "./question"
 import {
   addApprovalRule,
   addGlobalApprovalRule,
+  addWorkspaceApprovalRule,
   claimNonce,
   clearApprovalRules,
   listApprovalRules,
@@ -98,7 +99,16 @@ import {
   listHistory,
   removeApprovalRule,
 } from "./store"
-import { addWorkspace, listProjects, listWorkspaces, registerCurrent, removeWorkspace } from "./project"
+import {
+  addWorkspace,
+  getProject,
+  listProjects,
+  listWorkspaces,
+  registerCurrent,
+  removeWorkspace,
+  workspaceContaining,
+  type WorkspaceRecord,
+} from "./project"
 import {
   beginSessionRun,
   createTask,
@@ -219,7 +229,7 @@ import type { Tui } from "./tui"
 
 /** 사용자 승인이 필요한 도구 실행 종류. */
 export type ApprovalKind = "shell" | "tool" | "mcp" | "plugin" | "authority"
-export type ApprovalDecision = "once" | "always" | "always-project" | "always-global" | "deny"
+export type ApprovalDecision = "once" | "always" | "always-project" | "always-workspace" | "always-global" | "deny"
 
 /**
  * 전용 승인 UI에 넘기는 요청. `patterns`는 이번 승인이 적용되는 범위이고,
@@ -235,6 +245,8 @@ export type ApprovalRequest = {
   patterns?: string[]
   allowAlways?: boolean
   rule?: { permission: string; patterns: string[] }
+  /** 현재 세션이 등록된 워크스페이스. 있으면 TUI가 워크스페이스 범위 허용을 제공한다. */
+  workspace?: { id: string; name: string; directory: string }
   prompt: string
 }
 
@@ -275,6 +287,8 @@ export type SessionOptions = {
   approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
   /** `--dangerously-skip-permissions`: 도구 승인 질문을 자동 승인한다(question 도구 제외). */
   approveShell?: boolean
+  /** TUI에서 프로젝트를 전환할 때 새 세션을 시작할 디렉터리를 알린다. */
+  onSwitchProject?: (cwd: string) => void
 }
 
 
@@ -734,7 +748,7 @@ export type SessionChoice = {
   description?: string
   current?: boolean
 }
-export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions" | "tasks"
+export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions" | "tasks" | "projects"
 export type SessionChoices = { items: SessionChoice[]; note?: string }
 
 export type Session = {
@@ -758,6 +772,8 @@ export type Session = {
   cycleAgent(direction?: 1 | -1): void
   /** TUI 대화상자용 선택 목록. 모델 목록은 게이트 조회 때문에 비동기다. */
   choices(kind: SessionChoiceKind): Promise<SessionChoices>
+  /** 등록된 프로젝트로 전환한다. TUI처럼 새 세션을 띄울 수 있는 호스트에서만 동작한다. */
+  switchProject?(id: string): Promise<boolean>
   /** 저장된 세션을 타임라인 텍스트로 읽는다. 없으면 null. */
   historyView(id: string): string | null
   /** 마지막 assistant 메시지의 본문. 텍스트가 없으면 null. */
@@ -810,12 +826,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const configuredPermissions = permissionRules(config.permission)
   // 세션이 시작된 디렉터리를 프로젝트/워크스페이스 레지스트리에 남긴다. 실패해도 세션은 계속한다.
   let registeredProject: ReturnType<typeof registerCurrent>["project"] | null = null
+  let registeredWorkspace: WorkspaceRecord | null = null
   try {
-    registeredProject = registerCurrent(cwd).project
+    const registration = registerCurrent(cwd)
+    registeredProject = registration.project
+    registeredWorkspace = registration.workspace ?? workspaceContaining(cwd, registeredProject.id)
   } catch {
     // 프로젝트 기록 실패는 대화를 막지 않는다.
   }
-  const loadStoredApprovals = () => listEffectiveApprovalRules(cwd)
+  const workspaceDirectory = () => registeredWorkspace?.directory ?? null
+  const loadStoredApprovals = () => listEffectiveApprovalRules(cwd, workspaceDirectory())
   let storedApprovalRules = loadStoredApprovals()
   let autoCompact = config.compaction?.auto !== false
   let autoCompactAt = config.compaction?.at ?? 0.8
@@ -968,18 +988,26 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (options.approveShell) return "once"
     if (options.approve) {
       let decision: ApprovalDecision
+      const workspace = registeredWorkspace?.directory
+        ? { id: registeredWorkspace.id, name: registeredWorkspace.name, directory: registeredWorkspace.directory }
+        : undefined
       try {
-        decision = await options.approve(request)
+        decision = await options.approve(workspace ? { ...request, workspace } : request)
       } catch {
         return "deny"
       }
       if (decision === "deny") return "deny"
-      if ((decision === "always-project" || decision === "always-global") && alwaysAllowed) {
+      if (
+        (decision === "always-project" || decision === "always-workspace" || decision === "always-global") &&
+        alwaysAllowed
+      ) {
         if (request.rule) {
           try {
             for (const pattern of request.rule.patterns) {
               if (!pattern) continue
               if (decision === "always-global") addGlobalApprovalRule(request.rule.permission, pattern, "allow")
+              else if (decision === "always-workspace" && registeredWorkspace?.directory)
+                addWorkspaceApprovalRule(registeredWorkspace.directory, request.rule.permission, pattern, "allow")
               else addApprovalRule(cwd, request.rule.permission, pattern, "allow")
             }
             storedApprovalRules = loadStoredApprovals()
@@ -3123,11 +3151,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const refresh = () => {
       storedApprovalRules = loadStoredApprovals()
     }
+    const workspace = workspaceDirectory()
+    const label = (scope: "project" | "workspace" | "global") =>
+      scope === "global" ? "전역" : scope === "workspace" ? "워크스페이스" : "프로젝트"
     if (args[0] === "clear") {
-      const scope = args[1] === "global" || args[1] === "--global" ? "global" : "project"
-      const removed = clearApprovalRules(cwd, scope)
+      const scope =
+        args[1] === "global" || args[1] === "--global"
+          ? "global"
+          : args[1] === "workspace" || args[1] === "--workspace"
+            ? "workspace"
+            : "project"
+      const removed = clearApprovalRules(cwd, scope, workspace)
       refresh()
-      emit(`${scope === "global" ? "전역" : "프로젝트"} 승인 규칙 ${removed}개를 지웠다.`)
+      emit(`${label(scope)} 승인 규칙 ${removed}개를 지웠다.`)
       return
     }
     if (args[0] === "remove" || args[0] === "rm") {
@@ -3137,28 +3173,37 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       }
       const rule = storedApprovalRules.find((item) => item.id === id)
-      const removed = rule ? removeApprovalRule(cwd, id, rule.scope) : false
+      const removed = rule ? removeApprovalRule(cwd, id, rule.scope, workspace) : false
       refresh()
       emit(removed ? `승인 규칙 #${id}를 지웠다.` : `승인 규칙 #${id}를 찾지 못했다.`)
       return
     }
     if (args.length > 0 && args[0] !== "list") {
-      emit("사용법: /permissions [list|remove <id>|clear [global]]")
+      emit("사용법: /permissions [list|remove <id>|clear [project|workspace|global]]")
       return
     }
     if (storedApprovalRules.length === 0) {
-      emit("저장된 승인 규칙이 없다. 승인 대화상자에서 '프로젝트에서 항상 허용' 또는 '모든 프로젝트에서 항상 허용'을 고르면 저장된다.")
+      emit("저장된 승인 규칙이 없다. 승인 대화상자에서 프로젝트/워크스페이스/전역 범위의 '항상 허용'을 고르면 저장된다.")
       return
     }
-    emit(`승인 규칙 (프로젝트 ${resolve(cwd)}):`)
+    emit(`승인 규칙 (프로젝트 ${resolve(cwd)}${workspace ? `, 워크스페이스 ${workspace}` : ""}):`)
     for (const rule of storedApprovalRules) {
-      emit(`  #${rule.id} [${rule.scope === "global" ? "전역" : "프로젝트"}] ${rule.permission} ${rule.pattern} (${rule.action})`)
+      emit(`  #${rule.id} [${label(rule.scope)}] ${rule.permission} ${rule.pattern} (${rule.action})`)
     }
-    emit("`/permissions remove <id>`, `/permissions clear`, `/permissions clear global`로 지운다.")
+    emit("`/permissions remove <id>`, `/permissions clear [project|workspace|global]`로 지운다.")
   }
 
-  /** 등록된 프로젝트와 현재 세션의 프로젝트를 보여 준다. */
-  const projectsCommand = (): void => {
+  /** 등록된 프로젝트와 현재 세션의 프로젝트를 보여 주거나, 지정한 프로젝트로 전환한다. */
+  const projectsCommand = (argText: string): void => {
+    const args = argText.trim().split(/\s+/).filter(Boolean)
+    if (args[0] === "switch" || args[0] === "open") {
+      if (!args[1]) {
+        emit("사용법: /projects switch <id>")
+        return
+      }
+      void switchProject(args[1])
+      return
+    }
     try {
       const current = registeredProject ?? registerCurrent(cwd).project
       registeredProject = current
@@ -3170,6 +3215,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit(`${marker} ${project.id} ${name} — ${project.worktree}${project.vcs ? ` (${project.vcs})` : ""}`)
       }
       emit(`현재: ${current.id} ${current.worktree}`)
+      emit("TUI에서는 `/projects` 선택 목록으로, REPL에서는 `/projects switch <id>`로 전환한다.")
     } catch (error) {
       emit(`프로젝트 목록을 읽지 못했다: ${(error as Error).message}`)
     }
@@ -3338,6 +3384,27 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return {
         items,
         note: items.length === 0 ? "위임 태스크가 없다." : "선택하면 태스크 상태·결과·감사를 본다.",
+      }
+    }
+    if (kind === "projects") {
+      try {
+        const current = registeredProject ?? registerCurrent(cwd).project
+        registeredProject = current
+        const items = listProjects().map((project) => ({
+          value: project.id,
+          label: project.name || project.worktree,
+          description: `${project.worktree}${project.remote ? ` · ${project.remote}` : ""}${project.vcs ? ` · ${project.vcs}` : ""}`,
+          current: project.id === current.id,
+        }))
+        return {
+          items,
+          note:
+            items.length <= 1
+              ? "등록된 프로젝트가 하나뿐이다. `/workspaces add <디렉터리>`로 워크스페이스를 추가할 수 있다."
+              : "선택하면 그 프로젝트의 작업 디렉터리에서 새 세션을 시작한다.",
+        }
+      } catch (error) {
+        return { items: [], note: `프로젝트 목록을 읽지 못했다: ${(error as Error).message}` }
       }
     }
     if (kind === "sessions") {
@@ -3537,6 +3604,32 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     await mcp.close()
     await inbox.close()
     resolveClosed()
+  }
+
+  /** 새 세션을 띄울 수 있는 호스트에 프로젝트 전환을 요청하고 현재 세션을 닫는다. */
+  const switchProject = async (id: string): Promise<boolean> => {
+    let project
+    try {
+      project = getProject(id)
+    } catch (error) {
+      emit(`프로젝트를 읽지 못했다: ${(error as Error).message}`)
+      return false
+    }
+    if (!project) {
+      emit(`프로젝트를 찾지 못했다: ${id}`)
+      return false
+    }
+    if (registeredProject && project.id === registeredProject.id) {
+      emit(`이미 이 프로젝트에 있다: ${project.id} ${project.worktree}`)
+      return false
+    }
+    if (!options.onSwitchProject) {
+      emit("이 실행 모드에서는 프로젝트를 바로 전환할 수 없다. 해당 디렉터리에서 새로 실행하라.")
+      return false
+    }
+    options.onSwitchProject(project.worktree)
+    await shutdown()
+    return true
   }
 
   const todosCommand = (): void => {
@@ -4348,7 +4441,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         permissionsCommand(argText)
         return
       case "projects":
-        projectsCommand()
+        projectsCommand(argText)
         return
       case "workspaces":
         workspacesCommand(argText)
@@ -4538,6 +4631,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     transcript: () => [...lines],
     cycleAgent,
     choices,
+    switchProject,
     historyView,
     lastAssistantText,
     transcriptText,

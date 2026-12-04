@@ -14,6 +14,7 @@ type FakeSession = Session & {
   lines: string[]
   interrupts: number
   cycles: Array<1 | -1>
+  switched: string[]
   images: Array<{ mime: string; data: string; size: number; filename?: string }>
   choiceSets: Partial<Record<SessionChoiceKind, SessionChoices>>
 }
@@ -25,6 +26,7 @@ function fakeSession(): FakeSession {
     lines,
     images,
     cycles: [] as Array<1 | -1>,
+    switched: [] as string[],
     interrupts: 0,
     choiceSets: {} as Partial<Record<SessionChoiceKind, SessionChoices>>,
     handleLine(line: string) {
@@ -34,6 +36,10 @@ function fakeSession(): FakeSession {
     },
     choices(kind: SessionChoiceKind) {
       return Promise.resolve(s.choiceSets[kind] ?? { items: [] })
+    },
+    switchProject(id: string) {
+      s.switched.push(id)
+      return Promise.resolve(true)
     },
     historyView(id: string) {
       return `세션: ${id}\n\n사용자: 안녕`
@@ -1098,6 +1104,24 @@ describe("tui 대화상자", () => {
     expect(await decision).toBe("always-global")
   })
 
+  test("승인 대화상자는 워크스페이스 범위 허용 선택을 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "워크스페이스 승인",
+      detail: "read · a.txt",
+      patterns: ["a.txt"],
+      rule: { permission: "read", patterns: ["a.txt"] },
+      workspace: { id: "wrk_1", name: "app", directory: "/tmp/app" },
+      prompt: "워크스페이스 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("이 워크스페이스에서만 항상 허용 (w)")
+    open.send("w")
+    expect(await decision).toBe("always-workspace")
+  })
+
   test("승인 대화상자는 요청을 큐에 두고 하나씩 처리한다", async () => {
     open = harness()
     const first = open.tui.approve({
@@ -1207,6 +1231,28 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.frame()).toContain("세션 ses_one")
     expect(open.frame()).toContain("사용자: 안녕")
+  })
+
+  test("/projects 대화상자는 선택한 프로젝트로 전환한다", async () => {
+    open = harness({
+      choices: {
+        projects: {
+          items: [
+            { value: "prj_one", label: "croakcode", description: "/work/croakcode", current: true },
+            { value: "prj_two", label: "other", description: "/work/other" },
+          ],
+          note: "선택하면 그 프로젝트의 작업 디렉터리에서 새 세션을 시작한다.",
+        },
+      },
+    })
+    open.send("/projects\r")
+    await sleep(30)
+    expect(open.frame()).toContain("croakcode — /work/croakcode")
+    open.send("j")
+    await sleep(10)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.switched).toEqual(["prj_two"])
   })
 
   test("/status 대화상자는 세션 상태를 읽기 전용으로 보여 준다", async () => {

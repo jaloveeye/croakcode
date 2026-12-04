@@ -668,6 +668,14 @@ export function createTui(
           value: "always-project",
           description: "이 프로젝트의 다음 세션에도 적용되는 규칙으로 저장",
         })
+        if (request.workspace) {
+          quick.w = items.length
+          items.push({
+            label: "이 워크스페이스에서만 항상 허용 (w)",
+            value: "always-workspace",
+            description: `${request.workspace.name} 워크스페이스에만 적용되는 규칙으로 저장`,
+          })
+        }
         quick.g = items.length
         items.push({
           label: "모든 프로젝트에서 항상 허용 (g)",
@@ -684,7 +692,11 @@ export function createTui(
       (item) => {
         const value = item.value
         finishApproval(
-          value === "once" || value === "always" || value === "always-project" || value === "always-global"
+          value === "once" ||
+          value === "always" ||
+          value === "always-project" ||
+          value === "always-workspace" ||
+          value === "always-global"
             ? value
             : "deny",
         )
@@ -829,8 +841,8 @@ export function createTui(
     { name: "login", summary: "croak-gate에 로그인한다" },
     { name: "logout", summary: "로그인 세션을 지운다" },
     { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
-    { name: "permissions", summary: "저장된 프로젝트/전역 승인 규칙을 본다" },
-    { name: "projects", summary: "등록된 프로젝트와 현재 프로젝트를 본다" },
+    { name: "permissions", summary: "저장된 프로젝트/워크스페이스/전역 승인 규칙을 본다" },
+    { name: "projects", summary: "프로젝트를 고르고 그 작업 디렉터리에서 새 세션을 연다" },
     { name: "workspaces", summary: "현재 프로젝트의 워크스페이스를 관리한다" },
     { name: "share", summary: "세션 공유를 요청한다" },
     { name: "unshare", summary: "세션 공유를 해제한다" },
@@ -920,6 +932,16 @@ export function createTui(
           return
         }
         addLog(`공급자 ${value}: 이 세션은 croak-gate 공급자로만 모델을 호출한다.`)
+      })
+      return
+    }
+    if (command === "/projects") {
+      void showChoices("projects", "프로젝트", (value) => {
+        if (!state.session?.switchProject) {
+          addLog("이 실행 모드에서는 프로젝트를 바로 전환할 수 없다.")
+          return
+        }
+        void state.session.switchProject(value)
       })
       return
     }

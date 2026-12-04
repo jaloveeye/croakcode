@@ -266,6 +266,24 @@ export function listWorkspaces(projectID?: string): WorkspaceRecord[] {
   }
 }
 
+/** 디렉터리를 포함하는 등록된 워크스페이스 중 가장 깊은 것을 고른다. */
+export function workspaceContaining(directory: string, projectID?: string): WorkspaceRecord | null {
+  const target = normalizeDirectory(directory)
+  let best: WorkspaceRecord | null = null
+  let bestDepth = -1
+  for (const workspace of listWorkspaces(projectID)) {
+    if (!workspace.directory) continue
+    const root = normalizeDirectory(workspace.directory)
+    if (target !== root && !target.startsWith(root.endsWith(sep) ? root : root + sep)) continue
+    const depth = root.length
+    if (depth > bestDepth) {
+      best = workspace
+      bestDepth = depth
+    }
+  }
+  return best
+}
+
 export function getWorkspace(id: string): WorkspaceRecord | null {
   const db = openDb()
   try {

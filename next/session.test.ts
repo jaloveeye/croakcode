@@ -11,8 +11,14 @@ import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
-import { addApprovalRule, addGlobalApprovalRule, listApprovalRules, listGlobalApprovalRules } from "./store"
-import { listProjects, listWorkspaces } from "./project"
+import {
+  addApprovalRule,
+  addGlobalApprovalRule,
+  listApprovalRules,
+  listGlobalApprovalRules,
+  listWorkspaceApprovalRules,
+} from "./store"
+import { listProjects, listWorkspaces, registerProject } from "./project"
 import {
   beginSessionRun,
   createTask,
@@ -1687,6 +1693,7 @@ async function openWith(
     ask?: Ask
     cwd?: string
     approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
+    onSwitchProject?: (cwd: string) => void
   },
 ): Promise<Session> {
   const session = await startSession({
@@ -1707,6 +1714,7 @@ async function openWith(
     modelTitle: options.modelTitle,
     ask: options.ask,
     approve: options.approve,
+    onSwitchProject: options.onSwitchProject,
   })
   opened.push(session)
   return session
@@ -2303,6 +2311,73 @@ describe("config permission", () => {
     )
   })
 
+  test("워크스페이스 전체 허용은 그 워크스페이스의 새 세션에만 적용된다", async () => {
+    expect(spawnSync("git", ["init", "-q"], { cwd: root }).status).toBe(0)
+    const workspace = join(root, "packages", "app")
+    mkdirSync(workspace, { recursive: true })
+    const config = JSON.stringify({ permission: { read: "ask" } })
+    writeFileSync(join(root, "croakcode.json"), config)
+    writeFileSync(join(workspace, "croakcode.json"), config)
+    writeFileSync(join(workspace, "approval-workspace.txt"), "워크스페이스 승인")
+
+    const firstBodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const firstGate = permitScriptGate(firstBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-workspace.txt" }) : textEvents("워크스페이스에서 읽었다"),
+    )
+    const first = await openWith("approval-workspace-first", [], {
+      gate: firstGate,
+      cwd: workspace,
+      approve: async (request) => {
+        requests.push(request)
+        return "always-workspace"
+      },
+    })
+
+    await first.handleLine("파일 읽어줘")
+
+    expect(requests[0]?.workspace?.directory).toBe(workspace)
+    expect(listWorkspaceApprovalRules(workspace)).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "approval-workspace.txt", action: "allow" }),
+    )
+
+    const nextBodies: CapturedBody[] = []
+    const nextRequests: ApprovalRequest[] = []
+    const nextGate = permitScriptGate(nextBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-workspace.txt" }) : textEvents("새 워크스페이스 세션에서 읽었다"),
+    )
+    const next = await openWith("approval-workspace-next", [], {
+      gate: nextGate,
+      cwd: workspace,
+      approve: async (request) => {
+        nextRequests.push(request)
+        return "deny"
+      },
+    })
+    await next.handleLine("파일 읽어줘")
+    expect(nextRequests).toEqual([])
+    expect(nextBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "워크스페이스 승인",
+    )
+
+    const projectBodies: CapturedBody[] = []
+    const projectRequests: ApprovalRequest[] = []
+    const projectGate = permitScriptGate(projectBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-workspace.txt" }) : textEvents("프로젝트 루트에서 읽었다"),
+    )
+    const projectSession = await openWith("approval-workspace-root", [], {
+      gate: projectGate,
+      cwd: root,
+      approve: async (request) => {
+        projectRequests.push(request)
+        return "deny"
+      },
+    })
+    await projectSession.handleLine("파일 읽어줘")
+    expect(projectRequests).toHaveLength(1)
+    expect(projectRequests[0]?.workspace).toBeUndefined()
+  })
+
   test("전역 전체 허용은 다른 프로젝트의 새 세션에도 적용된다", async () => {
     writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
     writeFileSync(join(root, "approval-global.txt"), "전역 승인")
@@ -2344,6 +2419,21 @@ describe("config permission", () => {
     expect(otherBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
       "다른 프로젝트도 읽는다",
     )
+  })
+
+  test("/projects switch 는 호스트에 새 세션 디렉터리를 알린다", async () => {
+    const other = join(root, "other-project")
+    mkdirSync(other, { recursive: true })
+    const project = registerProject(other)
+    const switched: string[] = []
+    const session = await openWith("project-switch", [], {
+      gate: scriptGate([], () => textEvents("전환")),
+      onSwitchProject: (cwd) => switched.push(cwd),
+    })
+
+    await session.handleLine(`/projects switch ${project.id}`)
+
+    expect(switched).toEqual([other])
   })
 
   test("/permissions 는 전역 승인 규칙을 표시하고 전역만 지운다", async () => {

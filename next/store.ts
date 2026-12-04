@@ -155,7 +155,7 @@ export function claimNonce(value: string, exp: number): boolean {
   }
 }
 
-export type ApprovalScope = "project" | "global"
+export type ApprovalScope = "project" | "workspace" | "global"
 
 export type StoredApprovalRule = {
   id: number
@@ -168,6 +168,11 @@ export type StoredApprovalRule = {
 
 /** 전역 규칙은 실제 cwd와 겹치지 않는 sentinel에 저장한다. approvalScope 는 항상 절대 경로다. */
 export const GLOBAL_APPROVAL_SCOPE = "*"
+
+/** 워크스페이스 규칙도 실제 cwd 와 겹치지 않게 접두사를 붙여 같은 테이블에 둔다. */
+function workspaceApprovalScope(directory: string): string {
+  return `ws:${resolve(directory)}`
+}
 
 function approvalScope(cwd: string): string {
   return resolve(cwd)
@@ -210,12 +215,21 @@ export function listGlobalApprovalRules(): StoredApprovalRule[] {
   return readApprovalRules(GLOBAL_APPROVAL_SCOPE, "global")
 }
 
+/** 특정 워크스페이스(추가 작업 디렉터리)에만 적용되는 승인 규칙을 읽는다. */
+export function listWorkspaceApprovalRules(directory: string): StoredApprovalRule[] {
+  return readApprovalRules(workspaceApprovalScope(directory), "workspace")
+}
+
 /**
- * 실제 판정에 쓰는 규칙 목록. 전역 규칙을 먼저, 프로젝트 규칙을 나중에 두어
- * 같은 권한·패턴에서는 프로젝트 규칙이 전역 규칙을 덮게 한다.
+ * 실제 판정에 쓰는 규칙 목록. 전역 → 프로젝트 → 워크스페이스 순으로 두어
+ * 뒤에 오는 좁은 범위의 규칙이 같은 권한·패턴을 덮게 한다.
  */
-export function listEffectiveApprovalRules(cwd: string): StoredApprovalRule[] {
-  return [...listGlobalApprovalRules(), ...listApprovalRules(cwd)]
+export function listEffectiveApprovalRules(cwd: string, workspaceDirectory?: string | null): StoredApprovalRule[] {
+  return [
+    ...listGlobalApprovalRules(),
+    ...listApprovalRules(cwd),
+    ...(workspaceDirectory ? listWorkspaceApprovalRules(workspaceDirectory) : []),
+  ]
 }
 
 function writeApprovalRule(
@@ -253,23 +267,50 @@ export function addGlobalApprovalRule(
   writeApprovalRule(GLOBAL_APPROVAL_SCOPE, permission, pattern, action)
 }
 
+/** 같은 워크스페이스·권한·패턴의 규칙은 하나만 남기고 마지막 결정으로 갱신한다. */
+export function addWorkspaceApprovalRule(
+  directory: string,
+  permission: string,
+  pattern: string,
+  action: "allow" | "deny" = "allow",
+): void {
+  writeApprovalRule(workspaceApprovalScope(directory), permission, pattern, action)
+}
+
+function scopeValue(cwd: string, scope: ApprovalScope, workspaceDirectory?: string | null): string | null {
+  if (scope === "global") return GLOBAL_APPROVAL_SCOPE
+  if (scope === "workspace") return workspaceDirectory ? workspaceApprovalScope(workspaceDirectory) : null
+  return approvalScope(cwd)
+}
+
 /** 규칙 하나를 지운다. 스코프를 생략하면 기존처럼 프로젝트 규칙만 지운다. */
-export function removeApprovalRule(cwd: string, id: number, scope: ApprovalScope = "project"): boolean {
+export function removeApprovalRule(
+  cwd: string,
+  id: number,
+  scope: ApprovalScope = "project",
+  workspaceDirectory?: string | null,
+): boolean {
+  const value = scopeValue(cwd, scope, workspaceDirectory)
+  if (!value) return false
   const db = openDb()
   try {
-    const scopeValue = scope === "global" ? GLOBAL_APPROVAL_SCOPE : approvalScope(cwd)
-    return db.query("DELETE FROM approval_rules WHERE cwd = ? AND id = ?").run(scopeValue, id).changes === 1
+    return db.query("DELETE FROM approval_rules WHERE cwd = ? AND id = ?").run(value, id).changes === 1
   } finally {
     db.close()
   }
 }
 
-/** 이 프로젝트(또는 전역)의 승인 규칙을 모두 지운다. */
-export function clearApprovalRules(cwd: string, scope: ApprovalScope = "project"): number {
+/** 이 프로젝트(또는 워크스페이스/전역)의 승인 규칙을 모두 지운다. */
+export function clearApprovalRules(
+  cwd: string,
+  scope: ApprovalScope = "project",
+  workspaceDirectory?: string | null,
+): number {
+  const value = scopeValue(cwd, scope, workspaceDirectory)
+  if (!value) return 0
   const db = openDb()
   try {
-    const scopeValue = scope === "global" ? GLOBAL_APPROVAL_SCOPE : approvalScope(cwd)
-    return db.query("DELETE FROM approval_rules WHERE cwd = ?").run(scopeValue).changes
+    return db.query("DELETE FROM approval_rules WHERE cwd = ?").run(value).changes
   } finally {
     db.close()
   }

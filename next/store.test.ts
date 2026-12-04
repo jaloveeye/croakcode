@@ -6,6 +6,7 @@ import { Database } from "bun:sqlite"
 import {
   addApprovalRule,
   addGlobalApprovalRule,
+  addWorkspaceApprovalRule,
   claimNonce,
   clearApprovalRules,
   createHistoryStore,
@@ -23,6 +24,7 @@ import {
   listEffectiveApprovalRules,
   listGlobalApprovalRules,
   listHistory,
+  listWorkspaceApprovalRules,
   loadHistory,
   openDb,
   removeApprovalRule,
@@ -345,6 +347,30 @@ describe("history store", () => {
     expect(listGlobalApprovalRules()).toEqual([])
     expect(listApprovalRules(root)).toHaveLength(1)
     expect(clearApprovalRules(root, "global")).toBe(0)
+  })
+
+  test("워크스페이스 승인 규칙은 그 디렉터리 세션에만 적용된다", () => {
+    const workspace = join(root, "workspace")
+    const other = join(root, "other-workspace")
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    addWorkspaceApprovalRule(workspace, "read", "only-here.txt")
+    addApprovalRule(root, "shell", "bun test")
+
+    expect(listWorkspaceApprovalRules(workspace)).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "only-here.txt", scope: "workspace" }),
+    )
+    expect(listEffectiveApprovalRules(root, workspace).map((rule) => [rule.pattern, rule.scope])).toEqual([
+      ["bun test", "project"],
+      ["only-here.txt", "workspace"],
+    ])
+    expect(listEffectiveApprovalRules(root, other).map((rule) => rule.pattern)).toEqual(["bun test"])
+    expect(listEffectiveApprovalRules(root).map((rule) => rule.pattern)).toEqual(["bun test"])
+
+    const rule = listWorkspaceApprovalRules(workspace)[0]!
+    expect(removeApprovalRule(root, rule.id, "workspace", workspace)).toBe(true)
+    expect(listWorkspaceApprovalRules(workspace)).toEqual([])
+    expect(clearApprovalRules(root, "workspace", workspace)).toBe(0)
   })
 
   test("run 저장소도 이력 목록과 재개 대상에 포함된다", () => {
