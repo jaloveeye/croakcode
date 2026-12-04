@@ -3,9 +3,12 @@ import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PassThrough } from "node:stream"
 import type { Gate } from "./gate"
 import { createRemoteSession } from "./attach"
+import { listPeers } from "./peers"
 import { startServer, type ServeHandle, type ServeOptions } from "./server"
+import { startSession } from "./session"
 import { createTask } from "./tasks"
 
 function sse(events: unknown[]): Response {
@@ -188,6 +191,46 @@ describe("attach", () => {
     expect(lines.some((line) => line === "[assistant] 원격 응답")).toBe(true)
     expect(remote.status()).toMatchObject({ inbound: "remote", sessionId: created.id, activity: "idle" })
     expect(statuses).toContain(created.id as string)
+  })
+
+  test("attach 로컬 받은편지함이 /croak 질문에 원격 이력으로 답한다", async () => {
+    const server = await serve({ gate: textGate("원격 croak 답변") })
+    const created = await newSession(server, { title: "원격 대상" })
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: created.id as string,
+      output: (line) => lines.push(line),
+    })
+    await remote.loadHistory()
+
+    let attachPeer = listPeers().find((peer) => peer.info.name.startsWith("attach:"))
+    for (let i = 0; i < 200 && !attachPeer; i++) {
+      await sleep(10)
+      attachPeer = listPeers().find((peer) => peer.info.name.startsWith("attach:"))
+    }
+    expect(attachPeer).toBeDefined()
+
+    const senderOut: string[] = []
+    const input = new PassThrough()
+    const sender = await startSession({
+      name: "sender",
+      input: input as unknown as NodeJS.ReadableStream,
+      output: {
+        write(chunk: string | Uint8Array): boolean {
+          senderOut.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"))
+          return true
+        },
+      } as unknown as NodeJS.WritableStream,
+      cwd: root,
+    })
+    await sender.handleLine(`/croak @${attachPeer!.info.name} 원격에 질문`)
+    for (let i = 0; i < 300 && !senderOut.join("").includes("원격 croak 답변"); i++) await sleep(10)
+    expect(senderOut.join("")).toContain("원격 croak 답변")
+
+    await sender.interrupt()
+    await remote.interrupt()
+    await remote.stop()
   })
 
   test("세션 전환·포크·목록·상태 명령을 처리한다", async () => {

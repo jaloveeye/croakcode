@@ -970,6 +970,16 @@ export function createTui(
       })
       return
     }
+    if (command === "/croak view") {
+      const text = state.session.croakView?.()
+      if (!text) {
+        addLog("croak 기록이 없다.")
+        return
+      }
+      state.viewer = { title: "croak", lines: text.split("\n"), scroll: 0, diff: false }
+      schedule()
+      return
+    }
     if (command === "/status") {
       openStatusDialog()
       return

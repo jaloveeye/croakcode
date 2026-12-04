@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-04 |
-| 기준 커밋 | `dc94481` + working tree(`/croak` 브로드캐스트·자동 응답) |
+| 기준 커밋 | `214a616` + working tree(`/croak` 영속·재시도·원격 답변) |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 729 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
+| `next` 테스트 기록 | 734 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-04 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
@@ -148,7 +148,7 @@
 | 모델/에이전트 | `/model`, `/agents` | 동일 | 부분~동등 | 모델 변형·공급자 전환 없음 |
 | 세션 조작 | `/compact`, `/undo`, `/redo`, `/share`, `/timeline`, `/diff` 등 | 대부분 있음 + `/context` 런타임 맥락 한도/압축 비율, `/title [제목]` | 부분 | 세션 항목의 깊이 차이 |
 | 위임 태스크 | 없음 | `/tasks [list\|show <id>\|cancel <id>\|revoke <id>]` — 영속 상태·결과·감사 조회, 실행 중 백그라운드 취소, principal·하위 grant 폐기. 원격 `GET /session/:id/tasks[/:taskId]`·`POST .../cancel`, attach `/tasks` | 신규 | 산출물(deliverable) 위임 정책 없음 |
-| 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound`, `/croak [질문\|@세션 질문\|view\|on\|off\|cancel\|clear]` | 신규 | `/croak` 자동 응답은 로컬 TUI 세션 범위다. `serve`/`attach` 세션은 요청마다 임시 세션이라 아직 브로드캐스트 대상이 아니다 |
+| 세션 간 메시징 | 없음 | `/send`, `/peers`, `/held`, `/notify`, `/inbound`, `/croak [질문\|@세션 질문\|view\|retry\|on\|off\|cancel\|clear]` | 신규 | `/croak` 요청은 세션 이름별로 `~/.local/share/croakcode-next/croak/<해시>.json`에 남아 재시작·`/rename` 뒤에도 이어진다. `serve` 세션은 브로드캐스트 대상이 아니지만 `POST /session/:id/croak`로 저장 이력 기반 답변을 제공하고, attach 세션은 로컬 peer 받은편지함으로 질문을 받아 그 API로 답한다 |
 
 슬래시 표면은 기존보다 오히려 넓다. 자동 압축은 설정 비율로 동작하고 첫 사용자 턴 뒤 모델이 제목을 요약하고 실패하면 첫 메시지로 대체한다. 승인 규칙은 전역/프로젝트/워크스페이스 범위로 나눠 `/permissions`로 관리하고 프로젝트·워크스페이스는 `/projects`·`/workspaces`와 서버 API로 등록·조회한다. TUI `/projects` 대화상자와 `/projects switch <id>`는 다른 worktree의 새 이력 저장소로 세션을 이어서 열고, 전환 시 이전 세션 저장소를 `closed`로 마감한다.
 
@@ -166,7 +166,7 @@
 | export/import | v1/v2/공유 URL | 지원 | 부분~동등 | 세부 포맷 차이 |
 | 세션 제목/요약 | 모델이 대화를 요약해 자동 생성 | 첫 사용자 턴 뒤 모델에 제목 요약을 요청해 `sessions.db`·TUI 사이드바·CLI 목록·v2/export·fork·legacy mirror에 반영하고, 요약 실패 시 첫 메시지로 대체한다. `/title [제목]` 수동 변경 | 동등에 가까움 | 제목 요약은 세션 모델을 재사용하며 별도 소형 모델 라우팅은 없음 |
 | 프로젝트/워크스페이스 | 프로젝트·worktree·workspace | `project`/`workspace` 테이블에 git worktree·remote·추가 디렉터리를 등록하고 `/projects`·`/workspaces [list\|add <경로>\|remove <id>]`·`GET /project[/current]`·`POST /project/init`·`GET/POST /project/:id/workspace`·`GET/POST /project/:id/session`로 노출한다. 세션 시작 시 현재 디렉터리를 자동 등록하고, TUI `/projects` 선택 목록·`/projects switch <id>`로 다른 프로젝트의 작업 디렉터리에 새 세션을 연다(`next/project.ts`, `next/session.ts`, `next/tui.ts`, `next/cli.ts`, `next/server.ts`, 테스트) | 부분~동등 | 워크스페이스별 일반 설정·프로젝트 간 이력 연속성 없음 |
-| 세션 간 메시징 | 없음 | `/send`·`/held`·`/notify`·`/inbound` 외에 `/croak`가 살아 있는 다른 로컬 세션에 질문을 브로드캐스트하고, 각 세션이 도구 없이 현재 맥락으로 자동 답변한다. 요청·응답은 `kind`/`requestID`로 연결하고 `/croak view`·`cancel`·`off`·`clear`로 관리한다(`next/peers.ts`, `next/session.ts`, `next/tui.ts`, 테스트) | 신규 | 자동 응답은 한 번에 하나만 실행하며, 대상이 busy면 즉시 busy를 답한다. `serve`/`attach` 세션은 영속 peer가 아니라 범위 밖이다 |
+| 세션 간 메시징 | 없음 | `/send`·`/held`·`/notify`·`/inbound` 외에 `/croak`가 살아 있는 다른 로컬 세션에 질문을 브로드캐스트하고, 각 세션이 도구 없이 현재 맥락으로 자동 답변한다. 요청·응답은 `kind`/`requestID`로 연결하고 대상별 `attempts`·상태를 `~/.local/share/croakcode-next/croak/`에 원자적으로 저장하며, `/croak view`·`retry`·`cancel`·`off`·`clear`로 관리한다. 서버 `POST /session/:id/croak`는 활성 세션이면 busy를, 아니면 저장 이력으로 만든 도구 없는 답변을 돌려주고, attach는 로컬 peer 받은편지함으로 받은 질문을 이 API로 답한다. 요청자 쪽은 75초 응답 제한 뒤 `/croak retry`로 실패 대상만 다시 보낸다(`next/croak.ts`, `next/peers.ts`, `next/session.ts`, `next/server.ts`, `next/attach.ts`, `next/tui.ts`, 테스트) | 신규 | 자동 응답은 한 세션에서 한 번에 하나만 실행하며, 대상이 busy면 즉시 busy를 답한다. 브로드캐스트는 로컬 peer에 한정되고 원격 서버 세션은 스스로 질문을 보내지 못한다 |
 
 세션은 기본기는 상당히 갖췄고, `/undo`는 이제 메시지 이력과 함께 도구가 바꾼 파일도 되돌린다.
 맥락 한도는 `contextLimit`, 자동 압축 비율은 `compaction.at`으로 조절하며, 프로젝트/워크스페이스는 레지스트리·API·TUI 전환까지 연결됐고 남은 체감 차이는 셸 명령이 만든 변경까지 포함하는 복구와 TUI 성숙도다.
@@ -177,7 +177,7 @@
 |---|---|---|---|---|
 | 풀스크린 UI | 성숙한 TUI | 자체 TUI | 부분 | 레이아웃·상태 표시 단순 |
 | 마크다운 렌더링 | 마크다운 + 구문 강조 | 여러 줄 응답 분리, 제목/굵게/인라인 코드/링크/인용/목록/구분선 렌더링, 코드 펜스 안 키워드·문자열·숫자·주석 단순 강조(`next/tui.ts`, 테스트) | 부분 | 표·중첩 목록·언어별 정밀 구문 강조 없음 |
-| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/tasks`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/tasks`는 이 세션의 위임 태스크 상태·결과·감사를 열며, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 대화상자로 열어 한 번 허용/세션 전체 허용/프로젝트 전체 허용/모든 프로젝트에서 항상 허용/거부를 고르고, 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다. 기본 선택은 거부이며 y/a/p/w/g/n 단축키와 요청 큐를 지원한다. `/projects`는 등록된 프로젝트 목록을 열어 선택하면 그 작업 디렉터리에서 새 세션을 시작한다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, `next/cli.ts`, 테스트) | 부분~동등 | 메시지 포크/revert·공급자 전환(로그인만) 없음 |
+| 대화상자 | 모델/에이전트/공급자/세션/스킬/MCP/테마/상태/명령 팔레트 등 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/tasks`·`/status` 목록 대화상자. `/providers`는 공급자별 게이트 로그인/자격 증명 상태를 보여 주고 게이트를 고르면 `/login`을 실행한다. `/sessions`는 저장된 세션을 골라 읽기 전용 타임라인 뷰어로 열고, `/tasks`는 이 세션의 위임 태스크 상태·결과·감사를 열며, `/status`는 세션·모델·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/croak view`는 최근 질문·대상별 답변 상태를 뷰어로 연다. `/palette` 또는 Ctrl+G는 명령을 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 대화상자로 열어 한 번 허용/세션 전체 허용/프로젝트 전체 허용/모든 프로젝트에서 항상 허용/거부를 고르고, 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다. 기본 선택은 거부이며 y/a/p/w/g/n 단축키와 요청 큐를 지원한다. `/projects`는 등록된 프로젝트 목록을 열어 선택하면 그 작업 디렉터리에서 새 세션을 시작한다. 현재 항목 `*`, ↑/↓·j/k·PageUp/PageDown·휠 이동, Enter 선택, Esc 닫기(`next/tui.ts`, `next/session.ts`, `next/cli.ts`, 테스트) | 부분~동등 | 메시지 포크/revert·공급자 전환(로그인만) 없음 |
 | 파일 멘션 `@` | 파일 컨텍스트 첨부 | 입력 중 `@질의`로 파일 경로 후보를 최대 6개 보여 주고 방향키·Tab/Enter로 삽입, Esc로 취소(`next/tui.ts`, 테스트) | 부분 | 삽입은 경로 텍스트만이며 파일 내용 자동 첨부·디렉터리 확장·라인 범위는 없음 |
 | 에디터 컨텍스트 | 열린 파일/선택 영역 전달 | 없음 | 없음 | IDE 연동 대화 컨텍스트 없음 |
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
@@ -248,7 +248,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass / 0 fail | next 725 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
+| 테스트 | 루트 179 pass / 0 fail | next 734 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
 | 소스 결합 | — | 없음. `next/templates/`의 내장 명령 템플릿 사용 | 동등 | 배포 바이너리 교체는 별도 |
 
 `next/`는 런타임과 소스 모두 독립적이다. `next/commands.ts`의 내장 `init`/`review` 템플릿은
@@ -335,6 +335,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-04 | croak-hardening | `/croak` 영속·재시도·원격 답변: 요청·대상 상태를 세션 이름별 파일에 원자적으로 저장하고 시작 시 미완료 대상을 오류로 복구하며 `/rename`을 따라 옮긴다. 응답 75초 제한과 `/croak retry`(실패 대상만 재전송)를 추가하고, `POST /session/:id/croak`가 활성 세션이면 busy, 아니면 저장 이력으로 도구 없는 답변을 만들며 attach가 로컬 받은편지함 질문을 이 API로 답한다(`next/croak.ts`, `next/session.ts`, `next/server.ts`, `next/attach.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 734 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, croak 재시작/rename 영속·retry·원격 답변 API·attach 받은편지함·TUI view 테스트 통과 |
 | 2026-12-04 | croak-broadcast | `/croak` 세션 브로드캐스트: 살아 있는 다른 로컬 세션에 질문을 보내고 각 세션이 도구 없이 현재 맥락으로 자동 답변한다. peer 메시지에 `kind`/`requestID`를 실어 요청·응답을 연결하고, `/croak view`·`cancel`·`on|off`·`clear`와 TUI 명령 팔레트 항목을 추가한다. 자동 응답은 동시에 하나만 실행하며 busy/시간 초과/오류/수신 거부를 요청자에게 답하고, 질문은 32,000자로 제한한다(`next/peers.ts`, `next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 729 pass / 0 fail, `bun run build:next` 통과, `/croak` 브로드캐스트·자동 답변 수집·`/croak view`·`/croak off`·수신 거부·대상/상태 표시 테스트 통과 |
 | 2026-12-04 | standalone-templates | `init`/`review` 내장 명령 템플릿을 `upstream/`에서 `next/templates/`로 복사해 소스 수준 upstream 의존을 없앴다. 두 템플릿은 원본과 바이트 동일하며 `build:next`가 `next/`만으로 컴파일된다(`next/commands.ts`, `next/templates/`) | `bun run test:next` 725 pass / 0 fail, `bun test ./next/commands.test.ts` 16 pass / 0 fail, `bun run build:next` 통과, vendored 템플릿 `cmp` 일치 |
 | 2026-12-04 | attach-remote-events | attach가 서버 SSE `/event`를 소비해 새 메시지·세션 상태·승인 요청을 실시간 반영한다. 서버 승인 요청은 `approve` 콜백으로 TUI 대화상자에 연결하고, 콜백이 없으면 `/permissions`·`/approve`·`/deny` REPL 명령으로 응답한다. `/undo`·`/redo`는 서버 세션 명령으로 실행하며, 서버가 `redoStacks`로 되돌리기 스택을 요청 사이에 보관해 파일 스냅샷까지 이어 간다. 성공한 실행 뒤 `session.status idle` 이벤트도 발행한다(`next/attach.ts`, `next/server.ts`, `next/session.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 725 pass / 0 fail, `bun run build:next` 통과, attach SSE 실시간·승인 콜백/수동 승인·undo/redo 테스트 통과 |

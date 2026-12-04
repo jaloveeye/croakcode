@@ -74,7 +74,8 @@ import {
 import { isThinkingMode } from "./thinking"
 import { loadTodos } from "./todo"
 import { getPrincipal, getTask, getTaskRun, listTaskAudit, listTaskGrants, listTasks, type TaskRecord } from "./tasks"
-import { SessionError, startSession, type RedoEntry, type Session } from "./session"
+import { answerCroakForHistory, SessionError, startSession, type RedoEntry, type Session } from "./session"
+import { CROAK_TIMEOUT_MS, MAX_CROAK_QUESTION_CHARS } from "./croak"
 import { WEB_HTML } from "./web"
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -1731,6 +1732,42 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             }
             const created = await startRun(id, input, body)
             return respond(created.at(-1) ?? null)
+          }
+        }
+
+        const croak = /^\/session\/([^/]+)\/croak$/.exec(path)
+        if (croak && request.method === "POST") {
+          const id = decodePart(croak[1] as string)
+          const body = await readJson(request)
+          const question = typeof body.question === "string" ? body.question.trim() : ""
+          if (!question) throw new ServerError(400, "invalid_question", "질문이 비어 있다")
+          if (question.length > MAX_CROAK_QUESTION_CHARS) {
+            throw new ServerError(413, "question_too_large", `질문은 ${MAX_CROAK_QUESTION_CHARS}자 이하여야 한다`)
+          }
+          const fromName = typeof body.fromName === "string" && body.fromName ? body.fromName.slice(0, 64) : "원격 세션"
+          if (active.has(id)) return respond({ answer: "(다른 작업 중이라 지금은 답할 수 없다)" })
+          const loaded = loadHistory(id)
+          if (!loaded) throw new ServerError(404, "history_not_found", `세션을 찾을 수 없다: ${id}`)
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), CROAK_TIMEOUT_MS)
+          try {
+            const answer = await answerCroakForHistory({
+              gate: gate ?? openGate(),
+              cwd: loaded.cwd,
+              sessionID: id,
+              history: loaded.messages,
+              question,
+              fromName,
+              ...(loaded.agent ? { agent: loaded.agent } : {}),
+              ...(loaded.model ? { model: loaded.model } : {}),
+              signal: controller.signal,
+            })
+            return respond({ answer })
+          } catch (error) {
+            if (controller.signal.aborted) throw new ServerError(504, "croak_timeout", "croak 답변 시간이 초과됐다")
+            throw error
+          } finally {
+            clearTimeout(timer)
           }
         }
 

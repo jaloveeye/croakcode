@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto"
 import { MAX_ATTACHMENTS, describeImage, imageDataUrl, type ImageAttachment } from "./image"
+import { openInbox, resolvePeer, sendMessage, type Inbox, type InboundMessage } from "./peers"
 import type { ApprovalDecision, ApprovalRequest, Session } from "./session"
 import type { Status } from "./tui"
 
@@ -120,6 +122,11 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
   const stopped = new Promise<void>((resolve) => {
     resolveStop = resolve
   })
+  // attach 클라이언트도 로컬 피어로 등록해 다른 세션의 /croak 질문에 원격 세션 이력으로 답한다.
+  const croakToken = randomUUID()
+  let croakInbox: Inbox | null = null
+  let croakInboxPromise: Promise<Inbox | null> | null = null
+  let croakAnswering = false
 
   async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     let response: Response
@@ -206,6 +213,96 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     options.onStatus?.(statusPatch())
   }
 
+  function croakName(): string {
+    const title = (info?.title?.trim() || info?.slug || info?.id || "attach")
+      .replace(/[\n\r\0]/g, " ")
+      .replace(/\s+/g, "-")
+      .trim()
+    const id = info?.id.slice(-6) ?? "local"
+    return `attach:${title.slice(0, 40)}~${id}`
+  }
+
+  async function ensureCroakInbox(): Promise<Inbox | null> {
+    if (croakInbox) {
+      try {
+        croakInbox.rename(croakName())
+      } catch (error) {
+        // 같은 원격 세션에 attach가 둘 이상 붙으면 이름이 겹칠 수 있다. 기존 이름으로 계속 받는다.
+        emit(`(croak) 로컬 받은편지함 이름을 바꾸지 못했다: ${errorMessage(error)}`)
+      }
+      croakInbox.setStatus(busy ? "busy" : "idle")
+      return croakInbox
+    }
+    if (croakInboxPromise) return croakInboxPromise
+    croakInboxPromise = (async () => {
+      if (!info) return null
+      try {
+        const inbox = await openInbox({
+          name: croakName(),
+          cwd: info.directory ?? process.cwd(),
+          token: croakToken,
+        })
+        if (closed) {
+          await inbox.close()
+          return null
+        }
+        inbox.onMessage((message) => {
+          if (message.kind === "croak.request") {
+            void answerRemoteCroak(message)
+            return
+          }
+          emit(`[로컬] ${message.fromName}: ${message.text}`)
+        })
+        inbox.setStatus(busy ? "busy" : "idle")
+        croakInbox = inbox
+        return inbox
+      } catch (error) {
+        emit(`(croak) 로컬 받은편지함을 열지 못했다: ${errorMessage(error)}`)
+        return null
+      }
+    })().finally(() => {
+      croakInboxPromise = null
+    })
+    return croakInboxPromise
+  }
+
+  async function answerRemoteCroak(message: InboundMessage): Promise<void> {
+    const requestID = message.requestID
+    if (!requestID || !info) return
+    const sessionID = info.id
+    const inbox = await ensureCroakInbox()
+    if (!inbox) return
+    const reply = async (text: string): Promise<void> => {
+      try {
+        const target = resolvePeer(message.from)
+        if (!target) return
+        await sendMessage({ from: inbox.info, token: croakToken, to: target, text, kind: "croak.reply", requestID })
+      } catch {
+        // 요청자가 이미 사라졌으면 답변을 포기한다.
+      }
+    }
+    if (croakAnswering || busy) {
+      await reply("(다른 작업 중이라 지금은 답할 수 없다)")
+      return
+    }
+    croakAnswering = true
+    inbox.setStatus("busy")
+    try {
+      emit(`[croak] ${message.fromName}: ${message.text}`)
+      const result = await call<{ answer?: string }>(`/session/${encodeURIComponent(sessionID)}/croak`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ question: message.text, fromName: inbox.info.name }),
+      })
+      await reply(result.answer?.trim() || "(빈 답변)")
+    } catch (error) {
+      await reply(`(오류) ${errorMessage(error)}`)
+    } finally {
+      croakAnswering = false
+      if (!closed) inbox.setStatus("idle")
+    }
+  }
+
   function finish(): void {
     if (closed) return
     closed = true
@@ -217,6 +314,9 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     }
     resolveReconnect?.()
     resolveReconnect = null
+    const inbox = croakInbox
+    croakInbox = null
+    if (inbox) void inbox.close()
     resolveStop()
   }
 
@@ -281,6 +381,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     remote.id = next.id
     remote.name = next.title?.trim() || next.slug || next.id
     notifyStatus()
+    void ensureCroakInbox()
     await loadHistory()
   }
 
@@ -811,6 +912,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     remote.id = next.id
     remote.name = next.title?.trim() || next.slug || next.id
     notifyStatus()
+    void ensureCroakInbox()
   } catch (error) {
     finish()
     throw error

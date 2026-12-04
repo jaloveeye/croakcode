@@ -11,6 +11,7 @@ import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
+import { peersDir } from "./paths"
 import {
   addApprovalRule,
   addGlobalApprovalRule,
@@ -323,6 +324,66 @@ describe("session messaging", () => {
     expect(text).toContain("beta — idle")
     expect(text).toContain("자동 응답 켜짐")
     expect(text).toContain("/croak <질문>")
+    void a
+  })
+
+  test("croak 기록은 이름을 바꿔 재시작해도 남는다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    await open("beta", bOut, textGate("베타 답변"))
+
+    await a.handleLine("/croak 남길 질문")
+    await waitFor(() => aOut.join("").includes("beta: 베타 답변"))
+    await a.handleLine("/rename gamma")
+    await a.interrupt()
+
+    const cOut: string[] = []
+    const c = await open("gamma", cOut)
+    await c.handleLine("/croak view")
+    const view = cOut.join("")
+    expect(view).toContain("남길 질문")
+    expect(view).toContain("beta [답변]")
+    expect(view).toContain("베타 답변")
+    void c
+  })
+
+  test("/croak retry 는 전송에 실패한 대상에 다시 보낸다", async () => {
+    const aOut: string[] = []
+    const a = await open("alpha", aOut)
+    const dir = peersDir()
+    mkdirSync(dir, { recursive: true })
+    const id = "ses_fakeghost"
+    const socket = join(root, "ghost.sock")
+    writeFileSync(socket, "")
+    writeFileSync(
+      join(dir, `${id}.json`),
+      JSON.stringify({
+        id,
+        name: "ghost",
+        socket,
+        cwd: root,
+        pid: process.pid,
+        startedAt: Date.now(),
+        status: "idle",
+      }),
+    )
+
+    await a.handleLine("/croak @ghost 첫 질문")
+    await a.handleLine("/croak view")
+    expect(aOut.join("")).toContain("ghost [오류]")
+    rmSync(join(dir, `${id}.json`), { force: true })
+    rmSync(socket, { force: true })
+
+    const bOut: string[] = []
+    await open("ghost", bOut, textGate("재시도 답변"))
+    aOut.length = 0
+    await a.handleLine("/croak retry")
+    await waitFor(() => aOut.join("").includes("ghost: 재시도 답변"))
+    await a.handleLine("/croak view")
+    const view = aOut.join("")
+    expect(view).toContain("ghost [답변] · 재시도 1")
+    expect(view).toContain("재시도 답변")
     void a
   })
 

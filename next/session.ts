@@ -165,6 +165,21 @@ import { loadConfig, parseCompactRatio, parseContextLimit } from "./config"
 import { instructionPrompt } from "./instructions"
 import { evaluatePermission, evaluatePermissionValues, permissionPatterns, permissionRules } from "./permissions"
 import { providerAuthGet } from "./provider-auth"
+import {
+  answerCroakQuestion,
+  CROAK_ANSWER_INSTRUCTION,
+  CROAK_REPLY_TIMEOUT_MS,
+  CROAK_TIMEOUT_MS,
+  croakLabel,
+  croakPending,
+  loadCroak,
+  MAX_CROAK_QUESTION_CHARS,
+  MAX_CROAK_RECORDS,
+  MAX_CROAK_TARGETS,
+  moveCroak,
+  saveCroak,
+  type CroakRequest,
+} from "./croak"
 import type { Inbound } from "./paths"
 
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
@@ -172,23 +187,6 @@ const MAX_NAME_LEN = 64
 const MAX_DIFF_BYTES = 1024 * 1024
 const CHILD_MAX_ROUNDS = 6
 const MCP_LIST_LINES = 50
-const MAX_CROAK_TARGETS = 16
-const MAX_CROAK_RECORDS = 20
-const CROAK_TIMEOUT_MS = 60_000
-const MAX_CROAK_QUESTION_CHARS = 32_000
-
-type CroakTarget = {
-  name: string
-  state: "pending" | "done" | "error" | "cancelled"
-  text?: string
-}
-
-type CroakRequest = {
-  id: string
-  question: string
-  targets: Map<string, CroakTarget>
-  cancelled: boolean
-}
 
 /** `/agent-perm`으로 세션별로 켜고 끌 수 있는 도구. */
 const PERMISSION_TOOLS = [
@@ -796,6 +794,8 @@ export type Session = {
   cycleAgent(direction?: 1 | -1): void
   /** TUI 대화상자용 선택 목록. 모델 목록은 게이트 조회 때문에 비동기다. */
   choices(kind: SessionChoiceKind): Promise<SessionChoices>
+  /** croak 요청/응답 기록을 사람이 읽기 좋은 텍스트로 만든다. 기록이 없으면 null. */
+  croakView?(): string | null
   /** 등록된 프로젝트로 전환한다. TUI처럼 새 세션을 띄울 수 있는 호스트에서만 동작한다. */
   switchProject?(id: string): Promise<boolean>
   /** 저장된 세션을 타임라인 텍스트로 읽는다. 없으면 null. */
@@ -842,6 +842,55 @@ function createLineQueue(input: NodeJS.ReadableStream): LineQueue {
       rl.close()
     },
   }
+}
+
+/**
+ * 저장된 대화 이력만으로 croak 답변을 만든다. 서버의 원격 세션처럼
+ * 실행 중인 Session 인스턴스가 없을 때도 같은 규칙으로 답한다.
+ */
+export async function answerCroakForHistory(options: {
+  gate: Gate
+  cwd: string
+  sessionID: string
+  history: Message[]
+  question: string
+  fromName: string
+  agent?: string
+  model?: string
+  signal?: AbortSignal
+}): Promise<string> {
+  const config = loadConfig(options.cwd)
+  const agent = resolveAgent(options.agent ?? config.agent, options.cwd)
+  let model = DEFAULT_MODEL
+  const requested = options.model ?? config.model
+  if (requested !== undefined) {
+    const normalized = normalizeModelId(requested)
+    if (!normalized) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${requested}`)
+    model = normalized
+  }
+  const skills = discoverSkills(options.cwd)
+  const skillText =
+    skills.length === 0
+      ? ""
+      : [
+          "",
+          "",
+          "[사용 가능한 스킬]",
+          ...skills.map((skill) => `- ${skill.name}: ${skill.description || "설명 없음"}`),
+          "작업에 맞는 스킬이 있으면 skill 도구로 불러와 지침을 따르라.",
+        ].join("\n")
+  const system =
+    agent.prompt + skillText + instructionPrompt(options.cwd, config.instructions) + CROAK_ANSWER_INSTRUCTION
+  return answerCroakQuestion({
+    gate: options.gate,
+    sessionID: options.sessionID,
+    system,
+    history: options.history,
+    question: options.question,
+    fromName: options.fromName,
+    model,
+    signal: options.signal,
+  })
 }
 
 export async function startSession(options: SessionOptions): Promise<Session> {
@@ -1352,20 +1401,60 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   // /croak — 살아 있는 다른 세션에 질문을 브로드캐스트하고 답변을 모은다.
-  const croakRequests = new Map<string, CroakRequest>()
+  const croakRequests = new Map<string, CroakRequest>(loadCroak(heldName).map((request) => [request.id, request]))
+  const croakTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let croakEnabled = true
   let croakAnswering = false
   let croakAbort: AbortController | null = null
   let croakShuttingDown = false
 
-  const croakLabel = (id: string): string => (id.startsWith("crk_") ? id.slice(4, 12) : id.slice(0, 8))
-  const croakPending = (request: CroakRequest): number =>
-    [...request.targets.values()].filter((target) => target.state === "pending").length
+  const persistCroak = (): void => {
+    try {
+      saveCroak(heldName, croakRequests)
+    } catch {
+      // 기록 저장 실패가 현재 요청을 막지 않는다.
+    }
+  }
+  const clearCroakTimer = (id: string): void => {
+    const timer = croakTimers.get(id)
+    if (!timer) return
+    clearTimeout(timer)
+    croakTimers.delete(id)
+  }
+  const armCroakTimer = (id: string): void => {
+    clearCroakTimer(id)
+    const request = croakRequests.get(id)
+    if (!request || request.cancelled || croakPending(request) === 0) return
+    const timer = setTimeout(() => {
+      croakTimers.delete(id)
+      const current = croakRequests.get(id)
+      if (!current || current.cancelled) return
+      let changed = false
+      for (const target of current.targets.values()) {
+        if (target.state !== "pending") continue
+        target.state = "error"
+        target.text = "응답 시간 초과"
+        changed = true
+      }
+      if (!changed) return
+      persistCroak()
+      const remaining = croakPending(current)
+      emit(
+        `(croak ${croakLabel(id)}) 응답 시간이 지났다.` +
+          (remaining > 0 ? ` 아직 ${remaining}개 대기 중이다.` : " /croak retry 로 다시 보낼 수 있다."),
+      )
+    }, CROAK_REPLY_TIMEOUT_MS)
+    timer.unref?.()
+    croakTimers.set(id, timer)
+  }
   const trimCroak = (): void => {
     if (croakRequests.size <= MAX_CROAK_RECORDS) return
     for (const [id, request] of croakRequests) {
       if (croakRequests.size <= MAX_CROAK_RECORDS) break
-      if (request.cancelled || croakPending(request) === 0) croakRequests.delete(id)
+      if (request.cancelled || croakPending(request) === 0) {
+        clearCroakTimer(id)
+        croakRequests.delete(id)
+      }
     }
   }
   const showCroakPeers = (): void => {
@@ -1376,15 +1465,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     else for (const peer of peers) emit(`${peer.name} — ${peer.status} — ${peer.cwd}`)
     emit(`(croak) 자동 응답 ${croakEnabled ? "켜짐" : "꺼짐"} · /croak <질문>`)
   }
-  const showCroak = (): void => {
-    if (croakRequests.size === 0) {
-      emit("croak 기록이 없다.")
-      return
-    }
+  const croakLines = (): string[] => {
+    if (croakRequests.size === 0) return []
+    const lines: string[] = []
     for (const request of croakRequests.values()) {
       const pending = croakPending(request)
       const state = request.cancelled ? "취소됨" : pending > 0 ? `대기 ${pending}` : "완료"
-      emit(`(${croakLabel(request.id)}) ${state} · ${request.question}`)
+      lines.push(`(${croakLabel(request.id)}) ${state} · ${request.question}`)
       for (const target of request.targets.values()) {
         const label =
           target.state === "pending"
@@ -1394,9 +1481,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
               : target.state === "error"
                 ? "오류"
                 : "취소"
-        emit(`  ${target.name} [${label}]${target.text ? `: ${target.text.replace(/\n/g, "\n    ")}` : ""}`)
+        const retry = target.attempts ? ` · 재시도 ${target.attempts}` : ""
+        lines.push(
+          `  ${target.name} [${label}]${retry}${target.text ? `: ${target.text.replace(/\n/g, "\n    ")}` : ""}`,
+        )
       }
     }
+    return lines
+  }
+  const showCroak = (): void => {
+    const lines = croakLines()
+    if (lines.length === 0) emit("croak 기록이 없다.")
+    else for (const line of lines) emit(line)
   }
   const deliverCroakReply = (message: InboundMessage): void => {
     const requestID = message.requestID
@@ -1412,12 +1508,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       target.text = message.text
     } else {
       request.targets.set(message.from, {
+        id: message.from,
         name: message.fromName,
         state: "done",
         text: message.text,
       })
     }
     emit(`(croak ${croakLabel(requestID)}) ${message.fromName}: ${message.text}`)
+    if (croakPending(request) === 0) clearCroakTimer(requestID)
+    persistCroak()
     trimCroak()
   }
   const answerCroak = async (message: InboundMessage): Promise<void> => {
@@ -1452,42 +1551,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     syncStatus("busy")
     try {
       emit(`[croak] ${message.fromName}: ${message.text}`)
-      const question =
-        message.text.length > MAX_CROAK_QUESTION_CHARS
-          ? `${message.text.slice(0, MAX_CROAK_QUESTION_CHARS)}\n...(질문이 길어 잘렸다)`
-          : message.text
-      const user: Message = {
-        role: "user",
-        content: `[croak] ${message.fromName} 세션의 질문에 답한다.\n\n${question}`,
-      }
-      // 도구 호출 턴은 빈 도구 목록과 맞지 않으므로 텍스트 대화만 맥락으로 쓴다.
-      const conversation = history
-        .filter(
-          (entry) =>
-            entry.role !== "system" &&
-            entry.role !== "tool" &&
-            !(entry.role === "assistant" && entry.tool_calls && entry.tool_calls.length > 0),
-        )
-        .slice(-30)
-      const system =
-        activeAgent.prompt +
-        skillPrompt() +
-        projectInstructions +
-        "\n\n[크로크] 다른 croak 세션이 보낸 질문에 현재 세션의 맥락을 참고해 간결히 답한다. 도구를 사용할 수 없다. 확실하지 않으면 모른다고 답한다."
-      const result = await chatTurn(
-        getGate(),
-        { sid: inbox.info.id, rid: `croak_${randomUUID()}` },
-        [{ role: "system", content: system }, ...conversation, user],
-        [],
-        async () => "",
-        2,
-        activeModel,
-        undefined,
-        undefined,
-        undefined,
-        controller.signal,
-      )
-      await reply(result.text.trim() || "(빈 답변)")
+      const system = activeAgent.prompt + skillPrompt() + projectInstructions + CROAK_ANSWER_INSTRUCTION
+      const answer = await answerCroakQuestion({
+        gate: getGate(),
+        sessionID: inbox.info.id,
+        system,
+        history,
+        question: message.text,
+        fromName: message.fromName,
+        model: activeModel,
+        signal: controller.signal,
+      })
+      await reply(answer)
     } catch (error) {
       const reason = controller.signal.aborted ? "시간 초과" : (error as Error).message
       await reply(`(오류) ${reason}`)
@@ -1538,11 +1613,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const request: CroakRequest = {
       id,
       question: text,
-      targets: new Map(peers.map((peer) => [peer.id, { name: peer.name, state: "pending" as const }])),
+      targets: new Map(
+        peers.map((peer) => [peer.id, { id: peer.id, name: peer.name, state: "pending" as const }]),
+      ),
       cancelled: false,
+      createdAt: Date.now(),
     }
     croakRequests.set(id, request)
     trimCroak()
+    persistCroak()
     emit(
       `(croak ${croakLabel(id)}) ${peers.length}개 세션에 질문을 보냈다.` +
         (skipped > 0 ? ` ${skipped}개는 최대 개수로 제외했다.` : ""),
@@ -1561,11 +1640,63 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
     }
     if (sent === 0) {
-      emit("(croak) 모든 세션에 질문을 보내지 못했다.")
+      persistCroak()
+      emit("(croak) 모든 세션에 질문을 보내지 못했다. /croak retry 로 다시 시도할 수 있다.")
       trimCroak()
       return
     }
+    armCroakTimer(id)
     emit("(croak) 응답을 기다린다. /croak view 로 확인한다.")
+  }
+  const retryCroak = async (key?: string): Promise<void> => {
+    let matched = 0
+    let sent = 0
+    for (const [id, request] of croakRequests) {
+      if (key && id !== key && !id.startsWith(key) && croakLabel(id) !== key) continue
+      const retryable = [...request.targets.values()].filter(
+        (target) => target.state === "pending" || target.state === "error",
+      )
+      if (retryable.length === 0) continue
+      matched++
+      for (const entry of retryable) {
+        let peer: PeerInfo | null = null
+        try {
+          peer = resolvePeer(entry.id) ?? resolvePeer(entry.name)
+        } catch (error) {
+          entry.state = "error"
+          entry.text = `재시도 실패: ${(error as Error).message}`
+          continue
+        }
+        if (!peer) {
+          entry.state = "error"
+          entry.text = "대상 세션이 없다"
+          continue
+        }
+        // 이름이 바뀌었거나 세션이 다시 시작되어 id가 달라졌으면 응답 매칭 키도 옮긴다.
+        if (entry.id !== peer.id) request.targets.delete(entry.id)
+        entry.id = peer.id
+        entry.name = peer.name
+        entry.state = "pending"
+        entry.text = undefined
+        entry.attempts = (entry.attempts ?? 0) + 1
+        request.targets.set(peer.id, entry)
+        try {
+          await sendMessage({ from: inbox.info, token, to: peer, text: request.question, kind: "croak.request", requestID: id })
+          sent++
+        } catch (error) {
+          entry.state = "error"
+          entry.text = `전송 실패: ${(error as Error).message}`
+        }
+      }
+      if (croakPending(request) > 0) armCroakTimer(id)
+      else clearCroakTimer(id)
+      persistCroak()
+    }
+    if (matched === 0) {
+      emit("재시도할 croak 요청이 없다.")
+      return
+    }
+    emit(`(croak) ${sent}개 대상에 질문을 다시 보냈다.`)
   }
   const croakCommand = async (rest: string[], argText: string): Promise<void> => {
     const first = rest[0]
@@ -1578,13 +1709,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       showCroak()
       return
     }
+    if (first === "retry") {
+      await retryCroak(rest[1])
+      return
+    }
     if (first === "on" || first === "off") {
       croakEnabled = first === "on"
       emit(`(croak) 자동 응답 ${croakEnabled ? "켜짐" : "꺼짐"}`)
       return
     }
     if (first === "clear") {
+      for (const id of [...croakTimers.keys()]) clearCroakTimer(id)
       croakRequests.clear()
+      persistCroak()
       emit("croak 기록을 비웠다.")
       return
     }
@@ -1598,8 +1735,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         for (const entry of request.targets.values()) {
           if (entry.state === "pending") entry.state = "cancelled"
         }
+        clearCroakTimer(id)
         count++
       }
+      persistCroak()
       emit(count > 0 ? `${count}개 croak 요청을 취소했다.` : "취소할 croak 요청이 없다.")
       trimCroak()
       return
@@ -3896,6 +4035,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     activeAbort?.abort()
     croakShuttingDown = true
     croakAbort?.abort()
+    for (const id of [...croakTimers.keys()]) clearCroakTimer(id)
+    persistCroak()
     for (const controller of taskControllers.values()) controller.abort()
     if (backgroundTasks.size > 0) {
       await Promise.race([
@@ -4695,7 +4836,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         await shutdown()
         return
       case "help":
-        emit("명령: /send <세션> <메시지>, /peers, /croak [질문|@세션 질문|view|on|off|cancel], /held [clear|rm <번호>|find <문자열>], /view [id], /title [제목], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
+        emit("명령: /send <세션> <메시지>, /peers, /croak [질문|@세션 질문|view|retry|cancel|on|off|clear], /held [clear|rm <번호>|find <문자열>], /view [id], /title [제목], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리], /diff [--staged] [경로...]")
         emit("이미지: /image <경로> [list|clear] — 다음 메시지에 붙일 이미지를 모은다 (TUI: Ctrl+V)")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
@@ -4856,11 +4997,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
             throw new SessionError("name_taken", `이미 사용 중인 세션 이름이다: ${name}`)
           }
           inbox.rename(name)
-          // 보류 큐를 새 이름으로 옮긴다.
+          // 보류 큐와 croak 기록을 새 이름으로 옮긴다.
           const moved = held
+          const previousName = heldName
           saveHeld(heldName, [])
           heldName = name
           saveHeld(heldName, moved)
+          moveCroak(previousName, heldName)
           emit(`이름 변경: ${name}`)
         } catch (error) {
           emit(`오류: ${(error as Error).message}`)
@@ -4946,6 +5089,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     transcript: () => [...lines],
     cycleAgent,
     choices,
+    croakView() {
+      const lines = croakLines()
+      return lines.length > 0 ? lines.join("\n") : null
+    },
     switchProject,
     historyView,
     lastAssistantText,

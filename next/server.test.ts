@@ -201,6 +201,20 @@ describe("serve API", () => {
     expect(await todo.json()).toEqual([])
   })
 
+  test("croak API는 저장된 세션 이력으로 원격 답변을 만든다", async () => {
+    const server = await serve({ gate: textGate("원격 croak 답변") })
+    const created = await createSession(server, { title: "원격 croak" })
+    const response = await request(server, `/session/${created.id}/croak`, "POST", {
+      question: "지금 뭐 해?",
+      fromName: "attach:테스트",
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ answer: "원격 croak 답변" })
+
+    const empty = await request(server, `/session/${created.id}/croak`, "POST", { question: " " })
+    expect(empty.status).toBe(400)
+  })
+
   test("project API는 현재 프로젝트·워크스페이스·프로젝트 세션을 노출한다", async () => {
     const server = await serve()
     const currentResponse = await request(server, "/project/current")

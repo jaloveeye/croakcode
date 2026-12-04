@@ -979,6 +979,18 @@ describe("tui 대화상자", () => {
     expect(open.session.lines).toEqual(["/model croak-fast"])
   })
 
+  test("/croak view 는 croak 기록을 뷰어로 연다", async () => {
+    open = harness()
+    open.session.croakView = () => "(crk_1234) 완료 · 질문\n  beta [답변]: 답변"
+    open.send("/croak view\r")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("croak")
+    expect(frame).toContain("crk_1234")
+    expect(frame).toContain("beta [답변]")
+    expect(open.session.lines).toEqual([])
+  })
+
   test("/skills 는 선택한 스킬을 입력줄에 넣는다", async () => {
     open = harness({
       choices: {
