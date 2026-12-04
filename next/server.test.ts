@@ -344,17 +344,25 @@ describe("serve API", () => {
     const body = (await detail.json()) as Json
     expect(body.task).toMatchObject({ id: task.id, description: "원격 조사" })
     expect((body.task as Json).prompt).toBeUndefined()
-    expect(body.audit).toHaveLength(1)
+    expect((body.task as Json).principal).toMatchObject({
+      id: task.principalId,
+      role: "general",
+      status: "active",
+    })
     expect((body.task as Json).run).toMatchObject({ id: task.runId, taskId: task.id, status: "running" })
     expect((body.task as Json).grants).toHaveLength(1)
-    expect(body.audit[0]).toMatchObject({
+    expect((body.task as Json).grants as Json[]).toMatchObject([
+      { id: task.grantId, delegateePrincipalId: task.principalId, capabilities: ["*"] },
+    ])
+    const permitAudit = (body.audit as Json[]).find((event) => event.eventType === "permit.verified")
+    expect(permitAudit).toMatchObject({
       eventType: "permit.verified",
       principal: "explorer",
       runId: task.runId,
       grantId: task.grantId,
       permitNonce: "nonce-detail",
     })
-    expect((body.audit[0] as Json).policyRevision).toMatch(/^[0-9a-f]{12}$/)
+    expect(permitAudit?.policyRevision).toMatch(/^[0-9a-f]{12}$/)
 
     const other = await createSession(server)
     const missing = await request(server, `/session/${other.id}/tasks/${task.id}`)

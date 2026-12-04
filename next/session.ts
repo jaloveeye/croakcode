@@ -98,6 +98,8 @@ import {
   listTasks,
   recordTaskAudit,
   restartTask,
+  revokeTaskPrincipal,
+  taskAuthorityDenial,
   taskDeliverable,
   type TaskRecord,
 } from "./tasks"
@@ -1493,6 +1495,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   /** 플러그인 훅을 먼저 통과시킨 뒤 내장 도구를 실행한다. */
   const runTool = (agent: AgentDefinition, depth: number, taskId?: string) => async (call: Call): Promise<string> => {
     const name = call.function.name
+    if (taskId) {
+      // 위임 principal/grant가 살아 있고 이 도구를 허용하는지 실행 직전에 확인한다.
+      const denial = taskAuthorityDenial(taskId, name)
+      if (denial) {
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", denial)
+        return `오류: 위임 권한이 ${name} 도구를 허용하지 않는다 (${denial})`
+      }
+    }
     const pluginTool = plugins.tools[name]
     if (!agentAllows(agent, name)) {
       auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "agent_denied")
@@ -2089,8 +2099,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const facts = [
         `run=${task.runId}`,
         run?.parentRunId ? `상위 run=${run.parentRunId}` : "",
+        task.principalId ? `principal=${task.principalId}` : "",
         grant ? `grant=${grant.id}` : "",
         grant ? `grant-depth=${grant.depth}` : "",
+        grant ? `grant-caps=${grant.capabilities.join(",")}` : "",
+        grant ? `grant-expires=${taskStamp(grant.expiresAt)}` : "",
         run?.policyRevision ? `policy=${run.policyRevision}` : "",
       ].filter(Boolean)
       lines.push(`실행: ${facts.join(" · ")}`)
@@ -2339,6 +2352,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           prompt,
           background,
           depth: depth + 1,
+          capabilities: childTools.map(toolName),
         })
       }
     } catch (error) {
@@ -3277,7 +3291,26 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       else emit(`오류: 이 세션의 태스크가 아니다: ${id}`)
       return
     }
-    emit("사용법: /tasks [list|show <id>|cancel <id>]")
+    if (action === "revoke") {
+      if (!id) {
+        emit("사용법: /tasks revoke <id>")
+        return
+      }
+      const task = taskForThisSession(id)
+      if (!task) {
+        emit(`오류: 이 세션의 태스크가 아니다: ${id}`)
+        return
+      }
+      taskControllers.get(task.id)?.abort()
+      const result = revokeTaskPrincipal(task.id, "user_revoked")
+      if (!result.revoked) {
+        emit(`오류: 태스크 ${id} 에 폐기할 principal이 없다`)
+        return
+      }
+      emit(`태스크 principal 폐기: ${id} (grant ${result.grantIds.length}개)`)
+      return
+    }
+    emit("사용법: /tasks [list|show <id>|cancel <id>|revoke <id>]")
   }
 
   const pluginsCommand = (): void => {
@@ -3976,7 +4009,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("모델: /model [별칭] [수준] — 게이트 모델 목록에서 모델과 추론 수준을 고른다")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
-        emit("위임: /tasks [list|show <id>|cancel <id>] — 영속 태스크 상태·결과·감사, 백그라운드 취소")
+        emit("위임: /tasks [list|show <id>|cancel <id>|revoke <id>] — 영속 태스크 상태·결과·감사, 백그라운드 취소·principal 폐기")
         emit("스킬: /skills [이름] — 설치된 스킬 보기, /<스킬명> [인자...] — 스킬 지침으로 대화")
         emit("명령: /commands — /init, /review, 사용자 명령, 스킬, MCP 프롬프트 목록을 본다")
         emit("확장: /plugins — 로드한 플러그인과 도구, 건너뛴 프로젝트 플러그인을 본다")

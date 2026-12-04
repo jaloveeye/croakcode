@@ -82,7 +82,7 @@
 | `apply_patch` | ✗ | ✅ upstream `*** Begin Patch` 형식·다중 파일·permit | △ |
 | `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep`·repo 캐시 경로 | △ |
 | `shell` | ✗ | ✅ 임의 argv·허용목록 밖 사용자 승인·60초·출력 16KB·permit | △ 영속 승인 규칙·전용 대화상자 없음 |
-| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책·다중 호출 병렬) + `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소·도구 결정 감사·결과 전달 가드(CX-03)·원격 태스크 조회/취소 API·permit nonce 재사용 방지·run/grant 레지스트리 | △ principal 발급·폐기와 grant capability/만료·1세션 1활성 run은 미구현 |
+| `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책·다중 호출 병렬) + `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 태스크 조회/취소 API·permit nonce 재사용 방지·run/grant 레지스트리·principal 발급/폐기·grant capability/만료·실행 직전 권한 검사 | △ 1세션 1활성 run 규칙은 미구현 |
 | `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
 | `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
@@ -316,7 +316,7 @@ rename으로 원자적으로 쓴다.
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
 | 모델·variant | 게이트 모델 목록, `/model <별칭> <수준>`, `reasoning_effort`, `/provider`의 `variants` | △ 다중 공급자 없음(의도적 gate 범위) |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
-| 위임 런타임(Phase 4: 감사·영속 태스크·백그라운드·취소) | `task`(깊이 3, 부모∩자식 도구, 한 턴 다중 task 병렬) + `tasks`/`task_audit` 영속, `task_id` 재개, 백그라운드 실행·완료 알림, `/tasks` 상태·결과·감사·취소, 결과 전달 가드(CX-03), 원격 태스크 조회/취소 API, permit nonce 재사용 방지, principal·permit nonce 감사, run-id 기반 deliverable, 정책 리비전 감사, run/grant 레지스트리·감사 연결 | △ principal 발급·폐기와 grant capability/만료·1세션 1활성 run은 미구현 |
+| 위임 런타임(Phase 4: 감사·영속 태스크·백그라운드·취소) | `task`(깊이 3, 부모∩자식 도구, 한 턴 다중 task 병렬) + `tasks`/`task_audit` 영속, `task_id` 재개, 백그라운드 실행·완료 알림, `/tasks` 상태·결과·감사·취소/principal 폐기, 결과 전달 가드(CX-03), 원격 태스크 조회/취소 API, permit nonce 재사용 방지, principal 발급·폐기·capability/만료, permit nonce 감사, run-id 기반 deliverable, 정책 리비전 감사, run/grant 레지스트리·감사 연결, 실행 직전 권한 검사 | △ 1세션 1활성 run 규칙은 미구현 |
 | 에이전트 역할(`/agents`), task 위임 | `/agents [역할]`, `--agent`, `task`(역할 deny·permit·정책) | ✅ |
 
 범례: ✅ 동등 · △ 부분/다름 · ✗ 미구현 · ＋ 기존에 없는 신규
@@ -344,7 +344,7 @@ rename으로 원자적으로 쓴다.
 | `init`, `review` (+ 사용자 `.croakcode/command/*.md`) | `/init [지시]`, `/review [커밋\|브랜치\|PR]`, `.croakcode/command(s)/**/*.md`, `.opencode/command(s)/**/*.md`, `/commands` | △ |
 | `/login /logout /whoami /agent-perm` | `/login [코드] /logout /whoami /agent-perm [도구]` | ✅ |
 | 모델·추론 수준 선택 | `/model [별칭] [수준]`, `reasoning_effort` 전송, 상태줄 표시 | ✅ |
-| — | `/send /peers /held /view /title /rename /inbound /notify /agents /todos /tasks [list\|show\|cancel] /skills /plugins /mcp [read\|prompt] /timeline /share /unshare /compact /context /undo /redo /help /quit` + `/<스킬명>` | ＋ 신규 |
+| — | `/send /peers /held /view /title /rename /inbound /notify /agents /todos /tasks [list\|show\|cancel\|revoke] /skills /plugins /mcp [read\|prompt] /timeline /share /unshare /compact /context /undo /redo /help /quit` + `/<스킬명>` | ＋ 신규 |
 | — | `/ls [디렉터리] /find <glob> /grep <검색어> [include-glob] /overview [디렉터리]` — 사용자가 직접 실행하는 읽기 전용 탐색 | ＋ 신규 |
 
 내장 `init`/`review`는 upstream 템플릿을 쓰고, 사용자 명령은 프로젝트 `.croakcode`·`.opencode`와 전역
@@ -435,7 +435,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **671 pass / 0 fail** (2026-12-04 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·태스크 영속/감사/`task_id` 재개/백그라운드 완료 알림/1회 주입/`/tasks cancel`/결과 전달 가드(CX-03)/원격 태스크 목록·상세·취소/permit nonce 재사용 거부/principal·permit nonce 감사/run-id deliverable/정책 리비전 감사/run·grant 레지스트리/TUI `/tasks` 대화상자·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한·252K/1M 파싱·자동 압축 임계/auto=false/contextLimit 우선·`/context` 런타임/reset·세션 제목 자동/모델 요약/요약 실패 대체/수동/저장 유지/store·fork·search·TUI 사이드바·프로젝트별 stats/`--project` 필터·`agent create`/permission frontmatter·TUI `@` 파일 멘션 후보/삽입/취소·마크다운/코드 강조/여러 줄 분리·목록 대화상자/테마 전환/MCP 재연결·명령 팔레트·공급자/세션/상태 대화상자·TUI 메시지 복사 `/copy`/키바인드/트랜스크립트·uninstall 제거 대상/유지/안전 경로/dry-run·upgrade 버전 비교/매니페스트/캐시/오프라인/설치/체크섬/롤백·generate OpenAPI/x-codeSamples·console device 로그인/계정 파일/조직 전환·tui-thread 옵션 검증 |
+| `bun run test:next` | **675 pass / 0 fail** (2026-12-04 재실행) | next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·태스크 영속/감사/`task_id` 재개/백그라운드 완료 알림/1회 주입/`/tasks cancel`/결과 전달 가드(CX-03)/원격 태스크 목록·상세·취소/permit nonce 재사용 거부/principal·permit nonce 감사/run-id deliverable/정책 리비전 감사/run·grant 레지스트리/principal 발급·폐기·grant 만료/capability 제한·상승 거부·`/tasks revoke`/TUI `/tasks` 대화상자·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한·252K/1M 파싱·자동 압축 임계/auto=false/contextLimit 우선·`/context` 런타임/reset·세션 제목 자동/모델 요약/요약 실패 대체/수동/저장 유지/store·fork·search·TUI 사이드바·프로젝트별 stats/`--project` 필터·`agent create`/permission frontmatter·TUI `@` 파일 멘션 후보/삽입/취소·마크다운/코드 강조/여러 줄 분리·목록 대화상자/테마 전환/MCP 재연결·명령 팔레트·공급자/세션/상태 대화상자·TUI 메시지 복사 `/copy`/키바인드/트랜스크립트·uninstall 제거 대상/유지/안전 경로/dry-run·upgrade 버전 비교/매니페스트/캐시/오프라인/설치/체크섬/롤백·generate OpenAPI/x-codeSamples·console device 로그인/계정 파일/조직 전환·tui-thread 옵션 검증 |
 | `bun run test:e2e-tui` | **통과** (2026-12-04 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit). PTY는 120x40으로 고정해 80열에서 세션 id가 잘리는 문제를 없앴다 |
 | `bun run test` | **179 pass / 0 fail** | 기존 루트 통합/E2E(회귀 없음) |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
@@ -463,8 +463,9 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
    전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
 4. **에이전트/위임**: 역할 선택과 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
-   한 턴 다중 도구 호출과 `task` 병렬 실행(최대 4), `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소·도구 결정 감사까지 완료.
-   남음: principal 발급·폐기, grant capability/만료, 1세션 1활성 run 규칙.
+   한 턴 다중 도구 호출과 `task` 병렬 실행(최대 4), `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소·도구 결정 감사,
+   principal 발급·폐기(`/tasks revoke`)·grant capability/만료·실행 직전 권한 검사까지 완료.
+   남음: 1세션 1활성 run 규칙.
 5. **TUI 동등**: 모델/에이전트 전환, 상태줄 모델·수준 표시, 압축, undo/redo, 공유(외부 업로드 거부)/export 완료.
    `/diff` 뷰어, 프롬프트 stash(Ctrl+S/P/O), 이미지 첨부(`/image`, Ctrl+V), 편집 도구 diff 컨텍스트,
    `tui.json` 테마/키바인드 설정, `themes/*.json` 사용자 테마(업스트림 `defs`+`theme` 형식),

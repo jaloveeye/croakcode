@@ -64,7 +64,7 @@ import {
 } from "./store"
 import { isThinkingMode } from "./thinking"
 import { loadTodos } from "./todo"
-import { getTask, getTaskRun, listTaskAudit, listTaskGrants, listTasks, type TaskRecord } from "./tasks"
+import { getPrincipal, getTask, getTaskRun, listTaskAudit, listTaskGrants, listTasks, type TaskRecord } from "./tasks"
 import { SessionError, startSession, type Session } from "./session"
 import { WEB_HTML } from "./web"
 
@@ -133,6 +133,7 @@ function taskDetail(task: TaskRecord) {
     result: task.result,
     error: task.error,
     run: getTaskRun(task.id),
+    principal: task.principalId ? getPrincipal(task.principalId) : null,
     grants: listTaskGrants(task.id),
   }
 }

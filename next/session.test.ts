@@ -11,7 +11,21 @@ import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
-import { createTask, finishTask, getTaskRun, listTaskAudit, listTaskGrants, recordTaskAudit, restartTask, taskDeliverable } from "./tasks"
+import {
+  createTask,
+  finishTask,
+  getGrant,
+  getPrincipal,
+  getTask,
+  getTaskRun,
+  listTaskAudit,
+  listTaskGrants,
+  recordTaskAudit,
+  restartTask,
+  revokeTaskPrincipal,
+  taskAuthorityDenial,
+  taskDeliverable,
+} from "./tasks"
 
 let root = ""
 let prevConfigDir: string | undefined
@@ -2715,6 +2729,59 @@ describe("task delegation", () => {
     expect(view).toContain("cancelled")
   })
 
+  test("/tasks revoke 는 실행 중 태스크의 principal과 grant를 폐기한다", async () => {
+    let parentCalls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw, _identity, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          return await new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => resolve(sse(textEvents("늦은 결과"))), 500)
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer)
+                reject(new DOMException("aborted", "AbortError"))
+              },
+              { once: true },
+            )
+          })
+        }
+        parentCalls += 1
+        if (parentCalls === 1) {
+          return sse(
+            tool("task", {
+              description: "폐기할 작업",
+              prompt: "오래 걸려",
+              subagent_type: "explorer",
+              background: true,
+            }),
+          )
+        }
+        return sse(textEvents("시작함"))
+      },
+    }
+    const session = await openWith("delegate-revoke", [], { gate })
+
+    await session.handleLine("폐기할 작업을 맡겨")
+    const task = session.tasks()[0]
+    expect(task?.status).toBe("running")
+    await session.handleLine(`/tasks revoke ${task!.id}`)
+    expect(session.transcript().join("\n")).toContain(`태스크 principal 폐기: ${task!.id}`)
+    for (let i = 0; i < 50 && session.tasks()[0]?.status === "running"; i += 1) await sleep(20)
+
+    expect(session.tasks()[0]?.status).toBe("cancelled")
+    expect(getPrincipal(task!.principalId)?.status).toBe("revoked")
+    expect(listTaskGrants(task!.id)[0]?.status).toBe("revoked")
+    expect(taskAuthorityDenial(task!.id, "read")).toBe("principal_revoked")
+    const view = session.taskView(task!.id) ?? ""
+    expect(view).toContain("principal.revoked")
+    expect(view).toContain("grant-caps=")
+  })
+
   test("태스크 결과는 위임한 세션에만 전달 가능하다", () => {
     const task = createTask({
       parentSessionId: "ses_delegator",
@@ -2757,7 +2824,7 @@ describe("task delegation", () => {
     expect(task.runId).toBe(run?.id)
     expect(run).toMatchObject({
       taskId: task.id,
-      principalId: "explorer",
+      principalId: task.principalId,
       sessionId: "ses_registry",
       parentRunId: null,
       grantId: task.grantId,
@@ -2769,7 +2836,7 @@ describe("task delegation", () => {
     expect(grant).toMatchObject({
       id: task.grantId,
       delegatorPrincipalId: "human:local",
-      delegateePrincipalId: "explorer",
+      delegateePrincipalId: task.principalId,
       parentRunId: null,
       childRunId: task.runId,
       depth: 1,
@@ -2794,8 +2861,9 @@ describe("task delegation", () => {
     const childRun = getTaskRun(child.id)
     expect(childRun?.parentRunId).toBe(task.runId)
     expect(listTaskGrants(child.id)[0]).toMatchObject({
-      delegatorPrincipalId: "explorer",
-      delegateePrincipalId: "general",
+      delegatorPrincipalId: task.principalId,
+      delegateePrincipalId: child.principalId,
+      parentGrantId: task.grantId,
       parentRunId: task.runId,
       childRunId: child.runId,
       depth: 2,
@@ -2807,6 +2875,130 @@ describe("task delegation", () => {
     restartTask(task.id, { prompt: "다시", background: false, messages: null })
     expect(getTaskRun(task.id)?.status).toBe("running")
     expect(listTaskGrants(task.id)[0]?.status).toBe("active")
+  })
+
+  test("principal 폐기는 하위 grant와 실행 중 태스크를 연쇄 폐기한다", () => {
+    const parent = createTask({
+      parentSessionId: "ses_revoke",
+      agent: "explorer",
+      description: "폐기 루트",
+      prompt: "조사해",
+      depth: 1,
+    })
+    const child = createTask({
+      parentSessionId: "ses_revoke",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "폐기 자식",
+      prompt: "이어서 조사해",
+      depth: 2,
+    })
+    expect(getPrincipal(parent.principalId)).toMatchObject({ status: "active", ownerId: "human:local" })
+    expect(getPrincipal(child.principalId)?.ownerId).toBe(parent.principalId)
+    expect(taskAuthorityDenial(parent.id, "read")).toBeNull()
+
+    const revoked = revokeTaskPrincipal(parent.id, "test_revoke")
+    expect(revoked.revoked).toBe(true)
+    expect(revoked.grantIds).toHaveLength(2)
+    expect(getPrincipal(parent.principalId)?.status).toBe("revoked")
+    // 자식 principal 자체는 남지만 owner가 폐기돼 권한 사슬이 끊긴다.
+    expect(getPrincipal(child.principalId)).toMatchObject({ status: "active", ownerId: parent.principalId })
+    expect(getTask(parent.id)?.status).toBe("cancelled")
+    expect(getTask(child.id)?.status).toBe("cancelled")
+    expect(getTaskRun(parent.id)?.status).toBe("aborted")
+    expect(getGrant(parent.grantId)?.status).toBe("revoked")
+    expect(getGrant(child.grantId)?.status).toBe("revoked")
+    expect(taskAuthorityDenial(parent.id, "read")).toBe("principal_revoked")
+    expect(taskAuthorityDenial(child.id, "read")).toBe("principal_inactive")
+
+    const again = revokeTaskPrincipal(parent.id, "test_revoke")
+    expect(again.revoked).toBe(false)
+    const audit = listTaskAudit(parent.id)
+    expect(audit.find((event) => event.eventType === "principal.created")?.principalId).toBe(parent.principalId)
+    expect(audit.find((event) => event.eventType === "grant.issued")?.principalId).toBe(parent.principalId)
+    expect(audit.some((event) => event.eventType === "principal.revoked")).toBe(true)
+    expect(() => restartTask(parent.id, { prompt: "다시", background: false, messages: null })).toThrow(
+      "principal_revoked",
+    )
+  })
+
+  test("grant 만료는 실행 권한과 자식 재개를 막는다", async () => {
+    const parent = createTask({
+      parentSessionId: "ses_expiry",
+      agent: "explorer",
+      description: "만료 부모",
+      prompt: "조사해",
+      depth: 1,
+      grantTtlMs: 500,
+    })
+    const child = createTask({
+      parentSessionId: "ses_expiry",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "만료 자식",
+      prompt: "이어서 조사해",
+      depth: 2,
+    })
+    const childGrant = listTaskGrants(child.id)[0]!
+    expect(childGrant.expiresAt).toBeLessThanOrEqual(getGrant(parent.grantId)!.expiresAt)
+    expect(taskAuthorityDenial(child.id, "read")).toBeNull()
+
+    await sleep(childGrant.expiresAt - Date.now() + 50)
+    expect(taskAuthorityDenial(child.id, "read")).toBe("grant_expired")
+    expect(getGrant(child.grantId)?.status).toBe("expired")
+    expect(listTaskAudit(child.id).some((event) => event.eventType === "grant.expired")).toBe(true)
+    expect(() => restartTask(child.id, { prompt: "다시", background: false, messages: null })).toThrow(
+      "parent_grant_expired",
+    )
+  })
+
+  test("grant capability는 허용 목록 밖 도구와 상승 위임을 거부한다", () => {
+    const parent = createTask({
+      parentSessionId: "ses_caps",
+      agent: "explorer",
+      description: "권한 부모",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: ["read"],
+    })
+    expect(listTaskGrants(parent.id)[0]?.capabilities).toEqual(["read"])
+    expect(taskAuthorityDenial(parent.id, "read")).toBeNull()
+    expect(taskAuthorityDenial(parent.id, "shell")).toBe("grant_capability")
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_caps",
+        parentTaskId: parent.id,
+        agent: "general",
+        description: "권한 상승",
+        prompt: "셸도 써",
+        depth: 2,
+        capabilities: ["read", "shell"],
+      }),
+    ).toThrow("capability_escalation")
+    const child = createTask({
+      parentSessionId: "ses_caps",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "권한 상속",
+      prompt: "읽어",
+      depth: 2,
+      capabilities: ["read"],
+    })
+    expect(listTaskGrants(child.id)[0]).toMatchObject({
+      capabilities: ["read"],
+      parentGrantId: parent.grantId,
+    })
+    const noTools = createTask({
+      parentSessionId: "ses_caps",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "도구 없음",
+      prompt: "아무것도 하지 마",
+      depth: 2,
+      capabilities: [],
+    })
+    expect(listTaskGrants(noTools.id)[0]?.capabilities).toEqual([])
+    expect(taskAuthorityDenial(noTools.id, "read")).toBe("grant_capability")
   })
 })
 
