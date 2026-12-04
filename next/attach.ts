@@ -288,6 +288,47 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     for (const todo of todos) emit(`[${todo.status ?? "?"}] ${todo.content ?? ""}`)
   }
 
+  async function showTasks(argument: string): Promise<void> {
+    if (!info) throw new AttachError("session_missing", "세션이 선택되지 않았다")
+    const [action = "list", taskId] = argument.split(/\s+/).filter(Boolean)
+    const base = `/session/${encodeURIComponent(info.id)}/tasks`
+    if (action === "list") {
+      const tasks = await call<Array<{ id?: string; status?: string; agent?: string; description?: string }>>(base)
+      if (!Array.isArray(tasks) || tasks.length === 0) {
+        emit("태스크가 없다.")
+        return
+      }
+      for (const task of tasks) {
+        emit(`[${task.status ?? "?"}] ${task.id ?? "?"}  ${task.agent ?? "?"}  ${task.description ?? ""}`)
+      }
+      return
+    }
+    if (action === "show" || action === "cancel") {
+      if (!taskId) throw new AttachError("usage", `/tasks ${action} <id> 형식으로 입력해야 한다`)
+      const path = `${base}/${encodeURIComponent(taskId)}`
+      if (action === "cancel") {
+        const result = await call<{ cancelled?: boolean }>(`${path}/cancel`, { method: "POST" })
+        emit(result.cancelled ? "취소했다." : "취소할 수 없다(이미 끝났거나 실행 중이 아니다).")
+        return
+      }
+      const detail = await call<{
+        task?: { id?: string; status?: string; agent?: string; description?: string; result?: string | null; error?: string | null }
+        audit?: Array<{ eventType?: string; tool?: string | null; decision?: string | null; errorCode?: string | null; createdAt?: number }>
+      }>(path)
+      const task = detail.task ?? {}
+      emit(`[${task.status ?? "?"}] ${task.id ?? "?"}  ${task.agent ?? "?"}  ${task.description ?? ""}`)
+      if (task.result) emit(`결과: ${task.result}`)
+      if (task.error) emit(`오류: ${task.error}`)
+      for (const event of detail.audit ?? []) {
+        const at = event.createdAt ? new Date(event.createdAt).toISOString() : "?"
+        const extra = [event.tool, event.decision, event.errorCode].filter(Boolean).join(" ")
+        emit(`  ${at} ${event.eventType ?? "?"}${extra ? ` (${extra})` : ""}`)
+      }
+      return
+    }
+    throw new AttachError("usage", `/tasks [list|show <id>|cancel <id>] 형식으로 입력해야 한다`)
+  }
+
   async function showModels(): Promise<void> {
     const data = await call<{ models?: Array<{ id?: string; display?: string }> }>("/models")
     const models = Array.isArray(data.models) ? data.models : []
@@ -313,6 +354,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       "  /fork [at]             현재 세션을 포크하고 전환",
       "  /refresh               원격 이력을 다시 읽는다",
       "  /todos                 할 일 목록",
+      "  /tasks [list|show|cancel] 위임 태스크 목록·상세·취소",
       "  /models                모델 목록",
       "  /agents                에이전트 목록",
       "  /model [별칭]          모델 조회·변경",
@@ -386,6 +428,9 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
         return
       case "todos":
         await showTodos()
+        return
+      case "tasks":
+        await showTasks(argument)
         return
       case "models":
         await showModels()

@@ -64,6 +64,7 @@ import {
 } from "./store"
 import { isThinkingMode } from "./thinking"
 import { loadTodos } from "./todo"
+import { getTask, listTaskAudit, listTasks, type TaskRecord } from "./tasks"
 import { SessionError, startSession, type Session } from "./session"
 import { WEB_HTML } from "./web"
 
@@ -107,6 +108,27 @@ function json(data: unknown, status = 200): Response {
     status,
     headers: { "content-type": "application/json; charset=utf-8" },
   })
+}
+
+/** 서버 응답에는 태스크 프롬프트와 하위 대화를 넣지 않는다. */
+function taskSummary(task: TaskRecord) {
+  return {
+    id: task.id,
+    parentSessionId: task.parentSessionId,
+    parentTaskId: task.parentTaskId,
+    agent: task.agent,
+    description: task.description,
+    status: task.status,
+    background: task.background,
+    depth: task.depth,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    endedAt: task.endedAt,
+  }
+}
+
+function taskDetail(task: TaskRecord) {
+  return { ...taskSummary(task), result: task.result, error: task.error }
 }
 
 function corsHeaders(origin: string | null, allowed: string[]): Record<string, string> {
@@ -490,6 +512,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   const pendingAuth = new Map<string, PluginAuthOAuthResult>()
   const active = new Map<string, Promise<Array<Record<string, unknown>>>>()
   const aborters = new Map<string, () => boolean>()
+  // 진행 중인 프롬프트의 세션. 원격 태스크 취소가 실행 중인 하위 작업에 닿게 한다.
+  const liveSessions = new Map<string, Session>()
   const cancelRequested = new Set<string>()
   const lastErrors = new Map<string, string>()
   const approvals = new Map<
@@ -699,6 +723,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
     try {
       session = await startSession({
         name: id,
+        taskParentID: id,
         cwd: loaded.cwd,
         input: new PassThrough(),
         output,
@@ -746,6 +771,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           publishSession(id)
         },
       })
+      liveSessions.set(id, session)
       aborters.set(id, () => session?.abort() ?? false)
       if (cancelRequested.delete(id)) session.abort()
       if (input.images.length > 0) session.attach(input.images)
@@ -762,6 +788,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       })
       throw error
     } finally {
+      liveSessions.delete(id)
       aborters.delete(id)
       cancelRequested.delete(id)
       settleApprovals(id, "n")
@@ -1612,6 +1639,36 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             }
             throw error
           }
+        }
+
+        const taskCancel = /^\/session\/([^/]+)\/tasks\/([^/]+)\/cancel$/.exec(path)
+        if (taskCancel && request.method === "POST") {
+          const id = decodePart(taskCancel[1] as string)
+          const taskId = decodePart(taskCancel[2] as string)
+          const task = getTask(taskId)
+          if (!task || task.parentSessionId !== id) {
+            throw new ServerError(404, "task_not_found", `세션의 태스크를 찾을 수 없다: ${taskId}`)
+          }
+          const live = liveSessions.get(id)
+          if (!live) throw new ServerError(409, "session_not_running", "실행 중인 세션만 태스크를 취소할 수 있다")
+          return respond({ cancelled: live.cancelTask(taskId) })
+        }
+
+        const taskList = /^\/session\/([^/]+)\/tasks$/.exec(path)
+        if (taskList && request.method === "GET") {
+          const id = decodePart(taskList[1] as string)
+          return respond(listTasks(id, MAX_LIST_LIMIT).map(taskSummary))
+        }
+
+        const taskOne = /^\/session\/([^/]+)\/tasks\/([^/]+)$/.exec(path)
+        if (taskOne && request.method === "GET") {
+          const id = decodePart(taskOne[1] as string)
+          const taskId = decodePart(taskOne[2] as string)
+          const task = getTask(taskId)
+          if (!task || task.parentSessionId !== id) {
+            throw new ServerError(404, "task_not_found", `세션의 태스크를 찾을 수 없다: ${taskId}`)
+          }
+          return respond({ task: taskDetail(task), audit: listTaskAudit(taskId) })
         }
 
         const abort = /^\/session\/([^/]+)\/abort$/.exec(path)

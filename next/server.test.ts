@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Gate } from "./gate"
 import { startServer, type ServeHandle, type ServeOptions } from "./server"
+import { createTask } from "./tasks"
 import { authStoreFile } from "./provider-auth"
 import { nextTuiResponse, resetTuiControl, submitTuiRequest } from "./tui-control"
 
@@ -307,6 +308,75 @@ describe("serve API", () => {
       await sleep(25)
     }
     expect(status[id]).toMatchObject({ type: "idle" })
+  })
+
+  test("태스크 목록·상세를 조회하고 실행 중이 아닌 세션의 취소를 거부한다", async () => {
+    const server = await serve()
+    const created = await createSession(server)
+    const id = created.id as string
+    const task = createTask({
+      parentSessionId: id,
+      agent: "general",
+      description: "원격 조사",
+      prompt: "노출되면 안 되는 프롬프트",
+    })
+
+    const list = await request(server, `/session/${id}/tasks`)
+    expect(list.status).toBe(200)
+    const rows = (await list.json()) as Json[]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ id: task.id, description: "원격 조사", status: "running" })
+    expect(rows[0]?.prompt).toBeUndefined()
+    expect(rows[0]?.messages).toBeUndefined()
+
+    const detail = await request(server, `/session/${id}/tasks/${task.id}`)
+    expect(detail.status).toBe(200)
+    const body = (await detail.json()) as Json
+    expect(body.task).toMatchObject({ id: task.id, description: "원격 조사" })
+    expect((body.task as Json).prompt).toBeUndefined()
+    expect(body.audit).toEqual([])
+
+    const other = await createSession(server)
+    const missing = await request(server, `/session/${other.id}/tasks/${task.id}`)
+    expect(missing.status).toBe(404)
+    expect(((await missing.json()) as Json).error).toMatchObject({ code: "task_not_found" })
+
+    const cancel = await request(server, `/session/${id}/tasks/${task.id}/cancel`, "POST")
+    expect(cancel.status).toBe(409)
+    expect(((await cancel.json()) as Json).error).toMatchObject({ code: "session_not_running" })
+  })
+
+  test("실행 중인 세션은 원격에서 하위 태스크를 취소한다", async () => {
+    const hanging: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      post(route, _body, _ids, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("aborted", "AbortError")),
+            { once: true },
+          )
+        })
+      },
+    }
+    const server = await serve({ gate: hanging })
+    const created = await createSession(server)
+    const id = created.id as string
+    const pending = request(server, `/session/${id}/message`, "POST", {
+      parts: [{ type: "text", text: "부모 작업" }],
+    })
+    await sleep(50)
+    const task = createTask({ parentSessionId: id, agent: "general", description: "취소 대상", prompt: "비밀" })
+
+    const cancel = await request(server, `/session/${id}/tasks/${task.id}/cancel`, "POST")
+    expect(cancel.status).toBe(200)
+    expect(await cancel.json()).toEqual({ cancelled: true })
+
+    const detail = await request(server, `/session/${id}/tasks/${task.id}`)
+    expect(((await detail.json()) as Json).task).toMatchObject({ id: task.id, status: "cancelled" })
+    await request(server, `/session/${id}/abort`, "POST")
+    expect((await pending).status).toBe(200)
   })
 
   test("fork는 지정한 지점까지만 복제한다", async () => {

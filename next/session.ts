@@ -202,6 +202,8 @@ import type { Tui } from "./tui"
 
 export type SessionOptions = {
   name: string
+  /** 서버 URL 같은 외부 세션 id. 태스크 부모 id로만 쓰고 받은편지함 id는 그대로 둔다. */
+  taskParentID?: string
   cwd?: string
   input: NodeJS.ReadableStream
   output: NodeJS.WritableStream
@@ -1053,6 +1055,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return title
   }
   const inbox: Inbox = await openInbox({ name: heldName, cwd, token })
+  // 서버에서 실행한 태스크를 URL 세션 id로 조회할 수 있게 부모 id를 분리한다.
+  const taskParentID = options.taskParentID?.trim() || inbox.info.id
   const snapshotID = options.snapshotID?.trim() || inbox.info.id
   try {
     turnSnapshots = loadTurnSnapshots(snapshotID, cwd)
@@ -1203,7 +1207,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     recordTaskAudit({
       eventType,
       taskId,
-      parentSessionId: inbox.info.id,
+      parentSessionId: taskParentID,
       tool,
       decision,
       errorCode,
@@ -2039,7 +2043,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const taskForThisSession = (id: string): TaskRecord | null => {
     const task = getTask(id)
-    if (!task || task.parentSessionId !== inbox.info.id) return null
+    if (!task || task.parentSessionId !== taskParentID) return null
     return task
   }
 
@@ -2058,7 +2062,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       recordTaskAudit({
         eventType: "run.aborted",
         taskId: task.id,
-        parentSessionId: inbox.info.id,
+        parentSessionId: taskParentID,
         agent: task.agent,
         errorCode: "cancelled",
       })
@@ -2097,7 +2101,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     recordTaskAudit({
       eventType: "run.started",
       taskId: task.id,
-      parentSessionId: inbox.info.id,
+      parentSessionId: taskParentID,
       agent: child.name,
     })
     try {
@@ -2118,7 +2122,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       )
       const text = result.text.trim()
       // CX-03: 결과는 이 태스크를 위임한 세션에만 전달한다.
-      if (!taskDeliverable(task.id, inbox.info.id)) {
+      if (!taskDeliverable(task.id, taskParentID)) {
         try {
           finishTask(task.id, "failed", { error: "not_deliverable" })
         } catch {
@@ -2127,7 +2131,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         recordTaskAudit({
           eventType: "run.ended",
           taskId: task.id,
-          parentSessionId: inbox.info.id,
+          parentSessionId: taskParentID,
           agent: child.name,
           errorCode: "not_deliverable",
         })
@@ -2141,7 +2145,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       recordTaskAudit({
         eventType: "run.ended",
         taskId: task.id,
-        parentSessionId: inbox.info.id,
+        parentSessionId: taskParentID,
         agent: child.name,
       })
       return { state: "completed", text }
@@ -2160,7 +2164,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       recordTaskAudit({
         eventType: aborted ? "run.aborted" : "run.ended",
         taskId: task.id,
-        parentSessionId: inbox.info.id,
+        parentSessionId: taskParentID,
         agent: child.name,
         errorCode: aborted ? "cancelled" : "task_failed",
       })
@@ -2202,7 +2206,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (taskId) {
       existing = getTask(taskId)
       if (!existing) return `오류: task_id를 찾을 수 없다: ${taskId}`
-      if (existing.parentSessionId !== inbox.info.id) {
+      if (existing.parentSessionId !== taskParentID) {
         return `오류: task_id ${taskId} 는 이 세션의 태스크가 아니다`
       }
       if (existing.agent !== child.name) {
@@ -2248,7 +2252,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         }
       } else {
         task = createTask({
-          parentSessionId: inbox.info.id,
+          parentSessionId: taskParentID,
           parentTaskId: parentTaskId ?? null,
           agent: child.name,
           description,
@@ -2936,7 +2940,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
     }
     if (kind === "tasks") {
-      const rows = listTasks(inbox.info.id, 50)
+      const rows = listTasks(taskParentID, 50)
       const items = rows.map((task) => ({
         value: task.id,
         label: `${task.id} · ${task.agent}`,
@@ -3159,7 +3163,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const tasksCommand = (argText: string): void => {
     const [action, id] = argText.split(/\s+/u).filter(Boolean)
     if (!action || action === "list") {
-      const tasks = listTasks(inbox.info.id, 50)
+      const tasks = listTasks(taskParentID, 50)
       if (tasks.length === 0) {
         emit("위임 태스크가 없다. 모델이 task 도구로 하위 에이전트를 실행하면 여기에 쌓인다.")
         return
@@ -4117,7 +4121,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     historyView,
     lastAssistantText,
     transcriptText,
-    tasks: () => listTasks(inbox.info.id, 50),
+    tasks: () => listTasks(taskParentID, 50),
     taskView(id: string) {
       const task = taskForThisSession(id)
       return task ? formatTaskView(task) : null

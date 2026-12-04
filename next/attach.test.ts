@@ -5,6 +5,7 @@ import { join } from "node:path"
 import type { Gate } from "./gate"
 import { createRemoteSession } from "./attach"
 import { startServer, type ServeHandle, type ServeOptions } from "./server"
+import { createTask } from "./tasks"
 
 function sse(events: unknown[]): Response {
   const body = events.map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`).join("") + "data: [DONE]\r\n\r\n"
@@ -162,6 +163,32 @@ describe("attach", () => {
     expect(lines).toContain("원격 세션 명령:")
     await remote.handleLine("/quit")
     expect(remote.closed).toBe(true)
+  })
+
+  test("태스크 목록과 상세를 원격에서 조회한다", async () => {
+    const server = await serve()
+    const created = await newSession(server, { title: "태스크 세션" })
+    const task = createTask({
+      parentSessionId: created.id as string,
+      agent: "general",
+      description: "원격 태스크",
+      prompt: "비밀",
+    })
+    const lines: string[] = []
+    const remote = await createRemoteSession({
+      url: server.url,
+      session: created.id as string,
+      output: (line) => lines.push(line),
+    })
+
+    await remote.handleLine("/tasks")
+    expect(lines.some((line) => line.includes(task.id) && line.includes("원격 태스크"))).toBe(true)
+
+    await remote.handleLine(`/tasks show ${task.id}`)
+    expect(lines.some((line) => line.includes(task.id) && line.includes("[running]"))).toBe(true)
+
+    await remote.handleLine(`/tasks cancel ${task.id}`)
+    expect(lines.some((line) => line.includes("실행 중인 세션만"))).toBe(true)
   })
 
   test("--continue 는 가장 최근 세션을 이어간다", async () => {
