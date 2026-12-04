@@ -824,6 +824,7 @@ export function createTui(
     { name: "providers", summary: "공급자와 로그인 상태를 본다" },
     { name: "sessions", summary: "저장된 세션을 연다" },
     { name: "tasks", summary: "위임 태스크와 백그라운드 결과를 본다" },
+    { name: "croak", summary: "다른 세션에 질문을 보내고 답변을 모은다" },
     { name: "status", summary: "세션 상태를 본다" },
     { name: "theme", summary: "이 세션의 색상 테마를 고른다" },
     { name: "help", summary: "전체 명령을 본다" },

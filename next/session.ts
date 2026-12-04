@@ -172,6 +172,23 @@ const MAX_NAME_LEN = 64
 const MAX_DIFF_BYTES = 1024 * 1024
 const CHILD_MAX_ROUNDS = 6
 const MCP_LIST_LINES = 50
+const MAX_CROAK_TARGETS = 16
+const MAX_CROAK_RECORDS = 20
+const CROAK_TIMEOUT_MS = 60_000
+const MAX_CROAK_QUESTION_CHARS = 32_000
+
+type CroakTarget = {
+  name: string
+  state: "pending" | "done" | "error" | "cancelled"
+  text?: string
+}
+
+type CroakRequest = {
+  id: string
+  question: string
+  targets: Map<string, CroakTarget>
+  cancelled: boolean
+}
 
 /** `/agent-perm`으로 세션별로 켜고 끌 수 있는 도구. */
 const PERMISSION_TOOLS = [
@@ -1334,7 +1351,281 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit(`(보류 ${held.length}) ${message.fromName}: ${message.text.slice(0, 80)}`)
   }
 
+  // /croak — 살아 있는 다른 세션에 질문을 브로드캐스트하고 답변을 모은다.
+  const croakRequests = new Map<string, CroakRequest>()
+  let croakEnabled = true
+  let croakAnswering = false
+  let croakAbort: AbortController | null = null
+  let croakShuttingDown = false
+
+  const croakLabel = (id: string): string => (id.startsWith("crk_") ? id.slice(4, 12) : id.slice(0, 8))
+  const croakPending = (request: CroakRequest): number =>
+    [...request.targets.values()].filter((target) => target.state === "pending").length
+  const trimCroak = (): void => {
+    if (croakRequests.size <= MAX_CROAK_RECORDS) return
+    for (const [id, request] of croakRequests) {
+      if (croakRequests.size <= MAX_CROAK_RECORDS) break
+      if (request.cancelled || croakPending(request) === 0) croakRequests.delete(id)
+    }
+  }
+  const showCroakPeers = (): void => {
+    const peers = listPeers()
+      .map((peer) => peer.info)
+      .filter((peer) => peer.id !== inbox.info.id)
+    if (peers.length === 0) emit("다른 세션이 없다.")
+    else for (const peer of peers) emit(`${peer.name} — ${peer.status} — ${peer.cwd}`)
+    emit(`(croak) 자동 응답 ${croakEnabled ? "켜짐" : "꺼짐"} · /croak <질문>`)
+  }
+  const showCroak = (): void => {
+    if (croakRequests.size === 0) {
+      emit("croak 기록이 없다.")
+      return
+    }
+    for (const request of croakRequests.values()) {
+      const pending = croakPending(request)
+      const state = request.cancelled ? "취소됨" : pending > 0 ? `대기 ${pending}` : "완료"
+      emit(`(${croakLabel(request.id)}) ${state} · ${request.question}`)
+      for (const target of request.targets.values()) {
+        const label =
+          target.state === "pending"
+            ? "대기"
+            : target.state === "done"
+              ? "답변"
+              : target.state === "error"
+                ? "오류"
+                : "취소"
+        emit(`  ${target.name} [${label}]${target.text ? `: ${target.text.replace(/\n/g, "\n    ")}` : ""}`)
+      }
+    }
+  }
+  const deliverCroakReply = (message: InboundMessage): void => {
+    const requestID = message.requestID
+    if (!requestID) return
+    const request = croakRequests.get(requestID)
+    if (!request || request.cancelled) {
+      emit(`(croak) ${message.fromName}: ${message.text}`)
+      return
+    }
+    const target = request.targets.get(message.from)
+    if (target) {
+      target.state = "done"
+      target.text = message.text
+    } else {
+      request.targets.set(message.from, {
+        name: message.fromName,
+        state: "done",
+        text: message.text,
+      })
+    }
+    emit(`(croak ${croakLabel(requestID)}) ${message.fromName}: ${message.text}`)
+    trimCroak()
+  }
+  const answerCroak = async (message: InboundMessage): Promise<void> => {
+    const requestID = message.requestID
+    if (!requestID) return
+    const reply = async (text: string): Promise<void> => {
+      try {
+        const target = resolvePeer(message.from)
+        if (!target) return
+        await sendMessage({ from: inbox.info, token, to: target, text, kind: "croak.reply", requestID })
+      } catch {
+        // 송신 세션이 이미 사라졌으면 답변을 포기한다
+      }
+    }
+    if (inbound === "refuse") {
+      await reply("(수신 거부)")
+      return
+    }
+    if (!croakEnabled) {
+      await reply("(자동 응답 꺼짐)")
+      return
+    }
+    if (croakAnswering || activeAbort) {
+      await reply("(다른 작업 중이라 지금은 답할 수 없다)")
+      return
+    }
+    croakAnswering = true
+    const controller = new AbortController()
+    croakAbort = controller
+    const timer = setTimeout(() => controller.abort(), CROAK_TIMEOUT_MS)
+    inbox.setStatus("busy")
+    syncStatus("busy")
+    try {
+      emit(`[croak] ${message.fromName}: ${message.text}`)
+      const question =
+        message.text.length > MAX_CROAK_QUESTION_CHARS
+          ? `${message.text.slice(0, MAX_CROAK_QUESTION_CHARS)}\n...(질문이 길어 잘렸다)`
+          : message.text
+      const user: Message = {
+        role: "user",
+        content: `[croak] ${message.fromName} 세션의 질문에 답한다.\n\n${question}`,
+      }
+      // 도구 호출 턴은 빈 도구 목록과 맞지 않으므로 텍스트 대화만 맥락으로 쓴다.
+      const conversation = history
+        .filter(
+          (entry) =>
+            entry.role !== "system" &&
+            entry.role !== "tool" &&
+            !(entry.role === "assistant" && entry.tool_calls && entry.tool_calls.length > 0),
+        )
+        .slice(-30)
+      const system =
+        activeAgent.prompt +
+        skillPrompt() +
+        projectInstructions +
+        "\n\n[크로크] 다른 croak 세션이 보낸 질문에 현재 세션의 맥락을 참고해 간결히 답한다. 도구를 사용할 수 없다. 확실하지 않으면 모른다고 답한다."
+      const result = await chatTurn(
+        getGate(),
+        { sid: inbox.info.id, rid: `croak_${randomUUID()}` },
+        [{ role: "system", content: system }, ...conversation, user],
+        [],
+        async () => "",
+        2,
+        activeModel,
+        undefined,
+        undefined,
+        undefined,
+        controller.signal,
+      )
+      await reply(result.text.trim() || "(빈 답변)")
+    } catch (error) {
+      const reason = controller.signal.aborted ? "시간 초과" : (error as Error).message
+      await reply(`(오류) ${reason}`)
+    } finally {
+      clearTimeout(timer)
+      croakAnswering = false
+      if (croakAbort === controller) croakAbort = null
+      if (!croakShuttingDown) {
+        inbox.setStatus("idle")
+        syncStatus("idle")
+      }
+    }
+  }
+  const broadcastCroak = async (question: string, target?: string): Promise<void> => {
+    const text = question.trim()
+    if (!text) {
+      emit("사용법: /croak <질문> 또는 /croak @<세션> <질문>")
+      return
+    }
+    if (text.length > MAX_CROAK_QUESTION_CHARS) {
+      emit(`오류: croak 질문은 ${MAX_CROAK_QUESTION_CHARS}자 이하여야 한다`)
+      return
+    }
+    let peers: PeerInfo[]
+    if (target) {
+      try {
+        const found = resolvePeer(target)
+        if (!found) {
+          emit(`오류: 세션 '${target}'를 찾을 수 없다`)
+          return
+        }
+        peers = [found]
+      } catch (error) {
+        emit(`오류: ${(error as Error).message}`)
+        return
+      }
+    } else {
+      peers = listPeers().map((peer) => peer.info)
+    }
+    peers = [...new Map(peers.filter((peer) => peer.id !== inbox.info.id).map((peer) => [peer.id, peer])).values()]
+    if (peers.length === 0) {
+      emit("질문을 보낼 다른 세션이 없다.")
+      return
+    }
+    const skipped = Math.max(0, peers.length - MAX_CROAK_TARGETS)
+    peers = peers.slice(0, MAX_CROAK_TARGETS)
+    const id = `crk_${randomUUID()}`
+    const request: CroakRequest = {
+      id,
+      question: text,
+      targets: new Map(peers.map((peer) => [peer.id, { name: peer.name, state: "pending" as const }])),
+      cancelled: false,
+    }
+    croakRequests.set(id, request)
+    trimCroak()
+    emit(
+      `(croak ${croakLabel(id)}) ${peers.length}개 세션에 질문을 보냈다.` +
+        (skipped > 0 ? ` ${skipped}개는 최대 개수로 제외했다.` : ""),
+    )
+    let sent = 0
+    for (const peer of peers) {
+      try {
+        await sendMessage({ from: inbox.info, token, to: peer, text, kind: "croak.request", requestID: id })
+        sent++
+      } catch (error) {
+        const entry = request.targets.get(peer.id)
+        if (entry) {
+          entry.state = "error"
+          entry.text = `전송 실패: ${(error as Error).message}`
+        }
+      }
+    }
+    if (sent === 0) {
+      emit("(croak) 모든 세션에 질문을 보내지 못했다.")
+      trimCroak()
+      return
+    }
+    emit("(croak) 응답을 기다린다. /croak view 로 확인한다.")
+  }
+  const croakCommand = async (rest: string[], argText: string): Promise<void> => {
+    const first = rest[0]
+    if (!first) {
+      showCroakPeers()
+      if (croakRequests.size > 0) showCroak()
+      return
+    }
+    if (first === "view") {
+      showCroak()
+      return
+    }
+    if (first === "on" || first === "off") {
+      croakEnabled = first === "on"
+      emit(`(croak) 자동 응답 ${croakEnabled ? "켜짐" : "꺼짐"}`)
+      return
+    }
+    if (first === "clear") {
+      croakRequests.clear()
+      emit("croak 기록을 비웠다.")
+      return
+    }
+    if (first === "cancel") {
+      const key = rest[1]
+      let count = 0
+      for (const [id, request] of croakRequests) {
+        if (key && id !== key && !id.startsWith(key) && croakLabel(id) !== key) continue
+        if (request.cancelled) continue
+        request.cancelled = true
+        for (const entry of request.targets.values()) {
+          if (entry.state === "pending") entry.state = "cancelled"
+        }
+        count++
+      }
+      emit(count > 0 ? `${count}개 croak 요청을 취소했다.` : "취소할 croak 요청이 없다.")
+      trimCroak()
+      return
+    }
+    let target: string | undefined
+    let question = argText.trim()
+    if (first.startsWith("@")) {
+      target = first.slice(1)
+      question = argText.slice(first.length).trim()
+      if (!target) {
+        emit("사용법: /croak @<세션> <질문>")
+        return
+      }
+    }
+    await broadcastCroak(question, target)
+  }
+
   inbox.onMessage((message) => {
+    if (message.kind === "croak.request") {
+      void answerCroak(message)
+      return
+    }
+    if (message.kind === "croak.reply") {
+      deliverCroakReply(message)
+      return
+    }
     deliverByRule(message)
   })
 
@@ -3603,6 +3894,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     // 진행 중인 모델 요청과 백그라운드 위임을 취소하고, 잠깐만 정리를 기다린다.
     activeAbort?.abort()
+    croakShuttingDown = true
+    croakAbort?.abort()
     for (const controller of taskControllers.values()) controller.abort()
     if (backgroundTasks.size > 0) {
       await Promise.race([
@@ -4402,7 +4695,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         await shutdown()
         return
       case "help":
-        emit("명령: /send <세션> <메시지>, /peers, /held [clear|rm <번호>|find <문자열>], /view [id], /title [제목], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
+        emit("명령: /send <세션> <메시지>, /peers, /croak [질문|@세션 질문|view|on|off|cancel], /held [clear|rm <번호>|find <문자열>], /view [id], /title [제목], /rename <이름>, /inbound <accept|hold|refuse>, /notify <세션>, /quit")
         emit("탐색: /ls [디렉터리], /find <glob>, /grep <검색어> [include-glob], /overview [디렉터리], /diff [--staged] [경로...]")
         emit("이미지: /image <경로> [list|clear] — 다음 메시지에 붙일 이미지를 모은다 (TUI: Ctrl+V)")
         emit("대화: /undo [1-50], /redo — 마지막 턴을 되돌리거나 복구한다")
@@ -4509,6 +4802,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "peers":
         showPeers()
+        return
+      case "croak":
+        await croakCommand(rest, argText)
         return
       case "ls":
         listCommand(argText)

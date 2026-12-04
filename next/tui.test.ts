@@ -1179,7 +1179,7 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.frame()).toContain("명령 팔레트")
     expect(open.frame()).toContain("/model — 모델과 추론 수준")
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 10; i++) {
       open.send("j")
       await sleep(10)
     }

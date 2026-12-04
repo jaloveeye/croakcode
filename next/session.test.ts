@@ -57,19 +57,29 @@ function output(sink: string[]) {
   } as unknown as NodeJS.WritableStream
 }
 
-async function open(name: string, sink: string[]): Promise<Session> {
+async function open(name: string, sink: string[], gate?: Gate): Promise<Session> {
   const input = new PassThrough()
   const session = await startSession({
     name,
     input: input as unknown as NodeJS.ReadableStream,
     output: output(sink),
     cwd: root,
+    ...(gate ? { gate } : {}),
   })
   opened.push(session)
   return session
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function waitFor(check: () => boolean, timeout = 2_000): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    if (check()) return
+    await sleep(20)
+  }
+  throw new Error("조건이 시간 안에 만족되지 않았다")
+}
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "croak-session-"))
@@ -249,6 +259,70 @@ describe("session messaging", () => {
     cOut.length = 0
     await c.handleLine("/held")
     expect(cOut.join("")).toContain("남겨둘것")
+    void a
+  })
+
+  test("/croak 는 다른 세션에 질문을 보내고 자동 답변을 모은다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    const b = await open("beta", bOut, textGate("베타 답변"))
+
+    await a.handleLine("/croak 지금 뭐 해?")
+    await waitFor(() => aOut.join("").includes("beta: 베타 답변"))
+
+    expect(bOut.join("")).toContain("[croak] alpha: 지금 뭐 해?")
+    aOut.length = 0
+    await a.handleLine("/croak view")
+    const view = aOut.join("")
+    expect(view).toContain("beta [답변]")
+    expect(view).toContain("베타 답변")
+    expect(view).not.toContain("[대기]")
+    void a
+    void b
+  })
+
+  test("/croak off 는 이 세션의 자동 답변을 끄고 상대에게 알린다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    const b = await open("beta", bOut, textGate("쓰이면 안 되는 답변"))
+    await b.handleLine("/croak off")
+
+    aOut.length = 0
+    await a.handleLine("/croak @beta 질문")
+    await waitFor(() => aOut.join("").includes("beta: (자동 응답 꺼짐)"))
+    expect(bOut.join("")).not.toContain("쓰이면 안 되는 답변")
+    void a
+    void b
+  })
+
+  test("/croak 는 수신 거부 세션에 모델 호출 없이 거부를 답한다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    const b = await open("beta", bOut, textGate("쓰이면 안 되는 답변"))
+    await b.handleLine("/inbound refuse")
+
+    aOut.length = 0
+    await a.handleLine("/croak @beta 질문")
+    await waitFor(() => aOut.join("").includes("beta: (수신 거부)"))
+    expect(bOut.join("")).not.toContain("쓰이면 안 되는 답변")
+    void a
+    void b
+  })
+
+  test("/croak 는 대상 세션과 자동 응답 상태를 보여준다", async () => {
+    const aOut: string[] = []
+    const a = await open("alpha", aOut)
+    await open("beta", [])
+
+    aOut.length = 0
+    await a.handleLine("/croak")
+    const text = aOut.join("")
+    expect(text).toContain("beta — idle")
+    expect(text).toContain("자동 응답 켜짐")
+    expect(text).toContain("/croak <질문>")
     void a
   })
 
