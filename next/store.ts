@@ -48,12 +48,13 @@ export function openDb(): Database {
   )
   db.exec("CREATE INDEX IF NOT EXISTS agent_principals_owner_idx ON agent_principals (owner_id)")
   db.exec(
-    "CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, principal_id TEXT NOT NULL, session_id TEXT NOT NULL, parent_run_id TEXT, grant_id TEXT, policy_revision TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'task', principal_id TEXT NOT NULL, session_id TEXT NOT NULL, parent_run_id TEXT, grant_id TEXT, policy_revision TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER)",
   )
   db.exec("CREATE INDEX IF NOT EXISTS agent_runs_session_idx ON agent_runs (session_id, created_at)")
+  db.exec("CREATE INDEX IF NOT EXISTS agent_runs_status_idx ON agent_runs (session_id, status)")
   db.exec("CREATE INDEX IF NOT EXISTS agent_runs_parent_idx ON agent_runs (parent_run_id)")
   db.exec(
-    "CREATE TABLE IF NOT EXISTS delegation_grants (id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, delegator_principal_id TEXT NOT NULL, delegatee_principal_id TEXT NOT NULL, parent_grant_id TEXT, parent_run_id TEXT, child_run_id TEXT NOT NULL, capabilities TEXT NOT NULL DEFAULT '[]', depth INTEGER NOT NULL, expires_at INTEGER NOT NULL DEFAULT 0, policy_revision TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS delegation_grants (id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, delegator_principal_id TEXT NOT NULL, delegatee_principal_id TEXT NOT NULL, parent_grant_id TEXT, parent_run_id TEXT, child_run_id TEXT NOT NULL, capabilities TEXT NOT NULL DEFAULT '[]', scope TEXT NOT NULL DEFAULT '{\"paths\":[]}', constraints TEXT NOT NULL DEFAULT '[]', depth INTEGER NOT NULL, expires_at INTEGER NOT NULL DEFAULT 0, policy_revision TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER)",
   )
   db.exec("CREATE INDEX IF NOT EXISTS delegation_grants_parent_idx ON delegation_grants (parent_run_id)")
   db.exec("CREATE INDEX IF NOT EXISTS delegation_grants_parent_grant_idx ON delegation_grants (parent_grant_id)")
@@ -76,6 +77,9 @@ export function openDb(): Database {
   // 기존 grant는 기능 제한이 없던 동작을 보존하도록 전체 허용으로 채운다.
   ensureColumn(db, "delegation_grants", "capabilities", "capabilities TEXT NOT NULL DEFAULT '[\"*\"]'")
   ensureColumn(db, "delegation_grants", "expires_at", "expires_at INTEGER NOT NULL DEFAULT 0")
+  ensureColumn(db, "delegation_grants", "scope", "scope TEXT NOT NULL DEFAULT '{\"paths\":[]}'")
+  ensureColumn(db, "delegation_grants", "constraints", "constraints TEXT NOT NULL DEFAULT '[]'")
+  ensureColumn(db, "agent_runs", "kind", "kind TEXT NOT NULL DEFAULT 'task'")
   // 이전 버전에서 만든 grant는 기능 제한 없이 24시간 수명으로 마이그레이션한다.
   db.exec("UPDATE delegation_grants SET expires_at = created_at + 86400000 WHERE expires_at = 0")
   ensureColumn(db, "sessions", "kind", "kind TEXT NOT NULL DEFAULT 'run'")

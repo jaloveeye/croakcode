@@ -5,24 +5,29 @@ import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { startSession, type Session } from "./session"
+import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
 import type { Gate } from "./gate"
 import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
 import {
+  beginSessionRun,
   createTask,
+  endSessionRun,
   finishTask,
+  getActiveRun,
   getGrant,
   getPrincipal,
   getTask,
   getTaskRun,
+  listSessionRuns,
   listTaskAudit,
   listTaskGrants,
   recordTaskAudit,
   restartTask,
   revokeTaskPrincipal,
+  taskAuthorityDecision,
   taskAuthorityDenial,
   taskDeliverable,
 } from "./tasks"
@@ -1678,6 +1683,7 @@ async function openWith(
     title?: string
     modelTitle?: boolean
     ask?: Ask
+    approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
   },
 ): Promise<Session> {
   const session = await startSession({
@@ -1697,6 +1703,7 @@ async function openWith(
     title: options.title,
     modelTitle: options.modelTitle,
     ask: options.ask,
+    approve: options.approve,
   })
   opened.push(session)
   return session
@@ -2186,6 +2193,62 @@ describe("config permission", () => {
 
     expect(prompts.join("\n")).toContain("도구 'read' 실행을 승인할까?")
     expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("읽을 수 있다")
+  })
+
+  test("전용 승인 콜백이 도구 승인 요청을 받는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-read.txt"), "승인 콜백")
+    const bodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-read.txt" }) : textEvents("읽었다"),
+    )
+    const session = await openWith("approval-callback", [], {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "once"
+      },
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "n"
+      },
+    })
+
+    await session.handleLine("파일 읽어줘")
+
+    expect(prompts).toEqual([])
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({
+      kind: "tool",
+      tool: "read",
+      title: "도구 실행 승인",
+      patterns: ["approval-read.txt"],
+    })
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("승인 콜백")
+  })
+
+  test("세션 전체 허용은 같은 도구 승인을 다시 묻지 않는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-always.txt"), "항상 허용")
+    const bodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index < 2 ? tool("read", { filePath: "approval-always.txt" }) : textEvents("두 번 읽었다"),
+    )
+    const session = await openWith("approval-always", [], {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "always"
+      },
+    })
+
+    await session.handleLine("두 번 읽어줘")
+
+    expect(requests).toHaveLength(1)
+    expect(bodies[2]?.messages.findLast((message) => message.role === "tool")?.content).toContain("항상 허용")
   })
 
   test("permission allow 는 셸 허용목록 밖 명령도 승인 없이 실행한다", async () => {
@@ -2802,14 +2865,15 @@ describe("task delegation", () => {
     })
     expect(taskDeliverable(child.id, "ses_delegator")).toBe(true)
     expect(taskDeliverable(child.id, "ses_other")).toBe(false)
-    const orphan = createTask({
-      parentSessionId: "ses_delegator",
-      parentTaskId: "tsk_missing",
-      agent: "explorer",
-      description: "부모 없는 전달 가드",
-      prompt: "결과를 내라",
-    })
-    expect(taskDeliverable(orphan.id, "ses_delegator")).toBe(false)
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_delegator",
+        parentTaskId: "tsk_missing",
+        agent: "explorer",
+        description: "부모 없는 전달 가드",
+        prompt: "결과를 내라",
+      }),
+    ).toThrow("parent_missing")
   })
 
   test("위임 run·grant를 발급하고 재개·종료 상태를 반영한다", () => {
@@ -2820,13 +2884,16 @@ describe("task delegation", () => {
       prompt: "조사해",
       depth: 1,
     })
+    const root = getActiveRun("ses_registry")
+    expect(root).toMatchObject({ kind: "session", sessionId: "ses_registry", status: "running", parentRunId: null })
     const run = getTaskRun(task.id)
     expect(task.runId).toBe(run?.id)
     expect(run).toMatchObject({
       taskId: task.id,
+      kind: "task",
       principalId: task.principalId,
-      sessionId: "ses_registry",
-      parentRunId: null,
+      sessionId: task.id,
+      parentRunId: root?.id,
       grantId: task.grantId,
       status: "running",
     })
@@ -2835,18 +2902,18 @@ describe("task delegation", () => {
     const grant = listTaskGrants(task.id)[0]
     expect(grant).toMatchObject({
       id: task.grantId,
-      delegatorPrincipalId: "human:local",
+      delegatorPrincipalId: root?.principalId,
       delegateePrincipalId: task.principalId,
-      parentRunId: null,
+      parentRunId: root?.id,
       childRunId: task.runId,
       depth: 1,
       status: "active",
     })
 
     recordTaskAudit({ eventType: "run.started", taskId: task.id, parentSessionId: "ses_registry" })
-    expect(listTaskAudit(task.id)[0]).toMatchObject({
+    expect(listTaskAudit(task.id).findLast((event) => event.eventType === "run.started")).toMatchObject({
       runId: task.runId,
-      parentRunId: null,
+      parentRunId: root?.id,
       grantId: task.grantId,
     })
 
@@ -2893,7 +2960,10 @@ describe("task delegation", () => {
       prompt: "이어서 조사해",
       depth: 2,
     })
-    expect(getPrincipal(parent.principalId)).toMatchObject({ status: "active", ownerId: "human:local" })
+    expect(getPrincipal(parent.principalId)).toMatchObject({
+      status: "active",
+      ownerId: getActiveRun("ses_revoke")?.principalId,
+    })
     expect(getPrincipal(child.principalId)?.ownerId).toBe(parent.principalId)
     expect(taskAuthorityDenial(parent.id, "read")).toBeNull()
 
@@ -2947,6 +3017,7 @@ describe("task delegation", () => {
     expect(taskAuthorityDenial(child.id, "read")).toBe("grant_expired")
     expect(getGrant(child.grantId)?.status).toBe("expired")
     expect(listTaskAudit(child.id).some((event) => event.eventType === "grant.expired")).toBe(true)
+    finishTask(child.id, "cancelled")
     expect(() => restartTask(child.id, { prompt: "다시", background: false, messages: null })).toThrow(
       "parent_grant_expired",
     )
@@ -2961,7 +3032,9 @@ describe("task delegation", () => {
       depth: 1,
       capabilities: ["read"],
     })
-    expect(listTaskGrants(parent.id)[0]?.capabilities).toEqual(["read"])
+    expect(listTaskGrants(parent.id)[0]?.capabilities).toEqual([
+      { permission: "read", pattern: "*", action: "allow" },
+    ])
     expect(taskAuthorityDenial(parent.id, "read")).toBeNull()
     expect(taskAuthorityDenial(parent.id, "shell")).toBe("grant_capability")
     expect(() =>
@@ -2985,7 +3058,7 @@ describe("task delegation", () => {
       capabilities: ["read"],
     })
     expect(listTaskGrants(child.id)[0]).toMatchObject({
-      capabilities: ["read"],
+      capabilities: [{ permission: "read", pattern: "*", action: "allow" }],
       parentGrantId: parent.grantId,
     })
     const noTools = createTask({
@@ -2999,6 +3072,126 @@ describe("task delegation", () => {
     })
     expect(listTaskGrants(noTools.id)[0]?.capabilities).toEqual([])
     expect(taskAuthorityDenial(noTools.id, "read")).toBe("grant_capability")
+  })
+
+  test("세션 run은 하나만 활성이고 루트 principal을 재사용한다", () => {
+    const first = beginSessionRun({ sessionId: "ses_run_life", agent: "build" })
+    expect(getActiveRun("ses_run_life")?.id).toBe(first.id)
+    expect(beginSessionRun({ sessionId: "ses_run_life", agent: "build" }).id).toBe(first.id)
+    expect(endSessionRun("ses_run_life", "completed")).toBe(true)
+    expect(endSessionRun("ses_run_life", "completed")).toBe(false)
+    expect(getActiveRun("ses_run_life")).toBeNull()
+    expect(listSessionRuns("ses_run_life")[0]).toMatchObject({ id: first.id, status: "completed" })
+
+    const next = beginSessionRun({ sessionId: "ses_run_life", agent: "build" })
+    expect(next.id).not.toBe(first.id)
+    expect(next.principalId).toBe(first.principalId)
+    expect(getActiveRun("ses_run_life")?.id).toBe(next.id)
+  })
+
+  test("위임 권한은 run·grant·scope 교집합으로 fail-closed 계산한다", () => {
+    const task = createTask({
+      parentSessionId: "ses_effective",
+      agent: "general",
+      description: "유효 권한",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: [
+        { permission: "read", pattern: "*", action: "allow" },
+        { permission: "edit", pattern: "*", action: "ask" },
+      ],
+      scope: { paths: ["/work/src"] },
+    })
+    expect(
+      taskAuthorityDecision(task.id, "read", { patterns: ["/work/src/a.ts"], paths: ["/work/src/a.ts"] }),
+    ).toMatchObject({ action: "allow" })
+    expect(
+      taskAuthorityDecision(task.id, "read", { patterns: ["/work/secret.txt"], paths: ["/work/secret.txt"] }),
+    ).toMatchObject({ action: "deny", reason: "out_of_scope" })
+    expect(taskAuthorityDecision(task.id, "edit", { patterns: ["/work/src/a.ts"] })).toMatchObject({ action: "ask" })
+    expect(taskAuthorityDecision(task.id, "shell")).toMatchObject({ action: "deny", reason: "grant_capability" })
+    expect(taskAuthorityDecision("tsk_missing", "read")).toMatchObject({ action: "deny", reason: "run_missing" })
+
+    finishTask(task.id, "completed")
+    expect(taskAuthorityDecision(task.id, "read")).toMatchObject({ action: "deny", reason: "run_inactive" })
+  })
+
+  test("하위 grant는 부모의 deny와 scope를 좁힐 수만 있다", () => {
+    const parent = createTask({
+      parentSessionId: "ses_narrow",
+      agent: "explorer",
+      description: "좁은 부모",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: [
+        { permission: "read", pattern: "*", action: "allow" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ],
+      scope: { paths: ["/work"] },
+    })
+    const child = createTask({
+      parentSessionId: "ses_narrow",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "좁은 자식",
+      prompt: "읽어",
+      depth: 2,
+      capabilities: [
+        { permission: "read", pattern: "src/*", action: "ask" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ],
+      scope: { paths: ["/work/src"] },
+    })
+    expect(listTaskGrants(child.id)[0]).toMatchObject({
+      capabilities: [
+        { permission: "read", pattern: "src/*", action: "ask" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ],
+      scope: { paths: ["/work/src"] },
+    })
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_narrow",
+        parentTaskId: parent.id,
+        agent: "general",
+        description: "권한 상승",
+        prompt: "고쳐",
+        depth: 2,
+        capabilities: [{ permission: "edit", pattern: "*", action: "allow" }],
+        scope: { paths: ["/work/src"] },
+      }),
+    ).toThrow("capability_escalation")
+    const askParent = createTask({
+      parentSessionId: "ses_narrow",
+      agent: "explorer",
+      description: "승인 부모",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: [{ permission: "read", pattern: "*", action: "ask" }],
+    })
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_narrow",
+        parentTaskId: askParent.id,
+        agent: "general",
+        description: "승인 약화",
+        prompt: "읽어",
+        depth: 2,
+        capabilities: [{ permission: "read", pattern: "*", action: "allow" }],
+      }),
+    ).toThrow("capability_escalation")
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_narrow",
+        parentTaskId: parent.id,
+        agent: "general",
+        description: "범위 상승",
+        prompt: "읽어",
+        depth: 2,
+        capabilities: [{ permission: "read", pattern: "*", action: "allow" }],
+        scope: { paths: ["/work2"] },
+      }),
+    ).toThrow("scope_escalation")
   })
 })
 

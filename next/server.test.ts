@@ -352,7 +352,11 @@ describe("serve API", () => {
     expect((body.task as Json).run).toMatchObject({ id: task.runId, taskId: task.id, status: "running" })
     expect((body.task as Json).grants).toHaveLength(1)
     expect((body.task as Json).grants as Json[]).toMatchObject([
-      { id: task.grantId, delegateePrincipalId: task.principalId, capabilities: ["*"] },
+      {
+        id: task.grantId,
+        delegateePrincipalId: task.principalId,
+        capabilities: [{ permission: "*", pattern: "*", action: "allow" }],
+      },
     ])
     const permitAudit = (body.audit as Json[]).find((event) => event.eventType === "permit.verified")
     expect(permitAudit).toMatchObject({

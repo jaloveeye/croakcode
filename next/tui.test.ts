@@ -1042,6 +1042,77 @@ describe("tui 대화상자", () => {
     expect(open.session.lines).toEqual([])
   })
 
+  test("승인 대화상자는 기본 거부 선택과 y/a/n 단축키를 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "write",
+      title: "도구 실행 승인",
+      detail: "write · a.txt",
+      patterns: ["a.txt"],
+      prompt: "도구 'write' 실행을 승인할까?",
+    })
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("도구 실행 승인 — write · a.txt")
+    expect(frame).toContain("한 번 허용 (y)")
+    expect(frame).toContain("이 세션에서 항상 허용 (a)")
+    expect(frame).toMatch(/>\s+거부 \(n\)/)
+    open.send("y")
+    expect(await decision).toBe("once")
+    await sleep(30)
+    expect(open.frame()).not.toContain("한 번 허용")
+  })
+
+  test("승인 대화상자는 요청을 큐에 두고 하나씩 처리한다", async () => {
+    open = harness()
+    const first = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "첫 승인",
+      detail: "read · a.txt",
+      patterns: ["a.txt"],
+      prompt: "첫 승인",
+    })
+    const second = open.tui.approve({
+      kind: "shell",
+      tool: "shell",
+      title: "둘째 승인",
+      detail: '"bun" "test"',
+      patterns: ["bun test"],
+      prompt: "둘째 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("첫 승인")
+    expect(open.frame()).not.toContain("둘째 승인")
+    open.send("n")
+    expect(await first).toBe("deny")
+    await sleep(30)
+    expect(open.frame()).toContain("둘째 승인")
+    open.send("a")
+    expect(await second).toBe("always")
+  })
+
+  test("승인 대화상자는 세션 전체 허용을 제공하지 않을 수 있고 esc 는 거부한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "authority",
+      tool: "shell",
+      title: "위임 권한 승인",
+      detail: "shell · grant_capability",
+      patterns: ["shell"],
+      allowAlways: false,
+      prompt: "위임 권한 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("위임 권한 승인")
+    expect(open.frame()).not.toContain("이 세션에서 항상 허용")
+    open.send("\x1b")
+    expect(await decision).toBe("deny")
+    await sleep(30)
+    expect(open.frame()).not.toContain("위임 권한 승인")
+  })
+
   test("/palette 는 명령 목록을 열고 선택한 명령을 입력줄에 넣는다", async () => {
     open = harness()
     open.send("/palette\r")

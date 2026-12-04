@@ -3285,7 +3285,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
   )
   // 상태줄의 피어 수는 주기적으로 레지스트리에서 다시 센다.
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))
-  const session = await startSession({ ...common, tui })
+  const session = await startSession({ ...common, tui, approve: (request) => tui.approve(request) })
   tui.start(session)
   // 첫 프롬프트는 TUI가 입력 처리를 시작한 뒤 보낸다.
   if (options.prompt) void session.handleLine(options.prompt)

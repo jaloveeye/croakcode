@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { authorizeTool, openGate, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
@@ -67,6 +67,7 @@ import {
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { parseShellInput, runShellArgv, validateShellRequest } from "./shell"
+import { permissionPatterns } from "./permissions"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
@@ -89,7 +90,9 @@ import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
 import { claimNonce, loadHistory, listHistory } from "./store"
 import {
+  beginSessionRun,
   createTask,
+  endSessionRun,
   finishTask,
   getTask,
   getTaskRun,
@@ -99,7 +102,7 @@ import {
   recordTaskAudit,
   restartTask,
   revokeTaskPrincipal,
-  taskAuthorityDenial,
+  taskAuthorityDecision,
   taskDeliverable,
   type TaskRecord,
 } from "./tasks"
@@ -204,6 +207,25 @@ export class SessionError extends Error {
 
 import type { Tui } from "./tui"
 
+/** 사용자 승인이 필요한 도구 실행 종류. */
+export type ApprovalKind = "shell" | "tool" | "mcp" | "plugin" | "authority"
+export type ApprovalDecision = "once" | "always" | "deny"
+
+/**
+ * 전용 승인 UI에 넘기는 요청. `patterns`는 이번 승인이 적용되는 범위이고,
+ * `allowAlways`가 false면 위임 권한처럼 일시적인 판단이라 세션 전체 허용을 제공하지 않는다.
+ * `prompt`는 전용 UI가 없을 때 기존 텍스트 승인으로 보여 줄 문구다.
+ */
+export type ApprovalRequest = {
+  kind: ApprovalKind
+  tool: string
+  title: string
+  detail?: string
+  patterns?: string[]
+  allowAlways?: boolean
+  prompt: string
+}
+
 export type SessionOptions = {
   name: string
   /** 서버 URL 같은 외부 세션 id. 태스크 부모 id로만 쓰고 받은편지함 id는 그대로 둔다. */
@@ -237,6 +259,8 @@ export type SessionOptions = {
   tui?: Tui
   /** 테스트용: question 도구의 사용자 입력을 주입할 수 있다. */
   ask?: Ask
+  /** 전용 승인 UI. 없으면 기존 텍스트 질문으로 되돌아간다. */
+  approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
   /** `--dangerously-skip-permissions`: 도구 승인 질문을 자동 승인한다(question 도구 제외). */
   approveShell?: boolean
 }
@@ -889,6 +913,38 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return (await lineQueue.next()) ?? ""
   }
 
+  const approvedText = (answer: string): boolean => /^(y|yes|예|네|allow|허용)$/i.test(answer.trim())
+  // shell 승인은 예전부터 '응/실행/승인'도 받아 왔다.
+  const shellApprovedText = (answer: string): boolean =>
+    approvedText(answer) || ["응", "실행", "승인"].includes(answer.trim().toLowerCase())
+  // "이 세션에서 항상 허용"은 메모리에만 둔다. 설정 파일을 몰래 바꾸지 않는다.
+  const sessionApprovals = new Set<string>()
+  const approvalKey = (request: ApprovalRequest): string =>
+    JSON.stringify([request.kind, request.tool, ...[...(request.patterns ?? [])].sort()])
+
+  /**
+   * 도구 승인 한 곳. TUI는 전용 대화상자로, REPL·서버·테스트는 기존 텍스트 입력으로 처리한다.
+   * `--dangerously-skip-permissions`는 question 도구를 건드리지 않고 여기서만 자동 승인한다.
+   */
+  const requestApproval = async (request: ApprovalRequest): Promise<ApprovalDecision> => {
+    const alwaysAllowed = request.allowAlways !== false
+    const key = approvalKey(request)
+    if (alwaysAllowed && sessionApprovals.has(key)) return "once"
+    if (options.approveShell) return "once"
+    if (options.approve) {
+      let decision: ApprovalDecision
+      try {
+        decision = await options.approve(request)
+      } catch {
+        return "deny"
+      }
+      if (decision === "always" && alwaysAllowed) sessionApprovals.add(key)
+      return decision === "deny" ? "deny" : decision === "always" ? (alwaysAllowed ? "always" : "once") : "once"
+    }
+    const answer = await askUser(request.prompt)
+    return (request.kind === "shell" ? shellApprovedText(answer) : approvedText(answer)) ? "once" : "deny"
+  }
+
   /** 활성 모델의 맥락 한도를 알면 돌려준다. 설정 override가 모델 메타데이터보다 우선한다. */
   const contextLimit = (id: string): number | null => {
     if (contextLimitOverride) return contextLimitOverride
@@ -1061,6 +1117,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const inbox: Inbox = await openInbox({ name: heldName, cwd, token })
   // 서버에서 실행한 태스크를 URL 세션 id로 조회할 수 있게 부모 id를 분리한다.
   const taskParentID = options.taskParentID?.trim() || inbox.info.id
+  // 모든 세션은 루트 principal/run 아래에서 시작한다. 위임 실행은 이 run을 부모로 삼는다.
+  beginSessionRun({ sessionId: taskParentID, agent: activeAgent.name })
   const snapshotID = options.snapshotID?.trim() || inbox.info.id
   try {
     turnSnapshots = loadTurnSnapshots(snapshotID, cwd)
@@ -1276,10 +1334,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       if (decision === "ask" || (decision === null && agent.ask.includes("mcp"))) {
         auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
-        const answer = await askUser(
-          `MCP 도구 '${mcpTool.exposedName}'(${mcpTool.server})를 실행할까?\n계속하려면 yes, 거부하려면 no:`,
-        )
-        if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+        const decision = await requestApproval({
+          kind: "mcp",
+          tool: name,
+          title: "MCP 도구 승인",
+          detail: `${mcpTool.exposedName} (${mcpTool.server})`,
+          patterns: [mcpTool.exposedName],
+          prompt: `MCP 도구 '${mcpTool.exposedName}'(${mcpTool.server})를 실행할까?\n계속하려면 yes, 거부하려면 no:`,
+        })
+        if (decision === "deny") {
           auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 MCP 도구 ${mcpTool.exposedName} 실행을 거부했다`
         }
@@ -1303,10 +1366,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
         auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
-        const answer = await askUser(
-          `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
-        )
-        if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+        const patterns = permissionPatterns(name, args)
+        const approval = await requestApproval({
+          kind: "tool",
+          tool: name,
+          title: "도구 실행 승인",
+          detail: `${name} · ${patterns.join(", ")}`,
+          patterns,
+          prompt: `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
+        })
+        if (approval === "deny") {
           auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 ${name} 도구 실행을 거부했다`
         }
@@ -1492,15 +1561,53 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return "오류: 알 수 없는 도구다"
   }
 
+  /** 위임 실행의 권한 검사에 쓸 패턴·경로를 도구 인자에서 뽑는다. */
+  const authorityInput = (name: string, args: Record<string, unknown>): { patterns: string[]; paths: string[] } => {
+    const patterns = permissionPatterns(name, args)
+    if (name !== "read" && name !== "write" && name !== "edit" && name !== "apply_patch") {
+      return { patterns, paths: [] }
+    }
+    const paths = patterns
+      .filter((pattern) => pattern && pattern !== "*")
+      .map((pattern) => (isAbsolute(pattern) ? pattern : resolve(cwd, pattern)))
+    return { patterns, paths }
+  }
+
   /** 플러그인 훅을 먼저 통과시킨 뒤 내장 도구를 실행한다. */
   const runTool = (agent: AgentDefinition, depth: number, taskId?: string) => async (call: Call): Promise<string> => {
     const name = call.function.name
+    let authorityArgs: Record<string, unknown> = {}
+    try {
+      const parsed = JSON.parse(call.function.arguments) as unknown
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        authorityArgs = parsed as Record<string, unknown>
+      }
+    } catch {
+      // 인자가 깨졌으면 도구 수준 검사만 하고, 실제 도구가 오류를 돌려준다.
+    }
     if (taskId) {
-      // 위임 principal/grant가 살아 있고 이 도구를 허용하는지 실행 직전에 확인한다.
-      const denial = taskAuthorityDenial(taskId, name)
-      if (denial) {
-        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", denial)
-        return `오류: 위임 권한이 ${name} 도구를 허용하지 않는다 (${denial})`
+      // 위임 principal/grant가 살아 있고 이 도구를 허용하는지 실행 직전에 확인한다(fail-closed).
+      const { patterns, paths } = authorityInput(name, authorityArgs)
+      const decision = taskAuthorityDecision(taskId, name, { patterns, paths })
+      if (decision.action === "deny") {
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", decision.reason)
+        return `오류: 위임 권한이 ${name} 도구를 허용하지 않는다 (${decision.reason})`
+      }
+      if (decision.action === "ask") {
+        auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
+        const approval = await requestApproval({
+          kind: "authority",
+          tool: name,
+          title: "위임 권한 승인",
+          detail: `${name} · ${decision.reason}`,
+          patterns,
+          allowAlways: false,
+          prompt: `위임 권한이 '${name}' 도구 실행을 승인할지 묻는다.\n계속하려면 yes, 거부하려면 no:`,
+        })
+        if (approval === "deny") {
+          auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
+          return `오류: 사용자가 ${name} 도구 실행을 거부했다`
+        }
       }
     }
     const pluginTool = plugins.tools[name]
@@ -1528,8 +1635,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       if (decision === "ask" || (decision === null && wantsAsk(agent, name))) {
         auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
-        const answer = await askUser(`도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`)
-        if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+        const patterns = permissionPatterns(name, args)
+        const approval = await requestApproval({
+          kind: "tool",
+          tool: name,
+          title: "플러그인 도구 승인",
+          detail: `${name} · ${patterns.join(", ")}`,
+          patterns,
+          prompt: `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
+        })
+        if (approval === "deny") {
           auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
           return `오류: 사용자가 ${name} 도구 실행을 거부했다`
         }
@@ -1562,11 +1677,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
             }
             if (decision === "allow") return
             auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
-            const answer = await askUser(
-              `플러그인 도구 '${name}'가 ${request.permission ?? "edit"} 권한을 요청한다.\n` +
+            const approval = await requestApproval({
+              kind: "plugin",
+              tool: name,
+              title: "플러그인 권한 승인",
+              detail: `${request.permission ?? "edit"} · ${target}`,
+              patterns: [request.permission ?? "edit", ...(request.patterns ?? [])],
+              prompt:
+                `플러그인 도구 '${name}'가 ${request.permission ?? "edit"} 권한을 요청한다.\n` +
                 `${target}\n계속하려면 yes, 거부하려면 no:`,
-            )
-            if (!/^(y|yes|예|네|allow|허용)$/i.test(answer.trim())) {
+            })
+            if (approval === "deny") {
               auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
               throw new Error("사용자가 플러그인 도구 실행을 거부했다")
             }
@@ -1953,22 +2074,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     // 승인 전에는 게이트 permit 을 만들지 않는다. 거부된 명령이 서명 permit 을 남기면 안 된다.
     if (needsApproval) {
       auditChildTool(taskId, agent.name, "tool.asked", "shell", "ask")
-      let answer: string
+      const commandLine = request.argv.map((part) => JSON.stringify(part)).join(" ")
+      let approval: ApprovalDecision
       try {
-        answer = await askUser(
-          [
-            "shell 승인 필요",
-            `명령: ${request.argv.map((part) => JSON.stringify(part)).join(" ")}`,
-            "이 명령을 실행할까? [y/N]",
-          ].join("\n"),
-        )
+        approval = await requestApproval({
+          kind: "shell",
+          tool: "shell",
+          title: "셸 실행 승인",
+          detail: commandLine,
+          patterns: [commandLine],
+          prompt: ["shell 승인 필요", `명령: ${commandLine}`, "이 명령을 실행할까? [y/N]"].join("\n"),
+        })
       } catch {
         return "오류: shell 승인 응답을 받지 못했다"
       }
-      const value = answer.trim().toLowerCase()
-      const approved =
-        value === "y" || value === "yes" || value === "예" || value === "응" || value === "실행" || value === "승인"
-      if (!approved) {
+      if (approval === "deny") {
         auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "user_rejected")
         return "오류: shell 실행이 승인되지 않았다"
       }
@@ -2353,6 +2473,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           background,
           depth: depth + 1,
           capabilities: childTools.map(toolName),
+          scope: { paths: [cwd] },
         })
       }
     } catch (error) {
@@ -3235,6 +3356,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       ])
     }
     lineQueue?.close()
+    endSessionRun(taskParentID, "completed")
     saveHeld(heldName, held)
     await runEvent(plugins, { type: "session.deleted", properties: { info: { id: inbox.info.id } } })
     await runDispose(plugins)

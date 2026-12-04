@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { TokenUsage } from "./chat"
-import type { Session, SessionChoiceKind } from "./session"
+import type { ApprovalDecision, ApprovalRequest, Session, SessionChoiceKind } from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
 import { dataDir } from "./paths"
 import { findFiles } from "./scan"
@@ -87,6 +87,10 @@ type Dialog = {
   selected: number
   note?: string
   onSelect: (item: DialogItem) => void
+  /** esc/q 로 닫을 때. 승인 대기 promise 를 반드시 정리한다. */
+  onCancel?: () => void
+  /** 단축키 → 항목 인덱스. 승인 대화상자의 y/a/n 처리에 쓴다. */
+  quick?: Record<string, number>
 }
 type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted"
 type LogLine = { text: string; diff: boolean; prefix?: string; tone?: LogTone; lang?: string }
@@ -200,6 +204,8 @@ export type Tui = {
   setStatusProvider(fn: () => Partial<Status>): void
   /** 전체화면 뷰어를 연다. */
   openViewer(title: string, text: string): void
+  /** 도구/권한 승인 대화상자를 연다. 세션의 `approve` 옵션에 연결한다. */
+  approve(request: ApprovalRequest): Promise<ApprovalDecision>
   /** 입력 처리를 시작한다(세션 준비 후). */
   start(session: Session): void
   /** 화면을 원복하고 종료한다. */
@@ -613,10 +619,76 @@ export function createTui(
     }
   }
 
-  const openDialog = (title: string, items: DialogItem[], onSelect: Dialog["onSelect"], note?: string) => {
-    state.dialog = { title, items, selected: 0, note, onSelect }
+  const openDialog = (
+    title: string,
+    items: DialogItem[],
+    onSelect: Dialog["onSelect"],
+    note?: string,
+    onCancel?: () => void,
+    selected = 0,
+    quick?: Record<string, number>,
+  ) => {
+    state.dialog = { title, items, selected, note, onSelect, onCancel, quick }
     state.mention = null
     schedule()
+  }
+
+  // 승인 요청은 동시에 여러 개가 올 수 있다. 한 번에 하나만 보여 주고 나머지는 큐에 둔다.
+  const approvalQueue: Array<{ request: ApprovalRequest; resolve: (decision: ApprovalDecision) => void }> = []
+  let approvalActive = false
+
+  const finishApproval = (decision: ApprovalDecision) => {
+    const current = approvalQueue.shift()
+    approvalActive = false
+    if (current) current.resolve(decision)
+    presentApproval()
+  }
+
+  const presentApproval = () => {
+    if (approvalActive) return
+    if (state.closed) {
+      for (const item of approvalQueue.splice(0)) item.resolve("deny")
+      return
+    }
+    const current = approvalQueue[0]
+    if (!current) return
+    approvalActive = true
+    const { request } = current
+    const items: DialogItem[] = [
+      { label: "한 번 허용 (y)", value: "once", description: "이번 호출만 실행" },
+    ]
+    if (request.allowAlways !== false) {
+      items.push({ label: "이 세션에서 항상 허용 (a)", value: "always", description: "같은 요청은 다시 묻지 않음" })
+    }
+    items.push({ label: "거부 (n)", value: "deny", description: "실행하지 않음" })
+    const quick: Record<string, number> = { y: 0 }
+    if (request.allowAlways !== false) quick.a = 1
+    quick.n = items.length - 1
+    openDialog(
+      request.title,
+      items,
+      (item) => finishApproval(item.value === "always" ? "always" : item.value === "once" ? "once" : "deny"),
+      request.detail ?? request.patterns?.join(", "),
+      () => finishApproval("deny"),
+      items.length - 1,
+      quick,
+    )
+  }
+
+  const approve = (request: ApprovalRequest): Promise<ApprovalDecision> =>
+    new Promise((resolve) => {
+      if (state.closed) {
+        resolve("deny")
+        return
+      }
+      approvalQueue.push({ request, resolve })
+      presentApproval()
+    })
+
+  const cancelApprovals = () => {
+    approvalActive = false
+    state.dialog = null
+    for (const item of approvalQueue.splice(0)) item.resolve("deny")
   }
 
   const showChoices = async (
@@ -1244,11 +1316,18 @@ export function createTui(
   const handleDialogKey = (sequence: string) => {
     const dialog = state.dialog
     if (!dialog) return
+    const quick = dialog.quick?.[sequence]
+    if (quick !== undefined) {
+      dialog.selected = quick
+      chooseDialog()
+      return
+    }
     const action = matchAction(keyFromSequence(sequence), keybinds, DIALOG_ACTIONS)
     const last = Math.max(0, dialog.items.length - 1)
     switch (action) {
       case "dialog_close":
         state.dialog = null
+        dialog.onCancel?.()
         return
       case "dialog_select":
         chooseDialog()
@@ -1490,6 +1569,7 @@ export function createTui(
   const close = () => {
     if (state.closed) return
     state.closed = true
+    cancelApprovals()
     if (frame) clearTimeout(frame)
     if (refresh) clearInterval(refresh)
     stdin.off("data", onData)
@@ -1517,6 +1597,7 @@ export function createTui(
       state.viewer = { title, lines: text.split("\n"), scroll: 0, diff: title.startsWith("diff") }
       schedule()
     },
+    approve,
     start(session: Session) {
       state.session = session
       write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
