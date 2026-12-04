@@ -2094,6 +2094,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           event.agent ? `agent=${event.agent}` : "",
           event.principal ? `principal=${event.principal}` : "",
           event.permitNonce ? `nonce=${event.permitNonce}` : "",
+          event.policyRevision ? `policy=${event.policyRevision}` : "",
         ].filter(Boolean)
         lines.push(`- ${taskStamp(event.createdAt)} ${event.eventType}${facts.length > 0 ? ` (${facts.join(", ")})` : ""}`)
       }

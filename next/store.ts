@@ -42,11 +42,12 @@ export function openDb(): Database {
   )
   db.exec("CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks (parent_session_id, created_at)")
   db.exec(
-    "CREATE TABLE IF NOT EXISTS task_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, task_id TEXT NOT NULL, parent_session_id TEXT NOT NULL, agent TEXT, tool TEXT, decision TEXT, error_code TEXT, principal TEXT, permit_nonce TEXT, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS task_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, task_id TEXT NOT NULL, parent_session_id TEXT NOT NULL, agent TEXT, tool TEXT, decision TEXT, error_code TEXT, principal TEXT, permit_nonce TEXT, policy_revision TEXT, created_at INTEGER NOT NULL)",
   )
   db.exec("CREATE INDEX IF NOT EXISTS task_audit_task_idx ON task_audit (task_id, id)")
   ensureColumn(db, "task_audit", "principal", "principal TEXT")
   ensureColumn(db, "task_audit", "permit_nonce", "permit_nonce TEXT")
+  ensureColumn(db, "task_audit", "policy_revision", "policy_revision TEXT")
   ensureColumn(db, "sessions", "kind", "kind TEXT NOT NULL DEFAULT 'run'")
   ensureColumn(db, "sessions", "cwd", "cwd TEXT")
   ensureColumn(db, "sessions", "created_at", "created_at INTEGER NOT NULL DEFAULT 0")

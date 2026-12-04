@@ -350,6 +350,7 @@ describe("serve API", () => {
       principal: "explorer",
       permitNonce: "nonce-detail",
     })
+    expect((body.audit[0] as Json).policyRevision).toMatch(/^[0-9a-f]{12}$/)
 
     const other = await createSession(server)
     const missing = await request(server, `/session/${other.id}/tasks/${task.id}`)

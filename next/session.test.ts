@@ -2569,6 +2569,7 @@ describe("task delegation", () => {
     expect(view).toContain("tool=glob")
     expect(view).toContain("principal=explorer")
     expect(view).toContain("nonce=")
+    expect(view).toContain("policy=")
     // 감사 테이블에는 도구 인자를 남기지 않는다(AU-INV-3).
     expect(view).not.toContain("secret-needle")
 
@@ -2723,6 +2724,24 @@ describe("task delegation", () => {
     expect(taskDeliverable(task.id, "ses_delegator")).toBe(true)
     expect(taskDeliverable(task.id, "ses_other")).toBe(false)
     expect(taskDeliverable("tsk_missing", "ses_delegator")).toBe(false)
+
+    const child = createTask({
+      parentSessionId: "ses_delegator",
+      parentTaskId: task.id,
+      agent: "explorer",
+      description: "중첩 전달 가드",
+      prompt: "결과를 내라",
+    })
+    expect(taskDeliverable(child.id, "ses_delegator")).toBe(true)
+    expect(taskDeliverable(child.id, "ses_other")).toBe(false)
+    const orphan = createTask({
+      parentSessionId: "ses_delegator",
+      parentTaskId: "tsk_missing",
+      agent: "explorer",
+      description: "부모 없는 전달 가드",
+      prompt: "결과를 내라",
+    })
+    expect(taskDeliverable(orphan.id, "ses_delegator")).toBe(false)
   })
 })
 

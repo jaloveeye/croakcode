@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { Message } from "./chat"
 import { openDb } from "./store"
+import { policyRevision } from "./policy"
 
 /** 위임 태스크의 실행 상태. 세션이 끝나도 행은 남는다. */
 export type TaskStatus = "running" | "completed" | "failed" | "cancelled"
@@ -46,6 +47,8 @@ export type TaskAuditEvent = {
   principal: string | null
   /** 게이트가 서명한 permit nonce. 도구 인자·출력은 저장하지 않는다. */
   permitNonce: string | null
+  /** 감사 시점의 정책 파일 리비전(정규화된 내용의 짧은 해시). */
+  policyRevision: string | null
   createdAt: number
 }
 
@@ -78,6 +81,7 @@ type AuditRow = {
   error_code: string | null
   principal: string | null
   permit_nonce: string | null
+  policy_revision: string | null
   created_at: number
 }
 
@@ -138,6 +142,7 @@ function toAudit(row: AuditRow): TaskAuditEvent {
     errorCode: row.error_code,
     principal: row.principal ?? null,
     permitNonce: row.permit_nonce ?? null,
+    policyRevision: row.policy_revision ?? null,
     createdAt: row.created_at,
   }
 }
@@ -194,10 +199,16 @@ export function getTask(id: string): TaskRecord | null {
   return row ? toTask(row) : null
 }
 
-/** CX-03: 태스크 결과는 그 태스크를 위임한 세션에만 전달할 수 있다. */
+/**
+ * CX-03: 태스크 결과는 그 태스크를 위임한 부모 run(태스크)의 세션에만 전달한다.
+ * 중첩 태스크도 즉시 부모 run을 기준으로 보고, 부모가 없으면 전달하지 않는다.
+ */
 export function taskDeliverable(id: string, sessionId: string): boolean {
   const task = getTask(id)
-  return task !== null && task.parentSessionId === sessionId
+  if (!task) return false
+  if (!task.parentTaskId) return task.parentSessionId === sessionId
+  const parent = getTask(task.parentTaskId)
+  return parent?.parentSessionId === sessionId
 }
 
 /** 부모 세션에 속한 태스크만 최신순으로 돌려준다(다른 세션의 task_id 탈취 방지). */
@@ -263,11 +274,12 @@ export function recordTaskAudit(input: {
   errorCode?: string | null
   principal?: string | null
   permitNonce?: string | null
+  policyRevision?: string | null
 }): void {
   try {
     withDb((db) => {
       db.query(
-        "INSERT INTO task_audit (event_type, task_id, parent_session_id, agent, tool, decision, error_code, principal, permit_nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO task_audit (event_type, task_id, parent_session_id, agent, tool, decision, error_code, principal, permit_nonce, policy_revision, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         input.eventType,
         input.taskId,
@@ -278,6 +290,7 @@ export function recordTaskAudit(input: {
         input.errorCode ?? null,
         input.principal ?? null,
         input.permitNonce ?? null,
+        input.policyRevision ?? policyRevision(),
         Date.now(),
       )
     })

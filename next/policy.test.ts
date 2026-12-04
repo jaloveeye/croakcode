@@ -7,6 +7,7 @@ import {
   isDenied,
   matches,
   normalizePolicy,
+  policyRevision,
   readPolicy,
   sessionDenied,
   toggleSessionTool,
@@ -33,6 +34,17 @@ describe("policy", () => {
     })
     expect(policy).toEqual({ deny: ["read"], sessions: { s1: ["write"] } })
     expect(normalizePolicy(null)).toEqual({ deny: [], sessions: {} })
+  })
+
+  test("policyRevision은 정책 내용이 같으면 유지되고 바뀌면 달라진다", () => {
+    const empty = policyRevision(file)
+    writePolicy({ deny: ["read"], sessions: {} }, file)
+    const denied = policyRevision(file)
+    expect(denied).not.toBe(empty)
+    writePolicy({ deny: ["read"], sessions: {} }, file)
+    expect(policyRevision(file)).toBe(denied)
+    writePolicy({ deny: ["write"], sessions: {} }, file)
+    expect(policyRevision(file)).not.toBe(denied)
   })
 
   test("patterns support exact, wildcard and prefix", () => {
