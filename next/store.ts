@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { dataDir, dbFile, legacyDbFiles } from "./paths"
 import { createLegacyWriter, legacyMirrorFile, legacySessionFile, type LegacyReplaceReason, type LegacyWriter } from "./legacy_write"
 import type { Call, Message } from "./chat"
@@ -89,6 +89,11 @@ export function openDb(): Database {
   ensureColumn(db, "sessions", "parent_id", "parent_id TEXT")
   ensureColumn(db, "sessions", "agent", "agent TEXT")
   ensureColumn(db, "sessions", "title", "title TEXT")
+  // 사용자가 승인 대화상자에서 "프로젝트에서 항상 허용"을 고른 규칙. 프로젝트(cwd)별로만 적용한다.
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS approval_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, cwd TEXT NOT NULL, permission TEXT NOT NULL, pattern TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(cwd, permission, pattern))",
+  )
+  db.exec("CREATE INDEX IF NOT EXISTS approval_rules_cwd_idx ON approval_rules (cwd, id)")
   return db
 }
 
@@ -137,6 +142,82 @@ export function claimNonce(value: string, exp: number): boolean {
     } catch {
       // 닫기 실패는 무시한다
     }
+  }
+}
+
+export type StoredApprovalRule = {
+  id: number
+  permission: string
+  pattern: string
+  action: "allow" | "deny"
+  createdAt: number
+}
+
+function approvalScope(cwd: string): string {
+  return resolve(cwd)
+}
+
+/** 프로젝트(cwd)에 저장된 승인 규칙을 선언 순서대로 읽는다. */
+export function listApprovalRules(cwd: string): StoredApprovalRule[] {
+  const db = openDb()
+  try {
+    const rows = db
+      .query("SELECT id, permission, pattern, action, created_at FROM approval_rules WHERE cwd = ? ORDER BY id")
+      .all(approvalScope(cwd)) as Array<{
+      id: number
+      permission: string
+      pattern: string
+      action: string
+      created_at: number
+    }>
+    return rows
+      .filter((row) => row.action === "allow" || row.action === "deny")
+      .map((row) => ({
+        id: row.id,
+        permission: row.permission,
+        pattern: row.pattern,
+        action: row.action as "allow" | "deny",
+        createdAt: row.created_at,
+      }))
+  } finally {
+    db.close()
+  }
+}
+
+/** 같은 프로젝트·권한·패턴의 규칙은 하나만 남기고 마지막 결정으로 갱신한다. */
+export function addApprovalRule(
+  cwd: string,
+  permission: string,
+  pattern: string,
+  action: "allow" | "deny" = "allow",
+): void {
+  const db = openDb()
+  try {
+    db.query(
+      "INSERT INTO approval_rules (cwd, permission, pattern, action, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cwd, permission, pattern) DO UPDATE SET action = excluded.action, created_at = excluded.created_at",
+    ).run(approvalScope(cwd), permission, pattern, action, Date.now())
+  } finally {
+    db.close()
+  }
+}
+
+/** 이 프로젝트의 규칙 하나를 지운다. 다른 프로젝트의 같은 id는 건드리지 않는다. */
+export function removeApprovalRule(cwd: string, id: number): boolean {
+  const db = openDb()
+  try {
+    return db.query("DELETE FROM approval_rules WHERE cwd = ? AND id = ?").run(approvalScope(cwd), id).changes === 1
+  } finally {
+    db.close()
+  }
+}
+
+/** 이 프로젝트의 승인 규칙을 모두 지운다. */
+export function clearApprovalRules(cwd: string): number {
+  const db = openDb()
+  try {
+    return db.query("DELETE FROM approval_rules WHERE cwd = ?").run(approvalScope(cwd)).changes
+  } finally {
+    db.close()
   }
 }
 

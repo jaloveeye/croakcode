@@ -67,7 +67,6 @@ import {
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { parseShellInput, runShellArgv, validateShellRequest } from "./shell"
-import { permissionPatterns } from "./permissions"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
@@ -88,7 +87,15 @@ import { commandArguments, discoverCommands, expandCommand, type Command } from 
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
-import { claimNonce, loadHistory, listHistory } from "./store"
+import {
+  addApprovalRule,
+  claimNonce,
+  clearApprovalRules,
+  listApprovalRules,
+  loadHistory,
+  listHistory,
+  removeApprovalRule,
+} from "./store"
 import {
   beginSessionRun,
   createTask,
@@ -143,7 +150,7 @@ import {
 } from "./agents"
 import { loadConfig, parseCompactRatio, parseContextLimit } from "./config"
 import { instructionPrompt } from "./instructions"
-import { evaluatePermission, permissionRules } from "./permissions"
+import { evaluatePermission, evaluatePermissionValues, permissionPatterns, permissionRules } from "./permissions"
 import { providerAuthGet } from "./provider-auth"
 import type { Inbound } from "./paths"
 
@@ -209,11 +216,12 @@ import type { Tui } from "./tui"
 
 /** 사용자 승인이 필요한 도구 실행 종류. */
 export type ApprovalKind = "shell" | "tool" | "mcp" | "plugin" | "authority"
-export type ApprovalDecision = "once" | "always" | "deny"
+export type ApprovalDecision = "once" | "always" | "always-project" | "deny"
 
 /**
  * 전용 승인 UI에 넘기는 요청. `patterns`는 이번 승인이 적용되는 범위이고,
- * `allowAlways`가 false면 위임 권한처럼 일시적인 판단이라 세션 전체 허용을 제공하지 않는다.
+ * `allowAlways`가 false면 위임 권한처럼 일시적인 판단이라 세션·프로젝트 전체 허용을 제공하지 않는다.
+ * `rule`은 "프로젝트에서 항상 허용"을 골랐을 때 저장할 permission/pattern 이다.
  * `prompt`는 전용 UI가 없을 때 기존 텍스트 승인으로 보여 줄 문구다.
  */
 export type ApprovalRequest = {
@@ -223,6 +231,7 @@ export type ApprovalRequest = {
   detail?: string
   patterns?: string[]
   allowAlways?: boolean
+  rule?: { permission: string; patterns: string[] }
   prompt: string
 }
 
@@ -796,6 +805,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const cwd = options.cwd ?? process.cwd()
   const config = loadConfig(cwd)
   const configuredPermissions = permissionRules(config.permission)
+  const loadStoredApprovals = () => listApprovalRules(cwd)
+  let storedApprovalRules = loadStoredApprovals()
   let autoCompact = config.compaction?.auto !== false
   let autoCompactAt = config.compaction?.at ?? 0.8
   let contextLimitOverride = config.contextLimit
@@ -803,8 +814,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
    * opencode.json `permission` 판정. 설정이 없으면 null 이고, 에이전트 ask 규칙을 그대로 쓴다.
    * deny 는 항상 막고, allow 는 에이전트 ask 보다 우선한다(업스트림의 세션 권한 병합과 같은 방향).
    */
-  const permissionFor = (tool: string, args: Record<string, unknown>) =>
-    evaluatePermission(configuredPermissions, tool, args)
+  const permissionFor = (tool: string, args: Record<string, unknown>) => {
+    const configured = evaluatePermission(configuredPermissions, tool, args)
+    // 설정의 명시적 allow/deny가 저장된 승인보다 우선한다. 저장된 allow는 ask/null 공백만 채운다.
+    if (configured === "allow" || configured === "deny") return configured
+    const stored = evaluatePermission(storedApprovalRules, tool, args)
+    if (stored === "deny") return "deny"
+    return stored === "allow" ? "allow" : configured
+  }
   const wantsAsk = (agent: AgentDefinition, tool: string): boolean => {
     if (agent.ask.includes(tool)) return true
     if (tool === "shell" && agent.ask.includes("bash")) return true
@@ -917,10 +934,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   // shell 승인은 예전부터 '응/실행/승인'도 받아 왔다.
   const shellApprovedText = (answer: string): boolean =>
     approvedText(answer) || ["응", "실행", "승인"].includes(answer.trim().toLowerCase())
-  // "이 세션에서 항상 허용"은 메모리에만 둔다. 설정 파일을 몰래 바꾸지 않는다.
+  // "이 세션에서 항상 허용"은 메모리에, "프로젝트에서 항상 허용"은 sessions.db의 프로젝트 규칙에 둔다.
   const sessionApprovals = new Set<string>()
   const approvalKey = (request: ApprovalRequest): string =>
     JSON.stringify([request.kind, request.tool, ...[...(request.patterns ?? [])].sort()])
+  const storedAllows = (request: ApprovalRequest): boolean => {
+    const rule = request.rule
+    if (!rule || rule.patterns.length === 0) return false
+    // 패턴이 여러 개면 모두 저장된 allow로 덮여야 한다.
+    return rule.patterns.every(
+      (pattern) => evaluatePermissionValues(storedApprovalRules, rule.permission, [pattern]) === "allow",
+    )
+  }
 
   /**
    * 도구 승인 한 곳. TUI는 전용 대화상자로, REPL·서버·테스트는 기존 텍스트 입력으로 처리한다.
@@ -929,7 +954,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const requestApproval = async (request: ApprovalRequest): Promise<ApprovalDecision> => {
     const alwaysAllowed = request.allowAlways !== false
     const key = approvalKey(request)
-    if (alwaysAllowed && sessionApprovals.has(key)) return "once"
+    if (alwaysAllowed && (sessionApprovals.has(key) || storedAllows(request))) return "once"
     if (options.approveShell) return "once"
     if (options.approve) {
       let decision: ApprovalDecision
@@ -938,8 +963,27 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       } catch {
         return "deny"
       }
-      if (decision === "always" && alwaysAllowed) sessionApprovals.add(key)
-      return decision === "deny" ? "deny" : decision === "always" ? (alwaysAllowed ? "always" : "once") : "once"
+      if (decision === "deny") return "deny"
+      if (decision === "always-project" && alwaysAllowed) {
+        if (request.rule) {
+          try {
+            for (const pattern of request.rule.patterns) {
+              if (!pattern) continue
+              addApprovalRule(cwd, request.rule.permission, pattern, "allow")
+            }
+            storedApprovalRules = loadStoredApprovals()
+          } catch (error) {
+            emit(`승인 규칙을 저장하지 못했다: ${(error as Error).message}`)
+          }
+        }
+        sessionApprovals.add(key)
+        return "always"
+      }
+      if (decision === "always" && alwaysAllowed) {
+        sessionApprovals.add(key)
+        return "always"
+      }
+      return "once"
     }
     const answer = await askUser(request.prompt)
     return (request.kind === "shell" ? shellApprovedText(answer) : approvedText(answer)) ? "once" : "deny"
@@ -1340,6 +1384,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           title: "MCP 도구 승인",
           detail: `${mcpTool.exposedName} (${mcpTool.server})`,
           patterns: [mcpTool.exposedName],
+          // MCP 도구 인자는 권한 규칙에서 "*"로 판정하므로 저장 규칙도 "*"로 둔다.
+          rule: { permission: name, patterns: permissionPatterns("mcp", args) },
           prompt: `MCP 도구 '${mcpTool.exposedName}'(${mcpTool.server})를 실행할까?\n계속하려면 yes, 거부하려면 no:`,
         })
         if (decision === "deny") {
@@ -1373,6 +1419,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           title: "도구 실행 승인",
           detail: `${name} · ${patterns.join(", ")}`,
           patterns,
+          rule: { permission: name, patterns },
           prompt: `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
         })
         if (approval === "deny") {
@@ -1642,6 +1689,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           title: "플러그인 도구 승인",
           detail: `${name} · ${patterns.join(", ")}`,
           patterns,
+          rule: { permission: name, patterns },
           prompt: `도구 '${name}' 실행을 승인할까?\n계속하려면 yes, 거부하려면 no:`,
         })
         if (approval === "deny") {
@@ -1683,6 +1731,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
               title: "플러그인 권한 승인",
               detail: `${request.permission ?? "edit"} · ${target}`,
               patterns: [request.permission ?? "edit", ...(request.patterns ?? [])],
+              rule: {
+                permission: request.permission ?? "edit",
+                patterns: request.patterns?.length ? request.patterns : ["*"],
+              },
               prompt:
                 `플러그인 도구 '${name}'가 ${request.permission ?? "edit"} 권한을 요청한다.\n` +
                 `${target}\n계속하려면 yes, 거부하려면 no:`,
@@ -2083,6 +2135,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           title: "셸 실행 승인",
           detail: commandLine,
           patterns: [commandLine],
+          // 권한 판정은 JSON 인용 없는 argv 문자열을 쓰므로 저장 규칙도 같은 형식이어야 한다.
+          rule: { permission: "shell", patterns: permissionPatterns("shell", { command, args }) },
           prompt: ["shell 승인 필요", `명령: ${commandLine}`, "이 명령을 실행할까? [y/N]"].join("\n"),
         })
       } catch {
@@ -3050,6 +3104,44 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     const { denied } = toggleSessionTool(inbox.info.id, tool)
     emit(`${tool}: ${denied ? "껐다" : "켰다"} (이 세션에만 적용)`)
+  }
+
+  /** 프로젝트에 저장된 승인 규칙을 조회·삭제한다. 규칙 추가는 승인 대화상자의 프로젝트 허용으로만 한다. */
+  const permissionsCommand = (argText: string): void => {
+    const args = argText.trim().split(/\s+/).filter(Boolean)
+    const refresh = () => {
+      storedApprovalRules = loadStoredApprovals()
+    }
+    if (args[0] === "clear") {
+      const removed = clearApprovalRules(cwd)
+      refresh()
+      emit(`프로젝트 승인 규칙 ${removed}개를 지웠다.`)
+      return
+    }
+    if (args[0] === "remove" || args[0] === "rm") {
+      const id = Number(args[1])
+      if (!Number.isInteger(id) || id <= 0) {
+        emit("사용법: /permissions remove <id>")
+        return
+      }
+      const removed = removeApprovalRule(cwd, id)
+      refresh()
+      emit(removed ? `승인 규칙 #${id}를 지웠다.` : `승인 규칙 #${id}를 찾지 못했다.`)
+      return
+    }
+    if (args.length > 0 && args[0] !== "list") {
+      emit("사용법: /permissions [list|remove <id>|clear]")
+      return
+    }
+    if (storedApprovalRules.length === 0) {
+      emit("저장된 프로젝트 승인 규칙이 없다. 승인 대화상자에서 '프로젝트에서 항상 허용'을 고르면 저장된다.")
+      return
+    }
+    emit(`프로젝트 승인 규칙 (${resolve(cwd)}):`)
+    for (const rule of storedApprovalRules) {
+      emit(`  #${rule.id} ${rule.permission} ${rule.pattern} (${rule.action})`)
+    }
+    emit("`/permissions remove <id>` 또는 `/permissions clear`로 지운다.")
   }
 
   const chooseAgent = (next: AgentDefinition): void => {
@@ -4128,6 +4220,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("대화: /share, /unshare — 외부 공유 서버 업로드는 정책상 거부된다")
         emit("대화: /thinking — 모델의 사고 본문을 펼치거나 접는다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
+        emit("승인: /permissions [list|remove <id>|clear] — 이 프로젝트에 저장된 승인 규칙")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("모델: /model [별칭] [수준] — 게이트 모델 목록에서 모델과 추론 수준을 고른다")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
@@ -4167,6 +4260,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "agent-perm":
         await agentPermCommand(rest[0] ?? "")
+        return
+      case "permissions":
+        permissionsCommand(argText)
         return
       case "timeline":
         timelineCommand(argText)

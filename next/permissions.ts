@@ -73,6 +73,30 @@ export function permissionPatterns(tool: string, args: Record<string, unknown>):
   return [permissionPattern(tool, args)]
 }
 
+/**
+ * 이미 permission 키와 pattern 값으로 풀린 승인 요청을 판정한다.
+ * 저장된 승인 규칙은 도구 인자 해석 없이 이 경로로 검사한다.
+ */
+export function evaluatePermissionValues(
+  rules: PermissionEntry[],
+  permission: string,
+  values: string[],
+): PermissionAction | null {
+  if (values.length === 0) return null
+  let decision: PermissionAction | null = null
+  for (const value of values) {
+    let matched: PermissionAction | null = null
+    for (const rule of rules) {
+      if (rule.permission !== permission) continue
+      if (!wildcardMatch(rule.pattern, value)) continue
+      matched = rule.action
+    }
+    if (matched === "deny") return "deny"
+    if (matched === "allow") decision = "allow"
+  }
+  return decision === "allow" ? "allow" : null
+}
+
 /** 규칙이 검사할 입력. 경로/명령/쿼리처럼 사용자가 지정한 값을 쓴다. */
 export function permissionPattern(tool: string, args: Record<string, unknown>): string {
   const text = (value: unknown): string | null => (typeof value === "string" ? value : null)

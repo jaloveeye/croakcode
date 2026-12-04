@@ -4,7 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import {
+  addApprovalRule,
   claimNonce,
+  clearApprovalRules,
   createHistoryStore,
   createStore,
   deleteHistory,
@@ -16,9 +18,11 @@ import {
   latestHistory,
   legacyMirrorFile,
   legacySessionFile,
+  listApprovalRules,
   listHistory,
   loadHistory,
   openDb,
+  removeApprovalRule,
   statsHistory,
 } from "./store"
 import type { Message } from "./chat"
@@ -287,6 +291,34 @@ describe("history store", () => {
     const exp = Date.now() + 60_000
     expect(claimNonce("nonce-once", exp)).toBe(true)
     expect(claimNonce("nonce-once", exp)).toBe(false)
+  })
+
+  test("승인 규칙은 프로젝트별로 저장·갱신·삭제한다", () => {
+    addApprovalRule(root, "read", "a.txt")
+    addApprovalRule(root, "shell", "bun test")
+    expect(listApprovalRules(root).map((rule) => [rule.permission, rule.pattern, rule.action])).toEqual([
+      ["read", "a.txt", "allow"],
+      ["shell", "bun test", "allow"],
+    ])
+
+    addApprovalRule(root, "read", "a.txt", "deny")
+    const updated = listApprovalRules(root)
+    expect(updated).toHaveLength(2)
+    expect(updated[0]?.action).toBe("deny")
+
+    expect(removeApprovalRule(root, updated[1]!.id)).toBe(true)
+    expect(listApprovalRules(root).map((rule) => rule.pattern)).toEqual(["a.txt"])
+    expect(clearApprovalRules(root)).toBe(1)
+    expect(listApprovalRules(root)).toEqual([])
+  })
+
+  test("승인 규칙은 다른 프로젝트에 적용되지 않는다", () => {
+    const other = join(root, "other")
+    mkdirSync(other, { recursive: true })
+    addApprovalRule(root, "read", "a.txt")
+    expect(listApprovalRules(other)).toEqual([])
+    expect(clearApprovalRules(other)).toBe(0)
+    expect(listApprovalRules(root)).toHaveLength(1)
   })
 
   test("run 저장소도 이력 목록과 재개 대상에 포함된다", () => {

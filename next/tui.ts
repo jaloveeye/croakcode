@@ -657,17 +657,28 @@ export function createTui(
     const items: DialogItem[] = [
       { label: "한 번 허용 (y)", value: "once", description: "이번 호출만 실행" },
     ]
-    if (request.allowAlways !== false) {
-      items.push({ label: "이 세션에서 항상 허용 (a)", value: "always", description: "같은 요청은 다시 묻지 않음" })
-    }
-    items.push({ label: "거부 (n)", value: "deny", description: "실행하지 않음" })
     const quick: Record<string, number> = { y: 0 }
-    if (request.allowAlways !== false) quick.a = 1
-    quick.n = items.length - 1
+    if (request.allowAlways !== false) {
+      quick.a = items.length
+      items.push({ label: "이 세션에서 항상 허용 (a)", value: "always", description: "같은 요청은 다시 묻지 않음" })
+      if (request.rule) {
+        quick.p = items.length
+        items.push({
+          label: "이 프로젝트에서 항상 허용 (p)",
+          value: "always-project",
+          description: "다음 세션에도 적용되는 승인 규칙으로 저장",
+        })
+      }
+    }
+    quick.n = items.length
+    items.push({ label: "거부 (n)", value: "deny", description: "실행하지 않음" })
     openDialog(
       request.title,
       items,
-      (item) => finishApproval(item.value === "always" ? "always" : item.value === "once" ? "once" : "deny"),
+      (item) => {
+        const value = item.value
+        finishApproval(value === "once" || value === "always" || value === "always-project" ? value : "deny")
+      },
       request.detail ?? request.patterns?.join(", "),
       () => finishApproval("deny"),
       items.length - 1,
@@ -808,6 +819,7 @@ export function createTui(
     { name: "login", summary: "croak-gate에 로그인한다" },
     { name: "logout", summary: "로그인 세션을 지운다" },
     { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
+    { name: "permissions", summary: "저장된 프로젝트 승인 규칙을 본다" },
     { name: "share", summary: "세션 공유를 요청한다" },
     { name: "unshare", summary: "세션 공유를 해제한다" },
   ]

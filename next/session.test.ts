@@ -11,6 +11,7 @@ import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
+import { addApprovalRule, listApprovalRules } from "./store"
 import {
   beginSessionRun,
   createTask,
@@ -2249,6 +2250,148 @@ describe("config permission", () => {
 
     expect(requests).toHaveLength(1)
     expect(bodies[2]?.messages.findLast((message) => message.role === "tool")?.content).toContain("항상 허용")
+  })
+
+  test("프로젝트 전체 허용은 새 세션에서도 같은 승인을 다시 묻지 않는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-project.txt"), "새 세션도 읽는다")
+    const bodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-project.txt" }) : textEvents("읽었다"),
+    )
+    const session = await openWith("approval-project", [], {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "always-project"
+      },
+    })
+
+    await session.handleLine("파일 읽어줘")
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.rule).toEqual({ permission: "read", patterns: ["approval-project.txt"] })
+    expect(listApprovalRules(root)).toContainEqual(
+      expect.objectContaining({
+        permission: "read",
+        pattern: "approval-project.txt",
+        action: "allow",
+      }),
+    )
+
+    const nextBodies: CapturedBody[] = []
+    const nextRequests: ApprovalRequest[] = []
+    const nextGate = permitScriptGate(nextBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-project.txt" }) : textEvents("새 세션에서 읽었다"),
+    )
+    const next = await openWith("approval-project-next", [], {
+      gate: nextGate,
+      approve: async (request) => {
+        nextRequests.push(request)
+        return "deny"
+      },
+    })
+
+    await next.handleLine("파일 읽어줘")
+
+    expect(nextRequests).toEqual([])
+    expect(nextBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "새 세션도 읽는다",
+    )
+  })
+
+  test("프로젝트 전체 허용은 셸 명령에도 새 세션까지 적용된다", async () => {
+    const requests: ApprovalRequest[] = []
+    const out: string[] = []
+    const gate = permitScriptGate([], () => {
+      throw new Error("셸 모드는 채팅을 호출하면 안 된다")
+    })
+    const session = await openWith("approval-shell-project", out, {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "always-project"
+      },
+    })
+
+    await session.handleLine("!bun -e \"console.log('project-shell')\"")
+
+    expect(out.join("")).toContain("project-shell")
+    expect(requests[0]?.rule).toEqual({
+      permission: "shell",
+      patterns: ["bun -e console.log('project-shell')"],
+    })
+    expect(listApprovalRules(root)).toContainEqual(
+      expect.objectContaining({ permission: "shell", pattern: "bun -e console.log('project-shell')" }),
+    )
+
+    const nextRequests: ApprovalRequest[] = []
+    const nextOut: string[] = []
+    const nextGate = permitScriptGate([], () => {
+      throw new Error("셸 모드는 채팅을 호출하면 안 된다")
+    })
+    const next = await openWith("approval-shell-project-next", nextOut, {
+      gate: nextGate,
+      approve: async (request) => {
+        nextRequests.push(request)
+        return "deny"
+      },
+    })
+
+    await next.handleLine("!bun -e \"console.log('project-shell')\"")
+
+    expect(nextRequests).toEqual([])
+    expect(nextOut.join("")).toContain("project-shell")
+  })
+
+  test("저장된 승인 allow 도 설정의 명시적 deny 를 덮지 않는다", async () => {
+    addApprovalRule(root, "write", "blocked-project.txt")
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: "deny" } }))
+    const bodies: CapturedBody[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("write", { filePath: "blocked-project.txt", content: "x" })
+        : textEvents("차단 완료"),
+    )
+    const session = await openWith("approval-config-deny", [], {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("파일 써줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "설정 권한이 write 도구를 금지한다",
+    )
+    expect(existsSync(join(root, "blocked-project.txt"))).toBe(false)
+  })
+
+  test("/permissions 는 프로젝트 승인 규칙을 보여주고 지운다", async () => {
+    addApprovalRule(root, "read", "a.txt")
+    addApprovalRule(root, "shell", "bun test")
+    const out: string[] = []
+    const session = await open("permissions-command", out)
+
+    await session.handleLine("/permissions")
+    expect(out.join("")).toContain("read a.txt (allow)")
+    expect(out.join("")).toContain("shell bun test (allow)")
+
+    const first = listApprovalRules(root)[0]!
+    out.length = 0
+    await session.handleLine(`/permissions remove ${first.id}`)
+    expect(out.join("")).toContain(`승인 규칙 #${first.id}를 지웠다`)
+    expect(listApprovalRules(root).map((rule) => rule.pattern)).toEqual(["bun test"])
+
+    out.length = 0
+    await session.handleLine("/permissions clear")
+    expect(out.join("")).toContain("프로젝트 승인 규칙 1개를 지웠다")
+    expect(listApprovalRules(root)).toEqual([])
   })
 
   test("permission allow 는 셸 허용목록 밖 명령도 승인 없이 실행한다", async () => {
