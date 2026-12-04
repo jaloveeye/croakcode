@@ -64,7 +64,7 @@ import {
 } from "./store"
 import { isThinkingMode } from "./thinking"
 import { loadTodos } from "./todo"
-import { getTask, listTaskAudit, listTasks, type TaskRecord } from "./tasks"
+import { getTask, getTaskRun, listTaskAudit, listTaskGrants, listTasks, type TaskRecord } from "./tasks"
 import { SessionError, startSession, type Session } from "./session"
 import { WEB_HTML } from "./web"
 
@@ -128,7 +128,13 @@ function taskSummary(task: TaskRecord) {
 }
 
 function taskDetail(task: TaskRecord) {
-  return { ...taskSummary(task), result: task.result, error: task.error }
+  return {
+    ...taskSummary(task),
+    result: task.result,
+    error: task.error,
+    run: getTaskRun(task.id),
+    grants: listTaskGrants(task.id),
+  }
 }
 
 function corsHeaders(origin: string | null, allowed: string[]): Record<string, string> {

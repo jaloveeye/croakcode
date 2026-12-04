@@ -345,9 +345,13 @@ describe("serve API", () => {
     expect(body.task).toMatchObject({ id: task.id, description: "원격 조사" })
     expect((body.task as Json).prompt).toBeUndefined()
     expect(body.audit).toHaveLength(1)
+    expect((body.task as Json).run).toMatchObject({ id: task.runId, taskId: task.id, status: "running" })
+    expect((body.task as Json).grants).toHaveLength(1)
     expect(body.audit[0]).toMatchObject({
       eventType: "permit.verified",
       principal: "explorer",
+      runId: task.runId,
+      grantId: task.grantId,
       permitNonce: "nonce-detail",
     })
     expect((body.audit[0] as Json).policyRevision).toMatch(/^[0-9a-f]{12}$/)

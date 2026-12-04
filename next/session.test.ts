@@ -11,7 +11,7 @@ import type { Message } from "./chat"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
-import { createTask, taskDeliverable } from "./tasks"
+import { createTask, finishTask, getTaskRun, listTaskAudit, listTaskGrants, recordTaskAudit, restartTask, taskDeliverable } from "./tasks"
 
 let root = ""
 let prevConfigDir: string | undefined
@@ -2708,6 +2708,7 @@ describe("task delegation", () => {
     for (let i = 0; i < 50 && session.tasks()[0]?.status === "running"; i += 1) await sleep(20)
 
     expect(session.tasks()[0]?.status).toBe("cancelled")
+    expect(getTaskRun(task!.id)?.status).toBe("cancelled")
     expect(session.transcript().join("\n")).toContain(`태스크 취소: ${task!.id}`)
     const view = session.taskView(task!.id) ?? ""
     expect(view).toContain("run.aborted")
@@ -2742,6 +2743,70 @@ describe("task delegation", () => {
       prompt: "결과를 내라",
     })
     expect(taskDeliverable(orphan.id, "ses_delegator")).toBe(false)
+  })
+
+  test("위임 run·grant를 발급하고 재개·종료 상태를 반영한다", () => {
+    const task = createTask({
+      parentSessionId: "ses_registry",
+      agent: "explorer",
+      description: "레지스트리",
+      prompt: "조사해",
+      depth: 1,
+    })
+    const run = getTaskRun(task.id)
+    expect(task.runId).toBe(run?.id)
+    expect(run).toMatchObject({
+      taskId: task.id,
+      principalId: "explorer",
+      sessionId: "ses_registry",
+      parentRunId: null,
+      grantId: task.grantId,
+      status: "running",
+    })
+    expect(run?.policyRevision).toMatch(/^[0-9a-f]{12}$/)
+
+    const grant = listTaskGrants(task.id)[0]
+    expect(grant).toMatchObject({
+      id: task.grantId,
+      delegatorPrincipalId: "human:local",
+      delegateePrincipalId: "explorer",
+      parentRunId: null,
+      childRunId: task.runId,
+      depth: 1,
+      status: "active",
+    })
+
+    recordTaskAudit({ eventType: "run.started", taskId: task.id, parentSessionId: "ses_registry" })
+    expect(listTaskAudit(task.id)[0]).toMatchObject({
+      runId: task.runId,
+      parentRunId: null,
+      grantId: task.grantId,
+    })
+
+    const child = createTask({
+      parentSessionId: "ses_registry",
+      parentTaskId: task.id,
+      agent: "general",
+      description: "중첩 레지스트리",
+      prompt: "이어서 조사해",
+      depth: 2,
+    })
+    const childRun = getTaskRun(child.id)
+    expect(childRun?.parentRunId).toBe(task.runId)
+    expect(listTaskGrants(child.id)[0]).toMatchObject({
+      delegatorPrincipalId: "explorer",
+      delegateePrincipalId: "general",
+      parentRunId: task.runId,
+      childRunId: child.runId,
+      depth: 2,
+    })
+
+    finishTask(task.id, "completed", { result: "끝" })
+    expect(getTaskRun(task.id)?.status).toBe("completed")
+    expect(listTaskGrants(task.id)[0]?.status).toBe("completed")
+    restartTask(task.id, { prompt: "다시", background: false, messages: null })
+    expect(getTaskRun(task.id)?.status).toBe("running")
+    expect(listTaskGrants(task.id)[0]?.status).toBe("active")
   })
 })
 

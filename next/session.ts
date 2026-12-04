@@ -92,7 +92,9 @@ import {
   createTask,
   finishTask,
   getTask,
+  getTaskRun,
   listTaskAudit,
+  listTaskGrants,
   listTasks,
   recordTaskAudit,
   restartTask,
@@ -2081,6 +2083,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       `시작: ${taskStamp(task.createdAt)} · 갱신: ${taskStamp(task.updatedAt)} · 종료: ${taskStamp(task.endedAt)}`,
     ]
     if (task.parentTaskId) lines.push(`상위 태스크: ${task.parentTaskId}`)
+    if (task.runId) {
+      const run = getTaskRun(task.id)
+      const grant = listTaskGrants(task.id)[0]
+      const facts = [
+        `run=${task.runId}`,
+        run?.parentRunId ? `상위 run=${run.parentRunId}` : "",
+        grant ? `grant=${grant.id}` : "",
+        grant ? `grant-depth=${grant.depth}` : "",
+        run?.policyRevision ? `policy=${run.policyRevision}` : "",
+      ].filter(Boolean)
+      lines.push(`실행: ${facts.join(" · ")}`)
+    }
     if (task.result) lines.push("", "결과:", task.result)
     if (task.error) lines.push("", "오류:", task.error)
     const audit = listTaskAudit(task.id)

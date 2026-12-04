@@ -41,13 +41,29 @@ export function openDb(): Database {
     "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, parent_task_id TEXT, agent TEXT NOT NULL, description TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL, background INTEGER NOT NULL DEFAULT 0, depth INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT, messages TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER)",
   )
   db.exec("CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks (parent_session_id, created_at)")
+  // 위임 run/grant 레지스트리. 태스크(위임) 하나에 실행 run과 권한 grant를 하나씩 발급한다.
+  // 하위 실행은 부모 세션 문맥에서 돌므로 session_id는 위임한 세션을 가리킨다.
   db.exec(
-    "CREATE TABLE IF NOT EXISTS task_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, task_id TEXT NOT NULL, parent_session_id TEXT NOT NULL, agent TEXT, tool TEXT, decision TEXT, error_code TEXT, principal TEXT, permit_nonce TEXT, policy_revision TEXT, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, principal_id TEXT NOT NULL, session_id TEXT NOT NULL, parent_run_id TEXT, grant_id TEXT, policy_revision TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER)",
+  )
+  db.exec("CREATE INDEX IF NOT EXISTS agent_runs_session_idx ON agent_runs (session_id, created_at)")
+  db.exec("CREATE INDEX IF NOT EXISTS agent_runs_parent_idx ON agent_runs (parent_run_id)")
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS delegation_grants (id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, delegator_principal_id TEXT NOT NULL, delegatee_principal_id TEXT NOT NULL, parent_run_id TEXT, child_run_id TEXT NOT NULL, depth INTEGER NOT NULL, policy_revision TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER)",
+  )
+  db.exec("CREATE INDEX IF NOT EXISTS delegation_grants_parent_idx ON delegation_grants (parent_run_id)")
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS task_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, task_id TEXT NOT NULL, parent_session_id TEXT NOT NULL, agent TEXT, tool TEXT, decision TEXT, error_code TEXT, principal TEXT, permit_nonce TEXT, policy_revision TEXT, run_id TEXT, parent_run_id TEXT, grant_id TEXT, created_at INTEGER NOT NULL)",
   )
   db.exec("CREATE INDEX IF NOT EXISTS task_audit_task_idx ON task_audit (task_id, id)")
+  ensureColumn(db, "tasks", "run_id", "run_id TEXT")
+  ensureColumn(db, "tasks", "grant_id", "grant_id TEXT")
   ensureColumn(db, "task_audit", "principal", "principal TEXT")
   ensureColumn(db, "task_audit", "permit_nonce", "permit_nonce TEXT")
   ensureColumn(db, "task_audit", "policy_revision", "policy_revision TEXT")
+  ensureColumn(db, "task_audit", "run_id", "run_id TEXT")
+  ensureColumn(db, "task_audit", "parent_run_id", "parent_run_id TEXT")
+  ensureColumn(db, "task_audit", "grant_id", "grant_id TEXT")
   ensureColumn(db, "sessions", "kind", "kind TEXT NOT NULL DEFAULT 'run'")
   ensureColumn(db, "sessions", "cwd", "cwd TEXT")
   ensureColumn(db, "sessions", "created_at", "created_at INTEGER NOT NULL DEFAULT 0")
