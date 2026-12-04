@@ -88,6 +88,21 @@ function openLegacyDb(): Database | null {
   return null
 }
 
+/** 게이트 permit nonce를 원자적으로 한 번만 허용한다. 만료된 행은 함께 정리한다. */
+export function claimNonce(value: string, exp: number): boolean {
+  const db = openDb()
+  try {
+    db.query("DELETE FROM nonces WHERE exp < ?").run(Date.now() - 30_000)
+    return db.query("INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)").run(value, exp).changes === 1
+  } finally {
+    try {
+      db.close()
+    } catch {
+      // 닫기 실패는 무시한다
+    }
+  }
+}
+
 export type Store = {
   sessionId: string
   persist(body: Message): void

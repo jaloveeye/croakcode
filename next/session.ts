@@ -87,7 +87,7 @@ import { commandArguments, discoverCommands, expandCommand, type Command } from 
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask } from "./question"
-import { loadHistory, listHistory } from "./store"
+import { claimNonce, loadHistory, listHistory } from "./store"
 import {
   createTask,
   finishTask,
@@ -1626,7 +1626,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (offset !== undefined) permitArgs.offset = offset
     if (limit !== undefined) permitArgs.limit = limit
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", permitArgs, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", permitArgs, claimNonce)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1660,7 +1660,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", { filePath, content }, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", { filePath, content }, claimNonce)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1699,7 +1699,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const pid = `apr_${randomUUID()}`
     const args = { filePath, oldString, newString, replaceAll: replaceAll === true }
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", args, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", args, claimNonce)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1758,7 +1758,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", permitArgs, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", permitArgs, claimNonce)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1787,7 +1787,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern, include }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", permitArgs, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", permitArgs, claimNonce)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1912,7 +1912,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", { command, args }, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", { command, args }, claimNonce)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }
@@ -1944,7 +1944,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", { patchText: rawPatch }, () => true)
+      await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", { patchText: rawPatch }, claimNonce)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
     }

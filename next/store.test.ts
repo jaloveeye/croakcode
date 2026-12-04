@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import {
+  claimNonce,
   createHistoryStore,
   createStore,
   deleteHistory,
@@ -280,6 +281,12 @@ describe("history store", () => {
     expect(overridden.agent).toBe("tester")
     expect(loadHistory(overridden.id)?.agent).toBe("tester")
     expect(loadHistory(id)?.agent).toBe("explorer")
+  })
+
+  test("permit nonce는 한 번만 사용할 수 있다", () => {
+    const exp = Date.now() + 60_000
+    expect(claimNonce("nonce-once", exp)).toBe(true)
+    expect(claimNonce("nonce-once", exp)).toBe(false)
   })
 
   test("run 저장소도 이력 목록과 재개 대상에 포함된다", () => {

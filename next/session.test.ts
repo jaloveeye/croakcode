@@ -943,6 +943,28 @@ describe("read", () => {
     expect(whole).toBe("one\ntwo\nthree\nfour\n")
   })
 
+  test("같은 permit nonce는 두 번째 도구 실행에서 거부된다", async () => {
+    writeFileSync(join(root, "nonce.txt"), "한 번만")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(
+      bodies,
+      (body, index) => {
+        if (index === 0) return tool("read", { filePath: "nonce.txt" })
+        if (index === 1) return tool("read", { filePath: "nonce.txt" })
+        return textEvents("끝")
+      },
+      randomUUID(),
+    )
+    const session = await openWith("read-nonce", [], { gate })
+
+    await session.handleLine("읽어")
+    expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content).toContain("한 번만")
+
+    await session.handleLine("다시 읽어")
+    const replay = bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content
+    expect(replay).toContain("permit_replayed")
+  })
+
   test("offset 이 2000 을 넘어도 permit 을 통과한다", async () => {
     writeFileSync(join(root, "lines.txt"), "one\ntwo\n")
     const bodies: CapturedBody[] = []
@@ -1588,6 +1610,7 @@ function withModelList(gate: Gate, models: unknown[], fail = false): Gate {
 function permitScriptGate(
   bodies: CapturedBody[],
   handler: (body: CapturedBody, index: number) => unknown[],
+  nonce?: string,
 ): Gate {
   const chat = scriptGate(bodies, handler)
   const keys = generateKeyPairSync("ed25519")
@@ -1605,7 +1628,7 @@ function permitScriptGate(
             rid: body.rid,
             tool: body.tool,
             args: body.args,
-            nonce: randomUUID(),
+            nonce: nonce ?? randomUUID(),
             iat: now,
             exp: now + 60_000,
             rev: 0,
