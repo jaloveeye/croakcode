@@ -60,6 +60,30 @@ function tokens(access: string, refresh: string): Response {
   })
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function waitFor(check: () => boolean, timeout = 2_000): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    if (check()) return
+    await sleep(20)
+  }
+  throw new Error("조건이 시간 안에 만족되지 않았다")
+}
+
+function rawPublicKey(pair: ReturnType<typeof generateKeyPairSync>): string {
+  return pair.publicKey.export({ format: "der", type: "spki" }).subarray(12).toString("base64")
+}
+
+function sse(reply: string): Response {
+  const events = [
+    { choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+  ]
+  const body = events.map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`).join("") + "data: [DONE]\r\n\r\n"
+  return new Response(body, { headers: { "content-type": "text/event-stream" } })
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "croak-auth-"))
   calls.length = 0
@@ -150,6 +174,62 @@ describe("auth session", () => {
     expect(auth.load()).toBeNull()
   })
 
+  test("a stale refresh 401 does not clear a newer login", async () => {
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    start(async (request, body, url) => {
+      if (url.pathname === "/auth/token" && body.grant_type === "refresh_token") {
+        await blocked
+        return json({ error: "invalid_grant", message: "revoked" }, 401)
+      }
+      return json({})
+    })
+    writeSession({ access_token: "old-access", access_expires_at: iso(-1000), refresh_token: "old-refresh" })
+    const pending = auth.accessToken()
+    await waitFor(() => calls.some((call) => call.path === "/auth/token"))
+
+    writeSession({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      execution_permits: { required: true, public_key: rawPublicKey(generateKeyPairSync("ed25519")) },
+    })
+    release()
+
+    expect(await pending).toBeNull()
+    expect(auth.load()?.access_token).toBe("new-access")
+    expect(await auth.accessToken()).toBe("new-access")
+  })
+
+  test("an in-flight refresh does not overwrite a newer login", async () => {
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    start(async (request, body, url) => {
+      if (url.pathname === "/auth/token" && body.grant_type === "refresh_token") {
+        await blocked
+        return tokens("refreshed-old-access", "rotated-old-refresh")
+      }
+      return json({})
+    })
+    writeSession({ access_token: "old-access", access_expires_at: iso(-1000), refresh_token: "old-refresh" })
+    const pending = auth.accessToken()
+    await waitFor(() => calls.some((call) => call.path === "/auth/token"))
+
+    writeSession({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      execution_permits: { required: true, public_key: rawPublicKey(generateKeyPairSync("ed25519")) },
+    })
+    release()
+
+    expect(await pending).toBe("new-access")
+    expect(auth.load()?.access_token).toBe("new-access")
+    expect(auth.load()?.refresh_token).toBe("new-refresh")
+  })
+
   test("unreachable refresh keeps a still-valid access token, then gives up at expiry", async () => {
     start(() => json({}))
     process.env.CROAK_AUTH_URL = "http://127.0.0.1:1"
@@ -202,6 +282,38 @@ describe("gate token refresh", () => {
     expect(response.ok).toBe(true)
     const permit = calls.find((call) => call.path === "/v1/execution-permits")
     expect(permit?.authorization).toBe("Bearer fresh-token")
+  })
+
+  test("a cached gate picks up a login made by another process", async () => {
+    start((request, body, url) => {
+      if (url.pathname === "/v1/execution-permits") return json({ token: "permit" })
+      return json({})
+    })
+    const firstKey = generateKeyPairSync("ed25519")
+    const secondKey = generateKeyPairSync("ed25519")
+    writeSession({
+      access_token: "old-token",
+      execution_permits: { required: true, public_key: rawPublicKey(firstKey) },
+    })
+    const gate = openGate()
+    expect(gate.publicKey.export({ format: "der", type: "spki" }).subarray(12).toString("base64")).toBe(
+      rawPublicKey(firstKey),
+    )
+
+    // 다른 프로세스가 로그아웃한 뒤 새 계정 세션(새 permit 키)으로 로그인한 상황.
+    auth.clear()
+    writeSession({
+      access_token: "new-token",
+      execution_permits: { required: true, public_key: rawPublicKey(secondKey) },
+    })
+
+    expect(gate.publicKey.export({ format: "der", type: "spki" }).subarray(12).toString("base64")).toBe(
+      rawPublicKey(secondKey),
+    )
+    const response = await gate.post("/v1/execution-permits", { sid: "s1" }, { sid: "s1", rid: "r1" }, 5000)
+    expect(response.ok).toBe(true)
+    const permit = calls.find((call) => call.path === "/v1/execution-permits")
+    expect(permit?.authorization).toBe("Bearer new-token")
   })
 })
 
@@ -265,6 +377,46 @@ describe("session auth commands", () => {
       await session.handleLine("/logout")
       expect(sink.join("\n")).toContain("로그아웃했다")
       expect(auth.load()).toBeNull()
+    } finally {
+      await session.interrupt()
+    }
+  })
+
+  test("a running session uses a login made by another process", async () => {
+    start((request, body, url) => {
+      if (url.pathname === "/v1/chat/completions") return sse("응답")
+      return json({})
+    })
+    writeSession({
+      access_token: "old-token",
+      execution_permits: { required: true, public_key: rawPublicKey(generateKeyPairSync("ed25519")) },
+    })
+    const sink: string[] = []
+    const input = new PassThrough()
+    const session = await startSession({
+      name: "propagation-test",
+      cwd: root,
+      input: input as unknown as NodeJS.ReadableStream,
+      output: output(sink),
+    })
+    try {
+      await session.handleLine("첫 질문")
+      expect(calls.filter((call) => call.path === "/v1/chat/completions").at(-1)?.authorization).toBe(
+        "Bearer old-token",
+      )
+
+      // 다른 프로세스가 로그아웃한 뒤 새 세션으로 로그인한 상황.
+      auth.clear()
+      writeSession({
+        access_token: "new-token",
+        execution_permits: { required: true, public_key: rawPublicKey(generateKeyPairSync("ed25519")) },
+      })
+
+      await session.handleLine("두 번째 질문")
+      expect(sink.join("")).toContain("응답")
+      expect(calls.filter((call) => call.path === "/v1/chat/completions").at(-1)?.authorization).toBe(
+        "Bearer new-token",
+      )
     } finally {
       await session.interrupt()
     }
