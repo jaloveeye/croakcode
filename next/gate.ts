@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, verify as verifySignature, type KeyObject } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { accessToken, configDir, load as loadAuthSession, type AuthSession } from "./auth"
+import { accessToken, configDir, load as loadAuthSession, sessionRevision, type AuthSession } from "./auth"
 import { mergePluginHeaders } from "./plugins"
 
 const CLIENT_VERSION = "0.1.0"
@@ -183,39 +183,58 @@ function routeUrl(origin: URL, route: string): string {
   return new URL(route, origin).toString()
 }
 
+type GateState = {
+  origin: URL
+  publicKey: KeyObject
+  ca?: string
+  revision: string | null
+}
+
 export function openGate(): Gate {
-  const config = loadConfig()
-  const session = loadSession()
-  const configuredRaw = config.CROAK_AUTH_URL
-  if (!isString(configuredRaw)) throw new Error("permit_unavailable: CROAK_AUTH_URL is not configured")
-  const configured = parseOrigin(configuredRaw)
-  const origin = parseOrigin(session.auth_url)
-  if (!sameOrigin(configured, origin)) throw new Error("permit_unavailable: auth URL conflicts with session")
+  const readState = (): GateState => {
+    const revision = sessionRevision()
+    const config = loadConfig()
+    const session = loadSession()
+    const configuredRaw = config.CROAK_AUTH_URL
+    if (!isString(configuredRaw)) throw new Error("permit_unavailable: CROAK_AUTH_URL is not configured")
+    const configured = parseOrigin(configuredRaw)
+    const origin = parseOrigin(session.auth_url)
+    if (!sameOrigin(configured, origin)) throw new Error("permit_unavailable: auth URL conflicts with session")
 
-  const permitUrlRaw = config.CROAKCODE_GATE_PERMIT_URL
-  if (isString(permitUrlRaw)) {
-    let permitUrl: URL
-    try {
-      permitUrl = new URL(permitUrlRaw)
-    } catch {
-      throw new Error("permit_unavailable: permit URL is invalid")
+    const permitUrlRaw = config.CROAKCODE_GATE_PERMIT_URL
+    if (isString(permitUrlRaw)) {
+      let permitUrl: URL
+      try {
+        permitUrl = new URL(permitUrlRaw)
+      } catch {
+        throw new Error("permit_unavailable: permit URL is invalid")
+      }
+      if (!sameOrigin(permitUrl, origin)) throw new Error("permit_unavailable: permit URL conflicts with auth origin")
     }
-    if (!sameOrigin(permitUrl, origin)) throw new Error("permit_unavailable: permit URL conflicts with auth origin")
+
+    const providerRaw = config.LITELLM_BASE_URL
+    if (isString(providerRaw)) {
+      let providerUrl: URL
+      try {
+        providerUrl = new URL(providerRaw)
+      } catch {
+        throw new Error("permit_unavailable: provider URL is invalid")
+      }
+      if (!sameOrigin(providerUrl, origin)) {
+        throw new Error("permit_unavailable: provider URL conflicts with auth origin")
+      }
+    }
+
+    return { origin, publicKey: loadPublicKey(config, session), ca: resolveCa(config), revision }
   }
 
-  const providerRaw = config.LITELLM_BASE_URL
-  if (isString(providerRaw)) {
-    let providerUrl: URL
-    try {
-      providerUrl = new URL(providerRaw)
-    } catch {
-      throw new Error("permit_unavailable: provider URL is invalid")
-    }
-    if (!sameOrigin(providerUrl, origin)) throw new Error("permit_unavailable: provider URL conflicts with auth origin")
+  let state = readState()
+  // 다른 프로세스가 로그인·로그아웃하면 세션 파일 지문이 바뀐다.
+  // 캐시한 게이트가 옛 origin/permit 키를 계속 쓰지 않도록 요청 시점에 다시 읽는다.
+  const refreshState = (): void => {
+    const revision = sessionRevision()
+    if (revision !== state.revision) state = readState()
   }
-
-  const publicKey = loadPublicKey(config, session)
-  const ca = resolveCa(config)
 
   // 요청마다 토큰을 읽어 만료가 가까우면 갱신한다(장시간 세션 대응).
   const freshToken = async (): Promise<string> => {
@@ -237,8 +256,9 @@ export function openGate(): Gate {
     headers?: Record<string, string>,
     signal?: AbortSignal,
   ): Promise<Response> => {
-    const url = routeUrl(origin, route)
+    refreshState()
     const token = await freshToken()
+    const url = routeUrl(state.origin, route)
     const values: Record<string, string> = {
       authorization: `Bearer ${token}`,
       "content-type": "application/json",
@@ -255,13 +275,14 @@ export function openGate(): Gate {
       redirect: "error",
       signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
     }
-    if (ca) init.tls = { ca }
+    if (state.ca) init.tls = { ca: state.ca }
     return await fetch(url, init as RequestInit)
   }
 
   const get = async (route: string, timeoutMs: number): Promise<Response> => {
-    const url = routeUrl(origin, route)
+    refreshState()
     const token = await freshToken()
+    const url = routeUrl(state.origin, route)
     const init: RequestInit & { tls?: { ca?: string } } = {
       method: "GET",
       headers: {
@@ -272,11 +293,18 @@ export function openGate(): Gate {
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     }
-    if (ca) init.tls = { ca }
+    if (state.ca) init.tls = { ca: state.ca }
     return await fetch(url, init as RequestInit)
   }
 
-  return { post, get, publicKey }
+  return {
+    post,
+    get,
+    get publicKey() {
+      refreshState()
+      return state.publicKey
+    },
+  }
 }
 
 function fromB64url(value: string): Buffer {

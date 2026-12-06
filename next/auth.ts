@@ -109,6 +109,28 @@ export function clear(): void {
   rmSync(sessionFile(), { force: true })
 }
 
+/**
+ * 저장된 세션 내용의 지문. 게이트처럼 세션을 캐시하는 쪽이 다른 프로세스의
+ * 로그인·로그아웃·토큰 갱신을 감지하는 데 쓴다.
+ */
+export function sessionRevision(): string | null {
+  try {
+    return createHash("sha256").update(readFileSync(sessionFile())).digest("hex")
+  } catch {
+    return null
+  }
+}
+
+function credentialKey(session: AuthSession): string {
+  return `${session.access_token}\n${session.refresh_token ?? ""}`
+}
+
+/** 실패한 갱신의 대상이 아직 현재 세션일 때만 지운다. 새 로그인을 지우지 않는다. */
+function clearIfUnchanged(failed: AuthSession): void {
+  const current = load()
+  if (current && credentialKey(current) === credentialKey(failed)) clear()
+}
+
 /** TUI와 서버가 동시에 갱신하지 않도록 하는 프로세스 간 잠금. */
 async function withLock<T>(fn: () => Promise<T>): Promise<T> {
   mkdirSync(configDir(), { recursive: true, mode: 0o700 })
@@ -209,7 +231,10 @@ export async function exchange(code: string, verifier: string): Promise<AuthSess
     body: { grant_type: "authorization_code", code: code.trim(), code_verifier: verifier },
   })
   const session = fromTokens(tokens)
-  save(session)
+  // 다른 프로세스의 토큰 갱신과 겹쳐도 새 로그인이 마지막에 남게 한다.
+  await withLock(async () => {
+    save(session)
+  })
   return session
 }
 
@@ -221,7 +246,7 @@ export async function accessToken(now = Date.now()): Promise<string | null> {
   let session = load()
   if (!session) return null
   if (expired(session.session_expires_at, now)) {
-    clear()
+    clearIfUnchanged(session)
     return null
   }
   if (!expired(session.access_expires_at, now, REFRESH_EARLY_MS)) return session.access_token
@@ -237,11 +262,21 @@ export async function accessToken(now = Date.now()): Promise<string | null> {
         body: { grant_type: "refresh_token", refresh_token: session.refresh_token },
       })
       const next = fromTokens(tokens)
+      // 갱신 중에 다른 프로세스가 로그인/갱신했다면 그쪽 세션을 보존한다.
+      const current = load()
+      if (!current) return null
+      if (credentialKey(current) !== credentialKey(session)) {
+        if (expired(current.session_expires_at, now)) {
+          clearIfUnchanged(current)
+          return null
+        }
+        return current.access_token
+      }
       save(next)
       return next.access_token
     } catch (error) {
       if (error instanceof AuthError && error.status === 401) {
-        clear() // 서버가 세션을 끝냈다(로그아웃·일요일·잠금·폐기)
+        clearIfUnchanged(session) // 서버가 세션을 끝냈다(로그아웃·일요일·잠금·폐기)
         return null
       }
       // 서버에 닿지 않으면 진짜 만료 전까지는 기존 토큰을 쓴다.

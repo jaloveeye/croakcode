@@ -48,11 +48,11 @@
 
 | 항목 | 값 |
 |---|---|
-| 기준일 | 2026-12-04 |
-| 기준 커밋 | `cfb7086` + working tree(TUI `/fork`·마크다운 표) |
+| 기준일 | 2026-12-07 |
+| 기준 커밋 | `1bb89d2` + working tree(세션 간 로그인 전파) |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 736 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
-| 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-04 재실행) |
+| `next` 테스트 기록 | 740 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행) |
+| 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-07 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
 
@@ -215,7 +215,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| gate 로그인/로그아웃/whoami | 있음 | PKCE, 토큰 자동 갱신 | 부분~동등 | gate 한정 |
+| gate 로그인/로그아웃/whoami | 있음 | PKCE, 토큰 자동 갱신, 세션 파일 변경을 감지해 실행 중 세션에도 재로그인 전파 | 부분~동등 | gate 한정 |
 | 다중 공급자 인증 | 있음 | `/auth` API로 API/OAuth/well-known 자격 증명을 저장·삭제하지만 모델 라우팅은 게이트 단일 공급자 범위 고정 | 의도적 | 임의 공급자 모델 호출·공급자별 설정 없음 |
 | 정책(전역/세션 deny, 패턴) | 있음 | `deny`, `sessions[*]`, `prefix*`, `/agent-perm` | 부분~동등 | 세부 규칙 차이 |
 | 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 전용 승인 대화상자 뒤 permit, 세션·프로젝트·워크스페이스·전역 한정 항상 허용 지원 | 부분~동등 | deny 규칙 편집 UI 없음 |
@@ -248,7 +248,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 179 pass / 0 fail | next 736 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-04 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
+| 테스트 | 루트 179 pass / 0 fail | next 740 pass / 0 fail, 루트 179 pass / 0 fail, e2e TUI 통과 (2026-12-07 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
 | 소스 결합 | — | 없음. `next/templates/`의 내장 명령 템플릿 사용 | 동등 | 배포 바이너리 교체는 별도 |
 
 `next/`는 런타임과 소스 모두 독립적이다. `next/commands.ts`의 내장 `init`/`review` 템플릿은
@@ -336,6 +336,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-07 | auth-session-propagation | 같은 PC의 여러 세션/프로세스가 `session.json` 하나를 공유할 때, 한쪽에서 다시 로그인하면 실행 중인 다른 세션도 새 토큰·permit 키를 쓴다. `sessionRevision()` 지문으로 캐시한 게이트가 로그인·로그아웃을 감지해 origin/publicKey/CA를 다시 읽고, 토큰 갱신 중 새 로그인이 저장되면 이전 refresh의 401이 새 세션을 지우거나 성공 응답이 덮어쓰지 않는다. `exchange()` 저장도 같은 파일 잠금으로 직렬화한다(`next/auth.ts`, `next/gate.ts`, `next/auth.test.ts`) | `bun run test:next` 740 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 다른 세션 로그인 전파·캐시 게이트 재로드·이전 refresh 401/성공 응답이 새 로그인을 보존하는 회귀 테스트 통과 |
 | 2026-12-04 | tui-fork-table | TUI 메시지 포크와 마크다운 표 렌더링을 추가한다. `/fork [메시지 번호]`는 현재 이력을 그 지점까지 새 세션 id로 복제해 `parent_id`를 남기고, TUI/REPL 호스트는 새 이력 저장소와 세션을 다시 띄운다. 마크다운 표는 셀을 `│`로 이어 렌더링하고 구분선 다음 행을 헤더로 강조하며 표 구분선은 `─`로 표시한다(`next/session.ts`, `next/cli.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 736 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `/fork` 복제·호스트 알림과 표 셀/헤더 렌더링 테스트 통과 |
 | 2026-12-04 | croak-hardening | `/croak` 영속·재시도·원격 답변: 요청·대상 상태를 세션 이름별 파일에 원자적으로 저장하고 시작 시 미완료 대상을 오류로 복구하며 `/rename`을 따라 옮긴다. 응답 75초 제한과 `/croak retry`(실패 대상만 재전송)를 추가하고, `POST /session/:id/croak`가 활성 세션이면 busy, 아니면 저장 이력으로 도구 없는 답변을 만들며 attach가 로컬 받은편지함 질문을 이 API로 답한다(`next/croak.ts`, `next/session.ts`, `next/server.ts`, `next/attach.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 734 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, croak 재시작/rename 영속·retry·원격 답변 API·attach 받은편지함·TUI view 테스트 통과 |
 | 2026-12-04 | croak-broadcast | `/croak` 세션 브로드캐스트: 살아 있는 다른 로컬 세션에 질문을 보내고 각 세션이 도구 없이 현재 맥락으로 자동 답변한다. peer 메시지에 `kind`/`requestID`를 실어 요청·응답을 연결하고, `/croak view`·`cancel`·`on|off`·`clear`와 TUI 명령 팔레트 항목을 추가한다. 자동 응답은 동시에 하나만 실행하며 busy/시간 초과/오류/수신 거부를 요청자에게 답하고, 질문은 32,000자로 제한한다(`next/peers.ts`, `next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 729 pass / 0 fail, `bun run build:next` 통과, `/croak` 브로드캐스트·자동 답변 수집·`/croak view`·`/croak off`·수신 거부·대상/상태 표시 테스트 통과 |
