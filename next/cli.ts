@@ -36,6 +36,7 @@ import { loadConfig } from "./config"
 import { DEFAULT_MODEL, listModels } from "./models"
 import { createTui, type Status } from "./tui"
 import { loadTuiConfig } from "./tui-config"
+import { loadTuiPlugins, type TuiPluginToast } from "./tui-plugins"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
 import { assertPublicDns, parseUrl, WebFetchError } from "./webfetch"
@@ -3354,6 +3355,22 @@ type LaunchOptions = {
 
 type LaunchOutcome = { project: string } | { fork: LoadedHistory }
 
+/** TUI 플러그인을 로드하고 로드 중 발생한 토스트·오류를 TUI 로그로 흘린다. */
+async function startTuiPlugins(write: (line: string) => void, permissionMode?: () => string) {
+  const early: TuiPluginToast[] = []
+  const plugins = await loadTuiPlugins({ toast: (toast) => early.push(toast), permissionMode })
+  for (const toast of early) {
+    write(`(플러그인) ${toast.title ? `${toast.title}: ` : ""}${toast.message}`)
+  }
+  for (const error of plugins.errors) write(`(플러그인 오류) ${error.file}: ${error.message}`)
+  for (const skip of plugins.skipped) {
+    if (skip.reason === "untrusted") {
+      write(`(플러그인 건너뜀) ${skip.file}: 프로젝트 TUI 플러그인은 CROAKCODE_TRUST_PROJECT_PLUGINS=1 일 때만 로드한다`)
+    }
+  }
+  return plugins
+}
+
 async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome | null> {
   let switched: string | null = null
   let forked: LoadedHistory | null = null
@@ -3399,6 +3416,11 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
     return forked ? { fork: forked } : switched ? { project: switched } : null
   }
 
+  const pluginNotices: string[] = []
+  const tuiPlugins = await startTuiPlugins(
+    (line) => pluginNotices.push(line),
+    () => (options.approveShell ? "auto" : "ask"),
+  )
   const tui = createTui(
     process.stdin,
     process.stdout,
@@ -3410,12 +3432,13 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
       todos: { done: 0, total: 0 },
       model: options.model ?? DEFAULT_MODEL,
     },
-    { config: loadTuiConfig() },
+    { config: loadTuiConfig(), plugins: tuiPlugins },
   )
   // 상태줄의 피어 수는 주기적으로 레지스트리에서 다시 센다.
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))
   const session = await startSession({ ...common, tui, approve: (request) => tui.approve(request) })
   tui.start(session)
+  for (const line of pluginNotices) tui.writeLine(line)
   // 첫 프롬프트는 TUI가 입력 처리를 시작한 뒤 보낸다.
   if (options.prompt) void session.handleLine(options.prompt)
   const shutdown = () => {
@@ -3993,12 +4016,19 @@ async function commandAttach(argv: string[]): Promise<void> {
     return
   }
 
-  const tui = createTui(process.stdin, process.stdout, {
-    name: "attach",
-    inbound: "remote",
-    activity: "idle",
-    peers: 0,
-  })
+  const pluginNotices: string[] = []
+  const tuiPlugins = await startTuiPlugins((line) => pluginNotices.push(line))
+  const tui = createTui(
+    process.stdin,
+    process.stdout,
+    {
+      name: "attach",
+      inbound: "remote",
+      activity: "idle",
+      peers: 0,
+    },
+    { plugins: tuiPlugins },
+  )
   let started = false
   let pendingStatus: Partial<Status> | null = null
   const remote = await createRemoteSession({
@@ -4018,6 +4048,7 @@ async function commandAttach(argv: string[]): Promise<void> {
   })
   tui.start(remote)
   started = true
+  for (const line of pluginNotices) tui.writeLine(line)
   if (pendingStatus) tui.setStatus(pendingStatus)
   void remote.loadHistory().catch((error: unknown) => {
     tui.writeLine(`(오류) ${safeErrorReason(error)}`)

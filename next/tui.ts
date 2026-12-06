@@ -4,7 +4,13 @@ import { randomUUID } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { TokenUsage } from "./chat"
-import type { ApprovalDecision, ApprovalRequest, Session, SessionChoiceKind } from "./session"
+import {
+  SESSION_SLASH_COMMANDS,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type Session,
+  type SessionChoiceKind,
+} from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
 import { dataDir } from "./paths"
 import { findFiles } from "./scan"
@@ -23,6 +29,7 @@ import {
   type Theme,
   type TuiConfig,
 } from "./tui-config"
+import { tuiCommandMatch, tuiSlotLines, type LoadedTuiPlugins } from "./tui-plugins"
 
 const ESC = "\x1b["
 const ALT_ON = `${ESC}?1049h`
@@ -126,6 +133,8 @@ export type TuiOptions = {
   listFiles?: () => string[]
   /** 색상 출력 강제 여부. 없으면 TTY/NO_COLOR 로 판단한다. */
   color?: boolean
+  /** `tui.json` plugin 배열에서 로드한 TUI 플러그인. */
+  plugins?: LoadedTuiPlugins
 }
 
 /** OSC 52 와 플랫폼 클립보드 도구를 함께 시도한다. 실패해도 TUI 는 계속 동작한다. */
@@ -221,6 +230,10 @@ export function createTui(
   const stashFile = options.stashFile ?? join(dataDir(), "prompt-stash.jsonl")
   const readClipboard = options.readClipboard ?? readClipboardImage
   const config = options.config ?? loadTuiConfig()
+  const plugins = options.plugins
+  // 줄 기반 TUI에는 반응형 슬롯이 없다. JSX 슬롯을 매 프레임 호출해
+  // 시그널/이펙트를 새로 만들지 않도록 세션마다 한 번만 평가해 둔다.
+  const pluginSlotCache = new Map<string, string[]>()
   const theme = resolveTheme(config.theme, config.colors, config.themes)
   const keybinds = config.keybinds
   const agentCycle = config.agentCycle !== false
@@ -381,6 +394,17 @@ export function createTui(
           .join(" ")
         lines.push({ text: `${entry.file}${counts ? ` ${counts}` : ""}`, muted: true })
       }
+    }
+    const slotKey = s.sessionId ?? ""
+    let pluginLines = pluginSlotCache.get(slotKey)
+    if (!pluginLines) {
+      pluginLines = tuiSlotLines(plugins?.slots ?? [], "sidebar_content", { session_id: s.sessionId })
+      pluginSlotCache.set(slotKey, pluginLines)
+    }
+    if (pluginLines.length > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "Plugins", bold: true })
+      for (const line of pluginLines) lines.push({ text: line, muted: true })
     }
     return lines
   }
@@ -1016,6 +1040,19 @@ export function createTui(
       else copySessionTranscript()
       return
     }
+    // TUI 플러그인 슬래시 명령은 세션 명령보다 먼저 처리한다. 다만 세션이 직접
+    // 처리하는 이름(/login, /whoami 등)은 플러그인이 가로채지 않는다. 플러그인의
+    // JSX 다이얼로그를 줄 기반 TUI에서 그릴 수 없어 세션 구현이 더 완전하다.
+    const plugin = tuiCommandMatch(plugins?.commands ?? [], command)
+    if (plugin && !SESSION_SLASH_COMMANDS.has(plugin.command.slashName ?? "")) {
+      Promise.resolve()
+        .then(() => plugin.command.run(plugin.args))
+        .catch((error: unknown) => {
+          const name = plugin.command.slashName ?? plugin.command.name ?? "command"
+          addLog(`(플러그인 오류) /${name}: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      return
+    }
     void state.session.handleLine(line)
   }
 
@@ -1639,6 +1676,7 @@ export function createTui(
   const close = () => {
     if (state.closed) return
     state.closed = true
+    void plugins?.dispose?.()
     cancelApprovals()
     if (frame) clearTimeout(frame)
     if (refresh) clearInterval(refresh)

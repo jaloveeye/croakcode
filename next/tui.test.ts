@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
 import { createTui } from "./tui"
 import { defaultKeybinds, resolveTheme, type TuiConfig } from "./tui-config"
+import type { LoadedTuiPlugins } from "./tui-plugins"
 import type { Session, SessionChoiceKind, SessionChoices } from "./session"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -94,6 +95,7 @@ function harness(
     listFiles?: () => string[]
     choices?: Partial<Record<SessionChoiceKind, SessionChoices>>
     color?: boolean
+    plugins?: LoadedTuiPlugins
     width?: number
     height?: number
   } = {},
@@ -116,6 +118,7 @@ function harness(
       listFiles: options.listFiles,
       color: options.color,
       config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
+      plugins: options.plugins,
     },
   )
   const session = fakeSession()
@@ -1294,5 +1297,84 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.frame()).toContain("명령 팔레트")
     expect(open.frame()).toContain("/model — 모델과 추론 수준")
+  })
+})
+
+describe("tui 플러그인", () => {
+  const plugins = (calls: string[]): LoadedTuiPlugins => ({
+    commands: [
+      {
+        name: "demo.ping",
+        slashName: "ping",
+        run: (args: string) => {
+          calls.push(args)
+        },
+      },
+    ],
+    slots: [{ order: 0, slots: { sidebar_content: () => ["플러그인 슬롯 내용"] } }],
+    files: ["demo.mjs"],
+    errors: [],
+    skipped: [],
+    dispose: async () => {},
+  })
+
+  test("슬래시 명령은 세션이 아니라 플러그인이 처리한다", async () => {
+    const calls: string[] = []
+    open = harness({ plugins: plugins(calls) })
+    open.send("/ping hello\r")
+    await sleep(20)
+    expect(calls).toEqual(["hello"])
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("세션이 처리하는 이름은 플러그인이 가로채지 않는다", async () => {
+    const calls: string[] = []
+    open = harness({
+      plugins: {
+        ...plugins(calls),
+        commands: [{ name: "croak.login", slashName: "login", run: (args) => calls.push(args) }],
+      },
+    })
+    open.send("/login\r")
+    await sleep(20)
+    expect(calls).toEqual([])
+    expect(open.session.lines).toEqual(["/login"])
+  })
+
+  test("sidebar_content 슬롯을 사이드바에 렌더한다", async () => {
+    const calls: string[] = []
+    open = harness({ plugins: plugins(calls), width: 80, height: 40 })
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).toContain("Plugins")
+    expect(open.frame()).toContain("플러그인 슬롯 내용")
+  })
+
+  test("sidebar_content 슬롯은 세션마다 한 번만 평가한다", async () => {
+    let calls = 0
+    open = harness({
+      width: 80,
+      height: 40,
+      plugins: {
+        ...plugins([]),
+        slots: [
+          {
+            order: 0,
+            slots: {
+              sidebar_content: () => {
+                calls += 1
+                return ["한 번만"]
+              },
+            },
+          },
+        ],
+      },
+    })
+    open.send("\x02")
+    await sleep(30)
+    expect(calls).toBe(1)
+    open.send("ab")
+    await sleep(30)
+    expect(calls).toBe(1)
   })
 })

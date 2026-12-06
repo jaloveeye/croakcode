@@ -48,10 +48,10 @@
 
 | 항목 | 값 |
 |---|---|
-| 기준일 | 2026-12-04 |
-| 기준 커밋 | `cfb7086` + working tree(TUI `/fork`·마크다운 표) |
+| 기준일 | 2026-12-07 |
+| 기준 커밋 | `1bb89d2` + working tree(TUI 플러그인 로더) |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 736 pass / 0 fail (`bun run test:next`, 2026-12-04 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-04 재실행) |
+| `next` 테스트 기록 | 748 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행) |
 | 루트 테스트 기록 | 179 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-04 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
@@ -113,7 +113,7 @@
 | `providers` | `providers/auth list/login/logout` | 부분~동등 | gate 단일 공급자, 플러그인 auth/provider 훅 로그인·목록 지원 |
 | `agent` | `agent list` (내장 + 프로젝트/전역 `.md` + 설정 정의), `agent create` (markdown 생성, 이름·모드·권한 지정) | 동등에 가까움 | 모델이 설정을 생성하는 대화형 흐름 대신 결정적 스캐폴드 |
 | `mcp` | `mcp list/add/auth/logout/debug` | 부분~동등 | `--project` 신뢰 옵트인 필요, OAuth는 원격 서버만 |
-| `plugin` | `plugin <module> [--global] [--force]` (별칭 `plug`) + 설정 로더 | 부분~동등 | npm 설치는 bun/npm CLI 필요, TUI 플러그인 로더 없음 |
+| `plugin` | `plugin <module> [--global] [--force]` (별칭 `plug`) + 설정 로더 | 부분~동등 | npm 설치는 bun/npm CLI 필요, TUI 플러그인은 슬래시 명령·텍스트 슬롯만 지원 |
 | `db` | `db path/migrate/query` | 부분~동등 | 읽기 전용 쿼리 |
 | `export` / `import` | `export` / `import` | 부분~동등 | v1/v2/공유 URL 지원, 세부 옵션 차이 |
 | `stats` | `stats [--days] [--project] [--json]` | 부분~동등 | 프로젝트별 집계·필터 지원, 기간별 비율·중앙값 없음 |
@@ -183,10 +183,11 @@
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
 | 셸 모드 `!` | 지원 | 지원 — `!명령 [인자...]`을 argv로 파싱해 기존 셸 승인·permit 경로로 실행. 파이프·리다이렉션 없음 | 부분~동등 | 셸 연산자·변수 확장 없음 |
 | 승인 UI | 도구 실행 전 승인 | TUI 전용 승인 대화상자(도구·셸·MCP·플러그인, 한 번/세션 전체/프로젝트 전체/워크스페이스 전체/모든 프로젝트에서 항상 허용, 위임 권한은 한 번/거부, 기본 거부, 요청 큐, y/a/p/w/g/n), REPL 텍스트 승인, 게이트 permit(셸 임의 명령), 서버 `/permission`·ACP `session/request_permission`·`run --yes`. 프로젝트 전체 허용은 cwd별, 워크스페이스 허용은 워크스페이스 디렉터리별, 전역 허용은 `*` 범위로 `sessions.db`의 `approval_rules`에 저장되고 `/permissions [list\|remove <id>\|clear [project\|workspace\|global]]`로 관리하며 새 세션에도 적용된다(`next/tui.ts`, `next/session.ts`, `next/store.ts`, `next/permissions.ts`, `next/cli.ts`, 테스트) | 부분~동등 | deny 규칙 편집 UI 없음 |
-| 사이드바 | 있음 | 제목·세션·모델·비용·MCP·LSP·todo·수정 파일 | 부분~동등 | — |
+| 사이드바 | 있음 | 제목·세션·모델·비용·MCP·LSP·todo·수정 파일 + TUI 플러그인 `sidebar_content` 텍스트 슬롯 | 부분~동등 | 플러그인 JSX 슬롯은 렌더하지 않음 |
 | 에이전트 순환 | Tab으로 다음/이전 역할 | Tab(설정 가능)으로 subagent를 건너뛰고 primary/all 역할 순환. `tui.json` `agentCycle: false` 또는 `keybinds.agent_cycle: "none"`으로 해제 | 부분~동등 | 이전 역할 단축키 없음 |
 | which-key | 있음 | 전체 키바인드 패널 | 동등 | — |
 | 테마/키바인드 | `tui.json`, 테마 | 9개 내장 + 사용자 테마 | 부분~동등 | — |
+| 플러그인 | `tui.json` `plugin` + `tui(api)` 훅 | `tui.json`/`tui.jsonc` 전역·프로젝트 `plugin` 배열을 `tui-plugins` 로더가 import해 `keymap.registerLayer({commands})` 슬래시 명령을 실행하고 `slots.register`를 수집하며 `sidebar_content` 텍스트를 사이드바에 그린다. 세션이 직접 처리하는 이름(`/login`, `/whoami` 등)은 플러그인 명령보다 세션을 우선하고, 사이드바 슬롯은 세션마다 한 번만 평가한다. 프로젝트 플러그인은 `CROAKCODE_TRUST_PROJECT_PLUGINS=1` 옵트인, 중복 id는 한 번만 로드한다(`next/tui-plugins.ts`, `next/tui.ts`, `next/cli.ts`, 테스트) | 부분~동등 | JSX 슬롯·프롬프트/footer 슬롯 렌더·커스텀 라우트·이벤트 훅 없음. 플러그인 명령이 여는 JSX 다이얼로그는 그릴 수 없다 |
 | diff 뷰어 | 있음 | `/diff`, 색상 | 부분 | 구문 강조·대화상자 연동 차이 |
 | 프롬프트 stash | 있음 | Ctrl+S/P/O, JSONL 50개 | 부분~동등 | — |
 | 이미지 첨부 | 붙여넣기/파일 | `/image`, Ctrl+V | 부분 | 클립보드/포맷 세부 차이 |
@@ -232,7 +233,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 |---|---|---|---|---|
 | MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | 부분~동등 | 고급 기능 |
 | LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
-| 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 + `auth`/`provider` 훅 + `plugin` 설치 CLI | 부분~동등 | npm 설치는 bun/npm CLI 필요, 공급자 모델 라우팅·TUI 플러그인 로더 없음 |
+| 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 + `auth`/`provider` 훅 + `plugin` 설치 CLI + `tui.json` TUI 플러그인 로더(슬래시 명령·텍스트 슬롯) | 부분~동등 | npm 설치는 bun/npm CLI 필요, 공급자 모델 라우팅 없음, TUI JSX 슬롯 미지원 |
 | 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` + `/<스킬명>` | 동등 | — |
 | 사용자 명령 | config + `.md` | `.md` + `croakcode.json`/`opencode.json` `command` | 부분~동등 | config 명령은 파일 명령보다 우선 |
 | 커스텀 에이전트 | config/`.md` | `.croakcode`/`.opencode` `agent(s)/**/*.md` + `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
@@ -314,7 +315,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] 원격 attach 실시간 동등: SSE `/event` 소비로 메시지·상태·승인 요청을 반영하고, 서버 승인 요청을 TUI 승인 대화상자에 연결한다. `/permissions`·`/approve`·`/deny` REPL 명령과 `/undo`/`/redo`(서버가 redo 스택을 보관해 요청 사이에 유지)를 추가한다 (`next/attach.ts`, `next/server.ts`, `next/session.ts`, `next/cli.ts`, 테스트)
 - [x] GitHub: App 토큰 교환(`exchange_github_app_token[_with_pat]`)·결과 코멘트/PR 게시, 워크플로 `id-token: write`·`--comment` 기본값. `--create-pr`로 열린 PR을 찾거나 새로 만들고 head/base/title을 지정한다 (`next/github.ts`, `next/cli.ts`, `next/github.test.ts`, `next/cli.test.ts`)
 - [x] 스킬 슬래시 명령: 발견한 스킬을 `/<스킬명>`으로 등록하고 인자를 템플릿에 확장(같은 이름 명령 우선)
-- [x] 확장: 플러그인 `auth`/`provider` 훅(CLI/서버 로그인·공급자 목록·모델 병합)과 `plugin` 설치 CLI. 공급자 모델 호출 라우팅은 남음
+- [x] 확장: 플러그인 `auth`/`provider` 훅(CLI/서버 로그인·공급자 목록·모델 병합), `plugin` 설치 CLI, `tui.json` TUI 플러그인 로더(슬래시 명령·텍스트 슬롯). 공급자 모델 호출 라우팅은 게이트 단일 공급자로 의도적 범위 고정
 
 ### P2 — 정리/배포
 
@@ -336,6 +337,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-07 | tui-plugin-loader | `tui.json` TUI 플러그인 로더를 추가한다. 전역(데이터 디렉터리 또는 `CROAKCODE_TUI_CONFIG`)·프로젝트 `.croakcode/tui.json(c)`의 `plugin` 배열을 읽어 `configPlugin`으로 상대 경로를 절대화하고 TUI 엔트리를 import한 뒤 `tui(api, options)`를 호출한다. `keymap.registerLayer({commands})`의 `slashName` 명령을 TUI 입력에서 실행하되 세션이 직접 처리하는 이름은 세션을 우선하고, `slots.register`를 수집하고 `sidebar_content` 텍스트를 사이드바에 렌더한다(프롬프트/footer 슬롯은 등록만, 슬롯은 세션마다 한 번 평가). 프로젝트 플러그인은 `CROAKCODE_TRUST_PROJECT_PLUGINS=1`일 때만 로드하고 id 중복은 한 번만, 모듈/엔트리 오류는 로그로 남긴다. CLI의 새 세션·attach TUI 양쪽에 연결하고 종료 시 `lifecycle.onDispose` 정리를 실행한다(`next/tui-plugins.ts`, `next/tui.ts`, `next/session.ts`, `next/cli.ts`, `next/config.ts`, 테스트) | `bun run test:next` 748 pass / 0 fail, `bun run build:next` 통과, 플러그인 명령·슬롯 수집/렌더, 세션 명령 우선, 신뢰 옵트인·중복 id·오류 격리, 사이드바 슬롯 테스트 통과 |
 | 2026-12-04 | tui-fork-table | TUI 메시지 포크와 마크다운 표 렌더링을 추가한다. `/fork [메시지 번호]`는 현재 이력을 그 지점까지 새 세션 id로 복제해 `parent_id`를 남기고, TUI/REPL 호스트는 새 이력 저장소와 세션을 다시 띄운다. 마크다운 표는 셀을 `│`로 이어 렌더링하고 구분선 다음 행을 헤더로 강조하며 표 구분선은 `─`로 표시한다(`next/session.ts`, `next/cli.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 736 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `/fork` 복제·호스트 알림과 표 셀/헤더 렌더링 테스트 통과 |
 | 2026-12-04 | croak-hardening | `/croak` 영속·재시도·원격 답변: 요청·대상 상태를 세션 이름별 파일에 원자적으로 저장하고 시작 시 미완료 대상을 오류로 복구하며 `/rename`을 따라 옮긴다. 응답 75초 제한과 `/croak retry`(실패 대상만 재전송)를 추가하고, `POST /session/:id/croak`가 활성 세션이면 busy, 아니면 저장 이력으로 도구 없는 답변을 만들며 attach가 로컬 받은편지함 질문을 이 API로 답한다(`next/croak.ts`, `next/session.ts`, `next/server.ts`, `next/attach.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 734 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, croak 재시작/rename 영속·retry·원격 답변 API·attach 받은편지함·TUI view 테스트 통과 |
 | 2026-12-04 | croak-broadcast | `/croak` 세션 브로드캐스트: 살아 있는 다른 로컬 세션에 질문을 보내고 각 세션이 도구 없이 현재 맥락으로 자동 답변한다. peer 메시지에 `kind`/`requestID`를 실어 요청·응답을 연결하고, `/croak view`·`cancel`·`on|off`·`clear`와 TUI 명령 팔레트 항목을 추가한다. 자동 응답은 동시에 하나만 실행하며 busy/시간 초과/오류/수신 거부를 요청자에게 답하고, 질문은 32,000자로 제한한다(`next/peers.ts`, `next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 729 pass / 0 fail, `bun run build:next` 통과, `/croak` 브로드캐스트·자동 답변 수집·`/croak view`·`/croak off`·수신 거부·대상/상태 표시 테스트 통과 |

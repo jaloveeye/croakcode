@@ -234,6 +234,19 @@ function openBrowser(url: string): boolean {
   return false
 }
 
+/**
+ * 세션이 직접 처리하는 슬래시 명령. TUI 플러그인 명령이 같은 이름을 쓰면
+ * 세션 쪽을 우선한다(플러그인의 JSX 다이얼로그는 줄 기반 TUI에서 그릴 수 없다).
+ * `runSlashCommand`의 switch와 함께 갱신한다.
+ */
+export const SESSION_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  "quit", "exit", "help", "commands", "agents", "model", "login", "logout", "whoami",
+  "agent-perm", "permissions", "projects", "workspaces", "timeline", "fork", "copy",
+  "share", "unshare", "thinking", "compact", "context", "undo", "redo", "todos", "tasks",
+  "skills", "plugins", "mcp", "peers", "croak", "ls", "find", "overview", "grep", "diff",
+  "image", "held", "view", "send", "title", "rename", "inbound", "notify",
+])
+
 export class SessionError extends Error {
   code: string
   constructor(code: string, message: string) {

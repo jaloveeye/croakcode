@@ -187,7 +187,8 @@ function pathSpec(spec: string, file: string): string {
   return pathToFileURL(resolve(dirname(file), spec)).href
 }
 
-function configPlugin(value: unknown, file: string, scope: "global" | "project"): ConfigPlugin | null {
+/** `croakcode.json`/`tui.json` 공통 plugin 항목을 읽는다. 상대 경로는 file 기준으로 절대화한다. */
+export function configPlugin(value: unknown, file: string, scope: "global" | "project"): ConfigPlugin | null {
   let spec: unknown
   let options: unknown
   if (typeof value === "string") spec = value
