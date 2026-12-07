@@ -1,7 +1,7 @@
 import { basename } from "node:path"
 import { SafeError } from "./fsafe"
 
-/** shell 도구가 실행할 수 있는 argv 허용목록(정확히 일치해야 한다). */
+/** 사용자 승인 없이 실행할 수 있는 argv 허용목록(정확히 일치해야 한다). */
 export const SHELL_ALLOWLIST: readonly (readonly string[])[] = [
   ["bun", "--version"],
   ["bun", "test"],
@@ -14,13 +14,19 @@ export const SHELL_ALLOWLIST: readonly (readonly string[])[] = [
 
 export const SHELL_TIMEOUT_MS = 60_000
 export const SHELL_MAX_OUTPUT_BYTES = 16 * 1024
-const MAX_ARGS = 32
+const MAX_ARGS = 128
 
 export type ShellResult = {
   code: number | null
   output: string
   truncated: boolean
   timedOut: boolean
+}
+
+export type ShellRequest = {
+  argv: string[]
+  /** 허용목록에 정확히 일치해 사용자 승인 없이 실행할 수 있는가? */
+  allowlisted: boolean
 }
 
 function fail(code: string, message: string): never {
@@ -32,10 +38,10 @@ function allowed(argv: readonly string[], allow: readonly (readonly string[])[])
 }
 
 /**
- * 명령을 셸 없이 argv로 실행한다. 허용목록에 정확히 맞지 않으면 거부한다.
- * 반환 전에 stdout/stderr를 합쳐 바이트 상한으로 자른다.
+ * argv의 형태를 검증한다. 경로 구분자·NUL·비문자열 인자는 거부하지만,
+ * 허용목록 밖 명령 자체는 거부하지 않는다(세션 계층이 사용자 승인을 받는다).
  */
-export function validateShell(command: unknown, args: unknown, allow = SHELL_ALLOWLIST): string[] {
+function normalizeArgv(command: unknown, args: unknown): string[] {
   if (typeof command !== "string") fail("shell_invalid", "명령이 문자열이 아니다")
   const program = command.trim()
   if (!program) fail("shell_invalid", "명령이 비어 있다")
@@ -51,8 +57,79 @@ export function validateShell(command: unknown, args: unknown, allow = SHELL_ALL
     if (arg.includes("\0")) fail("shell_invalid", "인자에 NUL 문자는 허용되지 않는다")
     argv.push(arg)
   }
-  if (!allowed(argv, allow)) fail("shell_denied", `허용되지 않은 명령이다: ${argv.join(" ")}`)
   return argv
+}
+
+/** argv를 정규화하고 허용목록 일치 여부를 함께 돌려준다. */
+export function validateShellRequest(command: unknown, args: unknown, allow = SHELL_ALLOWLIST): ShellRequest {
+  const argv = normalizeArgv(command, args)
+  return { argv, allowlisted: allowed(argv, allow) }
+}
+
+/**
+ * `!명령 인자...` 입력을 argv로 나눈다. 따옴표와 백슬래시 이스케이프를 지원하지만
+ * 셸을 거치지 않으므로 파이프·리다이렉션·변수 확장은 하지 않는다.
+ */
+export function parseShellInput(input: string): string[] {
+  const argv: string[] = []
+  let current = ""
+  let started = false
+  let quote: "'" | '"' | null = null
+  const text = input.trim()
+  if (!text) fail("shell_invalid", "명령이 비어 있다")
+  const push = () => {
+    if (!started) return
+    argv.push(current)
+    current = ""
+    started = false
+  }
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i] as string
+    if (quote === "'") {
+      if (char === "'") quote = null
+      else current += char
+      continue
+    }
+    if (quote === '"') {
+      if (char === '"') {
+        quote = null
+      } else if (char === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\")) {
+        current += text[++i] ?? ""
+      } else {
+        current += char
+      }
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      started = true
+    } else if (/\s/.test(char)) {
+      push()
+    } else if (char === "\\" && i + 1 < text.length) {
+      current += text[++i] ?? ""
+      started = true
+    } else {
+      current += char
+      started = true
+    }
+  }
+  if (quote) fail("shell_invalid", "따옴표가 닫히지 않았다")
+  push()
+  if (argv.length === 0) fail("shell_invalid", "명령이 비어 있다")
+  if (argv.some((arg) => ["|", "||", "&&", ";", ">", ">>", "<"].includes(arg))) {
+    fail("shell_invalid", "파이프·리다이렉션은 지원하지 않는다. 명령을 하나만 실행하라")
+  }
+  return argv
+}
+
+/**
+ * 사용자 승인 없이 실행 가능한 argv만 통과시킨다. 기존 호출부와 테스트의
+ * 안전 기본값을 유지하려고 남겨 둔 엄격한 검증이다.
+ */
+export function validateShell(command: unknown, args: unknown, allow = SHELL_ALLOWLIST): string[] {
+  const request = validateShellRequest(command, args, allow)
+  if (!request.allowlisted) fail("shell_denied", `허용되지 않은 명령이다: ${request.argv.join(" ")}`)
+  return request.argv
 }
 
 async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Promise<{ text: string; truncated: boolean }> {
@@ -86,23 +163,26 @@ async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Prom
   return { text: Buffer.concat(chunks).toString("utf8"), truncated }
 }
 
-/** 허용된 명령을 실행한다. `validateShell`을 통과한 argv만 spawn 한다. */
-export async function runShell(
+/** 이미 검증·승인된 argv를 실행한다. 셸을 거치지 않고 환경변수를 최소화한다. */
+export async function runShellArgv(
   cwd: string,
-  command: unknown,
-  args: unknown,
-  allow = SHELL_ALLOWLIST,
+  argv: readonly string[],
   timeoutMs = SHELL_TIMEOUT_MS,
+  extraEnv: Record<string, string> = {},
 ): Promise<ShellResult> {
-  const argv = validateShell(command, args, allow)
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) => key === "PATH" || key === "HOME" || key === "TMPDIR" || key === "LANG" || key === "LC_ALL",
+  if (argv.length === 0) fail("shell_invalid", "명령이 비어 있다")
+  const [program, ...args] = argv
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => key === "PATH" || key === "HOME" || key === "TMPDIR" || key === "LANG" || key === "LC_ALL",
+      ),
     ),
-  )
+    ...extraEnv,
+  }
   let proc: ReturnType<typeof Bun.spawn>
   try {
-    proc = Bun.spawn(argv, {
+    proc = Bun.spawn([program as string, ...args], {
       cwd,
       env,
       stdin: "ignore",
@@ -136,4 +216,15 @@ export async function runShell(
     truncated: stdout.truncated || stderr.truncated,
     timedOut,
   }
+}
+
+/** 허용목록에 있는 명령을 실행한다. `validateShell`을 통과한 argv만 spawn 한다. */
+export async function runShell(
+  cwd: string,
+  command: unknown,
+  args: unknown,
+  allow = SHELL_ALLOWLIST,
+  timeoutMs = SHELL_TIMEOUT_MS,
+): Promise<ShellResult> {
+  return runShellArgv(cwd, validateShell(command, args, allow), timeoutMs)
 }

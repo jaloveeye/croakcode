@@ -70,7 +70,8 @@ function allowPrivate(): boolean {
   return process.env.CROAKCODE_ALLOW_PRIVATE_FETCH === "1"
 }
 
-function parseUrl(raw: string): URL {
+/** URL 문자열을 검증하고 http/https·사설망 여부를 확인한다. webfetch/URL import가 함께 쓴다. */
+export function parseUrl(raw: string): URL {
   const text = raw.trim()
   if (!text) fail("url_invalid", "URL이 비어 있다")
   if (text.length > MAX_URL) fail("url_invalid", "URL이 너무 길다")
@@ -89,7 +90,8 @@ function parseUrl(raw: string): URL {
   return url
 }
 
-async function assertPublicDns(url: URL): Promise<void> {
+/** 호스트가 사설 IP로 해석되지 않는지 확인한다. 리다이렉트를 따라갈 때마다 다시 호출한다. */
+export async function assertPublicDns(url: URL): Promise<void> {
   if (allowPrivate() || isIP(url.hostname.replace(/^\[|\]$/g, ""))) return
   let addresses: { address: string }[]
   try {

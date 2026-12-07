@@ -1,4 +1,35 @@
-import type { Session } from "./session"
+import { spawn, spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { homedir, tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import type { TokenUsage } from "./chat"
+import {
+  SESSION_SLASH_COMMANDS,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type Session,
+  type SessionChoiceKind,
+} from "./session"
+import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
+import { dataDir } from "./paths"
+import { findFiles } from "./scan"
+import {
+  DIALOG_ACTIONS,
+  EDITOR_ACTIONS,
+  VIEWER_ACTIONS,
+  WHICH_KEY_ACTIONS,
+  keyFromSequence,
+  keybindActions,
+  loadTuiConfig,
+  matchAction,
+  resolveTheme,
+  themeNames,
+  type KeybindAction,
+  type Theme,
+  type TuiConfig,
+} from "./tui-config"
+import { tuiCommandMatch, tuiSlotLines, type LoadedTuiPlugins } from "./tui-plugins"
 
 const ESC = "\x1b["
 const ALT_ON = `${ESC}?1049h`
@@ -7,26 +38,22 @@ const CURSOR_HIDE = `${ESC}?25l`
 const CURSOR_SHOW = `${ESC}?25h`
 const CLEAR = `${ESC}2J`
 const CLEAR_LINE = `${ESC}2K`
+const MOUSE_ON = `${ESC}?1000h${ESC}?1002h${ESC}?1006h`
+const MOUSE_OFF = `${ESC}?1000l${ESC}?1002l${ESC}?1006l`
+const MOUSE_RE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/
 const HOME = `${ESC}H`
 const REVERSE = `${ESC}7m`
+const REVERSE_OFF = `${ESC}27m`
 const RESET = `${ESC}0m`
 const DIM = `${ESC}2m`
 const BOLD = `${ESC}1m`
 const MAX_LOG = 5000
+const MAX_STASH = 50
 
 // 256색 팔레트 일부. 색상 코드는 패딩/절단이 끝난 평문 뒤에 감싼다.
 const FG = (n: number) => `${ESC}38;5;${n}m`
 const BG = (n: number) => `${ESC}48;5;${n}m`
-const C = {
-  barBg: BG(24), // 상태줄 배경(어두운 파랑)
-  barName: FG(231), // 세션 이름(흰색)
-  idle: FG(114), // idle(연두)
-  busy: FG(221), // busy(노랑)
-  barText: FG(189), // 나머지 상태 텍스트(연한 회청)
-  title: FG(81), // 뷰어 헤더(하늘색)
-  prompt: FG(114), // 입력 프롬프트 '>'
-  hint: DIM,
-}
+const MONEY = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
 
 function colorEnabled(stdout: NodeJS.WriteStream): boolean {
   if (process.env.NO_COLOR) return false
@@ -37,103 +64,504 @@ function colorEnabled(stdout: NodeJS.WriteStream): boolean {
 
 export type Status = {
   name: string
+  /** 세션 제목(자동/수동). 없으면 이름을 그대로 쓴다. */
+  title?: string
   inbound: string
   activity: "idle" | "busy"
   peers: number
   todos?: { done: number; total: number }
+  todoItems?: Array<{ status: string; content: string }>
+  model?: string
+  reasoning?: string
+  agent?: string
+  thinking?: "show" | "hide"
+  sessionId?: string
+  cwd?: string
+  usage?: TokenUsage
+  contextLimit?: number
+  /** 세션 누적 추정 비용(USD). */
+  cost?: number
+  mcp?: Array<{ name: string; state: "connected" | "failed" | "needs_auth"; tools: number }>
+  lsp?: Array<{ id: string; root: string; status: "connected" | "error" }>
+  files?: Array<{ file: string; additions: number; deletions: number }>
 }
 
-type Viewer = { title: string; lines: string[]; scroll: number }
+type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
+type DialogItem = { label: string; value: string; description?: string; current?: boolean }
+type Dialog = {
+  title: string
+  items: DialogItem[]
+  selected: number
+  note?: string
+  onSelect: (item: DialogItem) => void
+  /** esc/q 로 닫을 때. 승인 대기 promise 를 반드시 정리한다. */
+  onCancel?: () => void
+  /** 단축키 → 항목 인덱스. 승인 대화상자의 y/a/n 처리에 쓴다. */
+  quick?: Record<string, number>
+}
+type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted" | "table" | "tableHeader" | "tableRule"
+type LogLine = { text: string; diff: boolean; prefix?: string; tone?: LogTone; lang?: string }
+type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
+type Point = { row: number; col: number }
+type Selection = { start: Point; end: Point }
+
+const SIDEBAR_MAX = 42
+const SIDEBAR_MIN = 16
+
+function sidebarColumns(width: number): number {
+  const room = Math.max(1, width - 8)
+  return Math.min(SIDEBAR_MAX, room, Math.max(SIDEBAR_MIN, Math.floor(width * 0.45)))
+}
+
+function compactPath(path: string): string {
+  const home = homedir()
+  if (home && path === home) return "~"
+  if (home && path.startsWith(`${home}/`)) return `~${path.slice(home.length)}`
+  return path
+}
+
+export type TuiOptions = {
+  /** stash JSONL 파일 경로. 없으면 전역 데이터 디렉터리를 쓴다. */
+  stashFile?: string
+  /** 클립보드 이미지 읽기. 테스트에서 바꿔 끼운다. */
+  readClipboard?: () => ImageAttachment | null
+  /** 선택한 텍스트를 클립보드에 쓰기. 테스트에서 바꿔 끼운다. */
+  writeClipboard?: (text: string) => void
+  /** 테마/키바인드 설정. 없으면 `tui.json`을 읽는다. */
+  config?: TuiConfig
+  /** `@` 파일 멘션 후보. 테스트에서 고정 목록을 주입한다. */
+  listFiles?: () => string[]
+  /** 색상 출력 강제 여부. 없으면 TTY/NO_COLOR 로 판단한다. */
+  color?: boolean
+  /** `tui.json` plugin 배열에서 로드한 TUI 플러그인. */
+  plugins?: LoadedTuiPlugins
+}
+
+/** OSC 52 와 플랫폼 클립보드 도구를 함께 시도한다. 실패해도 TUI 는 계속 동작한다. */
+function defaultWriteClipboard(text: string, write: (value: string) => void): void {
+  write(`${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
+  const commands: Array<[string, string[]]> =
+    process.platform === "darwin"
+      ? [["pbcopy", []]]
+      : process.platform === "win32"
+        ? [["clip", []]]
+        : [
+            ...(process.env.WAYLAND_DISPLAY ? ([["wl-copy", []]] as Array<[string, string[]]>) : []),
+            ["xclip", ["-selection", "clipboard"]],
+            ["xsel", ["--clipboard", "--input"]],
+          ]
+  for (const [command, args] of commands) {
+    try {
+      const result = spawnSync(command, args, { input: text, timeout: 500 })
+      if (!result.error && result.status === 0) return
+    } catch {
+      // 다음 도구를 시도한다.
+    }
+  }
+}
+
+function loadStash(file: string): string[] {
+  if (!existsSync(file)) return []
+  try {
+    const entries: string[] = []
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue
+      try {
+        const value = JSON.parse(line) as { input?: unknown }
+        if (typeof value.input === "string" && value.input.trim()) entries.push(value.input)
+      } catch {
+        // 손상된 줄은 건너뛴다.
+      }
+    }
+    return entries.slice(-MAX_STASH)
+  } catch {
+    return []
+  }
+}
+
+function saveStash(file: string, entries: string[]): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    const body = entries.map((input) => JSON.stringify({ input })).join("\n")
+    writeFileSync(file, body ? `${body}\n` : "", { encoding: "utf8", mode: 0o600 })
+    chmodSync(file, 0o600)
+  } catch {
+    // stash 저장 실패는 입력을 막지 않는다.
+  }
+}
+
+function mouseDisabled(): boolean {
+  const value = process.env.CROAKCODE_DISABLE_MOUSE?.trim().toLowerCase()
+  return Boolean(value && value !== "0" && value !== "false" && value !== "no")
+}
+
+function incompleteEscape(text: string): boolean {
+  if (text === "\x1b") return true
+  if (text.startsWith("\x1bO")) return text.length < 3
+  if (!text.startsWith("\x1b[")) return false
+  const rest = text.slice(2)
+  return rest.length === 0 || !/[\x40-\x7e]/.test(rest)
+}
 
 export type Tui = {
   /** 출력 라인을 로그에 추가하고 다시 그린다. */
   writeLine(line: string): void
+  /** diff 블록을 추가/삭제 색상으로 로그에 추가한다. 없으면 writeLine 으로 대체한다. */
+  writeDiff?(text: string): void
   setStatus(patch: Partial<Status>): void
   /** 주기적으로 상태를 갱신할 공급자를 등록한다(피어 수 등). */
   setStatusProvider(fn: () => Partial<Status>): void
   /** 전체화면 뷰어를 연다. */
   openViewer(title: string, text: string): void
+  /** 도구/권한 승인 대화상자를 연다. 세션의 `approve` 옵션에 연결한다. */
+  approve(request: ApprovalRequest): Promise<ApprovalDecision>
   /** 입력 처리를 시작한다(세션 준비 후). */
   start(session: Session): void
   /** 화면을 원복하고 종료한다. */
   close(): void
 }
 
-export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, initial: Status): Tui {
+export function createTui(
+  stdin: NodeJS.ReadStream,
+  stdout: NodeJS.WriteStream,
+  initial: Status,
+  options: TuiOptions = {},
+): Tui {
+  const stashFile = options.stashFile ?? join(dataDir(), "prompt-stash.jsonl")
+  const readClipboard = options.readClipboard ?? readClipboardImage
+  const config = options.config ?? loadTuiConfig()
+  const plugins = options.plugins
+  // 줄 기반 TUI에는 반응형 슬롯이 없다. JSX 슬롯을 매 프레임 호출해
+  // 시그널/이펙트를 새로 만들지 않도록 세션마다 한 번만 평가해 둔다.
+  const pluginSlotCache = new Map<string, string[]>()
+  const theme = resolveTheme(config.theme, config.colors, config.themes)
+  const keybinds = config.keybinds
+  const agentCycle = config.agentCycle !== false
   const state = {
+    theme,
     width: stdout.columns || 80,
     height: stdout.rows || 24,
     status: { ...initial } as Status,
-    log: [] as string[],
+    log: [] as LogLine[],
+    logScroll: 0,
     input: "",
     cursor: 0,
     history: [] as string[],
     historyIdx: -1,
+    stash: loadStash(stashFile),
     viewer: null as Viewer | null,
+    dialog: null as Dialog | null,
+    whichKey: null as { scroll: number } | null,
+    mention: null as { start: number; query: string; selected: number; items: string[] } | null,
+    sidebar: false,
+    sidebarScroll: 0,
+    selection: null as Selection | null,
+    screenLines: [] as string[],
+    mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
-    color: colorEnabled(stdout),
+    color: options.color ?? colorEnabled(stdout),
+    suspended: false,
     closed: false,
   }
 
   const write = (s: string) => stdout.write(s)
+  const writeClipboard = options.writeClipboard ?? ((text: string) => defaultWriteClipboard(text, write))
+
+  // 모델 응답의 마크다운 코드 펜스/표 상태. 로그에 들어오는 줄 순서대로 갱신한다.
+  const markdown = { code: false, lang: "", table: false }
+  const addLog = (line: string, diff = false) => {
+    // 사용자가 위로 스크롤해 읽는 중이면 보던 줄이 밀리지 않게 앵커를 유지한다.
+    if (state.logScroll > 0) state.logScroll += 1
+    if (diff) {
+      state.log.push({ text: line, diff })
+    } else {
+      const assistant = /^\(나\)\s?/.exec(line)
+      const text = assistant ? line.slice(assistant[0].length) : line
+      const prefix = assistant ? "(나) " : undefined
+      const fence = /^\s*```+\s*([\w+#.-]*)/.exec(text)
+      let tone: LogTone = "text"
+      let lang = ""
+      if (fence) {
+        markdown.code = !markdown.code
+        if (markdown.code) markdown.lang = fence[1]?.toLowerCase() ?? ""
+        markdown.table = false
+        tone = "muted"
+      } else if (markdown.code) {
+        tone = "code"
+        lang = markdown.lang
+      } else if (tableSeparator(text)) {
+        const previous = state.log.at(-1)
+        if (previous?.tone === "table") previous.tone = "tableHeader"
+        markdown.table = true
+        tone = "tableRule"
+      } else if (tableRow(text)) {
+        markdown.table = true
+        tone = "table"
+      } else {
+        markdown.table = false
+        if (/^\s{0,3}#{1,6}\s+/.test(text)) {
+          tone = "heading"
+        } else if (/^\s{0,3}>\s?/.test(text)) {
+          tone = "quote"
+        } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(text)) {
+          tone = "list"
+        } else if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(text)) {
+          tone = "muted"
+        }
+      }
+      state.log.push({ text, diff, prefix, tone, lang })
+    }
+    if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
+    schedule()
+  }
+
+  const whichKeyLines = (): string[] => {
+    const lines: string[] = []
+    for (const entry of keybindActions()) {
+      const binding = keybinds[entry.action]
+      if (!binding || binding.trim().toLowerCase() === "none") continue
+      if (entry.action === "agent_cycle" && !agentCycle) continue
+      lines.push(`${binding.padEnd(18)} ${entry.description}`)
+    }
+    return lines
+  }
+
+  const sidebarLines = (): SidebarLine[] => {
+    const s = state.status
+    const heading = s.title || s.name
+    const lines: SidebarLine[] = [{ text: heading, bold: true }]
+    if (s.title && s.title !== s.name) lines.push({ text: s.name, muted: true })
+    if (s.sessionId) lines.push({ text: s.sessionId, muted: true })
+    lines.push({ text: "" })
+    lines.push({ text: "Session", bold: true })
+    if (s.model) lines.push({ text: `model    ${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` })
+    if (s.agent) lines.push({ text: `agent    ${s.agent}` })
+    lines.push({ text: `inbound  ${s.inbound}` })
+    lines.push({ text: `peers    ${s.peers}` })
+    if (s.thinking) lines.push({ text: `thinking ${s.thinking === "show" ? "show" : "hide"}` })
+    if (s.cwd) {
+      lines.push({ text: "" })
+      lines.push({ text: "Workspace", bold: true })
+      lines.push({ text: compactPath(s.cwd) })
+    }
+    const tokens = s.usage
+      ? s.usage.input + s.usage.output + s.usage.reasoning + s.usage.cache.read + s.usage.cache.write
+      : 0
+    lines.push({ text: "" })
+    lines.push({ text: "Context", bold: true })
+    lines.push({ text: `${tokens.toLocaleString()} tokens`, muted: true })
+    lines.push({ text: `${s.contextLimit ? Math.round((tokens / s.contextLimit) * 100) : 0}% used`, muted: true })
+    lines.push({ text: `${MONEY.format(s.cost ?? 0)} spent`, muted: true })
+    if (s.mcp && s.mcp.length > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "MCP", bold: true })
+      for (const server of s.mcp) {
+        const state =
+          server.state === "connected" ? `Connected (${server.tools})` : server.state === "needs_auth" ? "Needs auth" : "Failed"
+        lines.push({ text: `${server.name} ${state}`, muted: true })
+      }
+    }
+    lines.push({ text: "" })
+    lines.push({ text: "LSP", bold: true })
+    if (s.lsp && s.lsp.length > 0) {
+      for (const server of s.lsp) lines.push({ text: `${server.id} ${server.root}`, muted: true })
+    } else {
+      lines.push({ text: "LSPs will activate as files are read", muted: true })
+    }
+    if (s.todos && s.todos.total > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "Todo", bold: true })
+      lines.push({ text: `${s.todos.done}/${s.todos.total} done` })
+      for (const todo of s.todoItems ?? []) {
+        const mark =
+          todo.status === "completed"
+            ? "[x]"
+            : todo.status === "in_progress"
+              ? "[~]"
+              : todo.status === "cancelled"
+                ? "[-]"
+                : "[ ]"
+        lines.push({ text: `${mark} ${todo.content}`, muted: todo.status !== "in_progress" })
+      }
+    }
+    if (s.files && s.files.length > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "Modified Files", bold: true })
+      for (const entry of s.files) {
+        const counts = [entry.additions > 0 ? `+${entry.additions}` : "", entry.deletions > 0 ? `-${entry.deletions}` : ""]
+          .filter(Boolean)
+          .join(" ")
+        lines.push({ text: `${entry.file}${counts ? ` ${counts}` : ""}`, muted: true })
+      }
+    }
+    const slotKey = s.sessionId ?? ""
+    let pluginLines = pluginSlotCache.get(slotKey)
+    if (!pluginLines) {
+      pluginLines = tuiSlotLines(plugins?.slots ?? [], "sidebar_content", { session_id: s.sessionId })
+      pluginSlotCache.set(slotKey, pluginLines)
+    }
+    if (pluginLines.length > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "Plugins", bold: true })
+      for (const line of pluginLines) lines.push({ text: line, muted: true })
+    }
+    return lines
+  }
+
+  const composeSidebar = (side: SidebarLine | undefined, main: string, columns: number): string => {
+    const inner = Math.max(0, columns - 1)
+    const text = truncate(side ? ` ${side.text}` : "", inner)
+    const padded = text + " ".repeat(Math.max(0, inner - displayWidth(text)))
+    if (!state.color) return `${padded}│${main}`
+    const fg = side?.bold ? state.theme.barName : state.theme.barText
+    const style = `${BG(state.theme.barBg)}${side?.bold ? BOLD : ""}${side?.muted ? DIM : ""}${FG(fg)}`
+    return `${style}${padded}${RESET}${BG(state.theme.barBg)}${FG(state.theme.barText)}│${RESET}${main}`
+  }
 
   const draw = () => {
-    if (state.closed) return
+    if (state.closed || state.suspended) return
     const { width, height } = state
     state.width = width
     state.height = height
+    const sideWidth = state.sidebar ? sidebarColumns(width) : 0
+    const mainWidth = Math.max(1, width - sideWidth)
     const rows: string[] = []
 
     const s = state.status
-    const leftRaw = ` ${s.name}`
+    const modelRaw = s.model ? ` · ${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : ""
+    const leftRaw = ` ${s.name}${modelRaw}`
     const actRaw = s.activity === "busy" ? "● busy" : "○ idle"
     const todoRaw = s.todos && s.todos.total > 0 ? ` · ${s.todos.done}/${s.todos.total} todos` : ""
     const restRaw = ` · ${s.peers} peers · ${s.inbound}${todoRaw} `
     const rightRaw = `${actRaw}${restRaw}`
     const gap = Math.max(0, width - displayWidth(leftRaw) - displayWidth(rightRaw))
     if (state.color) {
-      const seg = (fg: string, text: string) => `${C.barBg}${fg}${text}${RESET}`
+      const t = state.theme
+      const seg = (fg: string, text: string) => `${BG(t.barBg)}${fg}${text}${RESET}`
       rows.push(
-        `${C.barBg}${seg(C.barName, truncate(leftRaw, width))}${" ".repeat(gap)}` +
-          `${seg(s.activity === "busy" ? C.busy : C.idle, actRaw)}${seg(C.barText, restRaw)}${RESET}`,
+        `${BG(t.barBg)}${seg(FG(t.barName), truncate(leftRaw, width))}${" ".repeat(gap)}` +
+          `${seg(FG(s.activity === "busy" ? t.busy : t.idle), actRaw)}${seg(FG(t.barText), restRaw)}${RESET}`,
       )
     } else {
       rows.push(`${REVERSE}${truncate(leftRaw, width)}${" ".repeat(gap)}${rightRaw}${RESET}`)
     }
 
-    if (state.viewer) {
+    if (state.whichKey) {
+      const lines = whichKeyLines()
+      const bodyHeight = height - 3
+      state.whichKey.scroll = clamp(state.whichKey.scroll, 0, Math.max(0, lines.length - bodyHeight))
+      const title = truncate(" which-key — 키바인드", width)
+      rows.push(state.color ? `${BOLD}${FG(state.theme.title)}${title}${RESET}` : `${BOLD}${title}${RESET}`)
+      for (let i = 0; i < bodyHeight; i++) {
+        rows.push(renderLine(lines[state.whichKey.scroll + i] ?? "", width, state.color, false, state.theme))
+      }
+      rows.push(
+        `${DIM}${truncate(` ${keybinds.which_key_toggle} 닫기 · ↑/↓ j/k · PgUp/PgDn 스크롤`, width)}${RESET}`,
+      )
+    } else if (state.dialog) {
+      const dialog = state.dialog
+      const bodyHeight = height - 3
+      dialog.selected = clamp(dialog.selected, 0, Math.max(0, dialog.items.length - 1))
+      const maxStart = Math.max(0, dialog.items.length - bodyHeight)
+      const start = clamp(dialog.selected - Math.floor(bodyHeight / 2), 0, maxStart)
+      const title = truncate(` ${dialog.title}${dialog.note ? ` — ${dialog.note}` : ""}`, width)
+      rows.push(state.color ? `${BOLD}${FG(state.theme.title)}${title}${RESET}` : `${BOLD}${title}${RESET}`)
+      for (let i = 0; i < bodyHeight; i++) {
+        const index = start + i
+        const item = dialog.items[index]
+        if (!item) {
+          rows.push("")
+          continue
+        }
+        const selected = index === dialog.selected
+        const mark = item.current ? "*" : " "
+        const description = item.description ? ` — ${item.description}` : ""
+        const text = truncate(` ${selected ? ">" : " "} ${mark} ${item.label}${description}`, width)
+        rows.push(state.color && selected ? `${REVERSE}${text}${RESET}` : text)
+      }
+      rows.push(`${DIM}${truncate(" ↑/↓·j/k 이동 · Enter 선택 · q/esc 닫기", width)}${RESET}`)
+    } else if (state.viewer) {
       const v = state.viewer
       const bodyHeight = height - 3
       v.scroll = clamp(v.scroll, 0, Math.max(0, v.lines.length - bodyHeight))
       const title = truncate(` ${v.title}`, width)
-      rows.push(state.color ? `${BOLD}${C.title}${title}${RESET}` : `${BOLD}${title}${RESET}`)
+      rows.push(state.color ? `${BOLD}${FG(state.theme.title)}${title}${RESET}` : `${BOLD}${title}${RESET}`)
       for (let i = 0; i < bodyHeight; i++) {
-        rows.push(truncate(v.lines[v.scroll + i] ?? "", width))
+        rows.push(renderLine(v.lines[v.scroll + i] ?? "", width, state.color, v.diff, state.theme))
       }
-      rows.push(`${C.hint}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
+      rows.push(`${DIM}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
     } else {
-      const bodyHeight = height - 3
-      const start = Math.max(0, state.log.length - bodyHeight)
-      const visible = state.log.slice(start)
+      const mentionRows = state.mention?.items.length ?? 0
+      const bodyHeight = Math.max(0, height - 3 - mentionRows)
+      const maxScroll = Math.max(0, state.log.length - bodyHeight)
+      state.logScroll = clamp(state.logScroll, 0, maxScroll)
+      const end = state.log.length - state.logScroll
+      const start = Math.max(0, end - bodyHeight)
+      const visible = state.log.slice(start, end)
       for (let i = 0; i < bodyHeight; i++) {
-        rows.push(truncate(visible[i] ?? "", width))
+        const line = visible[i]
+        rows.push(
+          renderLine(
+            line?.text ?? "",
+            mainWidth,
+            state.color,
+            line?.diff ?? false,
+            state.theme,
+            line?.prefix,
+            line?.tone,
+            line?.lang,
+          ),
+        )
+      }
+      if (state.mention) {
+        for (let i = 0; i < state.mention.items.length; i++) {
+          const text = truncate(` ${i === state.mention.selected ? ">" : " "} @${state.mention.items[i]}`, mainWidth)
+          rows.push(state.color && i === state.mention.selected ? `${REVERSE}${text}${RESET}` : text)
+        }
       }
       const promptText = "> "
-      const room = Math.max(0, width - displayWidth(promptText))
+      const room = Math.max(0, mainWidth - displayWidth(promptText))
       const input = truncate(state.input, room)
-      const prompt = state.color ? `${C.prompt}>${RESET} ` : promptText
+      const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
       rows.push(`${prompt}${input}`)
-      rows.push(`${C.hint}${truncate(" Enter 전송 · /help 명령 · Ctrl+C 종료", width)}${RESET}`)
+      const attached = state.session?.attachments().length ?? 0
+      const attachRaw = attached > 0 ? ` · 이미지 ${attached}` : ""
+      rows.push(
+        `${DIM}${truncate(` Enter 전송${attachRaw} · /help · PgUp/PgDn·휠 스크롤 · ${keybinds.sidebar_toggle} 사이드바 · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+C`, mainWidth)}${RESET}`,
+      )
+      if (state.sidebar) {
+        const lines = sidebarLines()
+        const contentRows = Math.max(0, height - 2)
+        state.sidebarScroll = clamp(state.sidebarScroll, 0, Math.max(0, lines.length - contentRows))
+        for (let i = 1; i < rows.length; i++) {
+          const index = i - 1
+          const side =
+            index >= contentRows
+              ? { text: `${keybinds.sidebar_toggle} 닫기`, muted: true }
+              : lines[state.sidebarScroll + index]
+          rows[i] = composeSidebar(side, rows[i] ?? "", sideWidth)
+        }
+      }
     }
 
     while (rows.length < height) rows.push("")
-    const frame = rows.slice(0, height).map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
+    const visibleRows = rows.slice(0, height)
+    state.screenLines = visibleRows.map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
+    if (state.selection) {
+      const { start, end } = orderedSelection(state.selection)
+      for (let row = Math.max(0, start.row); row <= Math.min(height - 1, end.row); row++) {
+        const from = row === start.row ? start.col : 0
+        const to = row === end.row ? end.col + 1 : width
+        visibleRows[row] = highlightColumns(visibleRows[row] ?? "", from, to)
+      }
+    }
+    const frame = visibleRows.map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
     write(`${HOME}${CLEAR}${frame}`)
-    if (!state.viewer) {
+    if (!state.viewer && !state.whichKey && !state.dialog) {
       const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
-      const col = Math.min(width, displayWidth("> ") + displayWidth(before) + 1)
+      const col = Math.min(width, sideWidth + displayWidth("> ") + displayWidth(before) + 1)
       write(`${ESC}${inputRow};${col}H`)
     } else {
       write(`${ESC}${height};1H`)
@@ -142,6 +570,7 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
 
   let frame: ReturnType<typeof setTimeout> | null = null
   const schedule = () => {
+    if (state.suspended) return
     if (frame) return
     frame = setTimeout(() => {
       frame = null
@@ -149,11 +578,364 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     }, 16)
   }
 
+  /** 외부 편집기를 위해 화면과 raw 입력을 잠시 되돌린다. */
+  const suspend = () => {
+    if (state.suspended || state.closed) return
+    state.suspended = true
+    if (frame) {
+      clearTimeout(frame)
+      frame = null
+    }
+    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_SHOW}${ALT_OFF}`)
+    if (stdin.isTTY) stdin.setRawMode(false)
+    stdin.off("data", onData)
+    stdin.pause()
+  }
+
+  const resume = () => {
+    if (!state.suspended || state.closed) return
+    state.suspended = false
+    write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
+    if (stdin.isTTY) stdin.setRawMode(true)
+    stdin.on("data", onData)
+    stdin.resume()
+    draw()
+  }
+
+  /** `$VISUAL`/`$EDITOR`로 현재 입력을 편집하고 결과를 입력줄에 되돌린다. */
+  const openExternalEditor = async () => {
+    const editor = (process.env.VISUAL || process.env.EDITOR || "").trim()
+    if (!editor) {
+      addLog("$VISUAL 또는 $EDITOR가 설정되지 않았다.")
+      return
+    }
+    const file = join(tmpdir(), `croakcode-editor-${randomUUID()}.md`)
+    try {
+      writeFileSync(file, state.input, { encoding: "utf8", mode: 0o600 })
+    } catch {
+      addLog("편집기 임시 파일을 만들 수 없다.")
+      return
+    }
+    suspend()
+    const parts = editor.split(/\s+/)
+    let code = -1
+    try {
+      code = await new Promise<number>((resolve) => {
+        let settled = false
+        const finish = (value: number) => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        }
+        try {
+          const proc = spawn(parts[0] as string, [...parts.slice(1), file], {
+            cwd: process.cwd(),
+            stdio: "inherit",
+            shell: process.platform === "win32",
+          })
+          proc.on("error", () => finish(-1))
+          proc.on("close", (value) => finish(value ?? -1))
+        } catch {
+          finish(-1)
+        }
+      })
+    } finally {
+      if (code === 0) {
+        try {
+          const content = readFileSync(file, "utf8").replace(/\r\n/g, "\n").replace(/\n+$/, "")
+          setInput(content, content.length)
+        } catch {
+          addLog("편집기 결과를 읽을 수 없다.")
+        }
+      } else {
+        addLog(`편집기를 정상 종료하지 않았다(exit=${code}).`)
+      }
+      rmSync(file, { force: true })
+      resume()
+    }
+  }
+
+  const openDialog = (
+    title: string,
+    items: DialogItem[],
+    onSelect: Dialog["onSelect"],
+    note?: string,
+    onCancel?: () => void,
+    selected = 0,
+    quick?: Record<string, number>,
+  ) => {
+    state.dialog = { title, items, selected, note, onSelect, onCancel, quick }
+    state.mention = null
+    schedule()
+  }
+
+  // 승인 요청은 동시에 여러 개가 올 수 있다. 한 번에 하나만 보여 주고 나머지는 큐에 둔다.
+  const approvalQueue: Array<{ request: ApprovalRequest; resolve: (decision: ApprovalDecision) => void }> = []
+  let approvalActive = false
+
+  const finishApproval = (decision: ApprovalDecision) => {
+    const current = approvalQueue.shift()
+    approvalActive = false
+    if (current) current.resolve(decision)
+    presentApproval()
+  }
+
+  const presentApproval = () => {
+    if (approvalActive) return
+    if (state.closed) {
+      for (const item of approvalQueue.splice(0)) item.resolve("deny")
+      return
+    }
+    const current = approvalQueue[0]
+    if (!current) return
+    approvalActive = true
+    const { request } = current
+    const items: DialogItem[] = [
+      { label: "한 번 허용 (y)", value: "once", description: "이번 호출만 실행" },
+    ]
+    const quick: Record<string, number> = { y: 0 }
+    if (request.allowAlways !== false) {
+      quick.a = items.length
+      items.push({ label: "이 세션에서 항상 허용 (a)", value: "always", description: "같은 요청은 다시 묻지 않음" })
+      if (request.rule) {
+        quick.p = items.length
+        items.push({
+          label: "이 프로젝트에서 항상 허용 (p)",
+          value: "always-project",
+          description: "이 프로젝트의 다음 세션에도 적용되는 규칙으로 저장",
+        })
+        if (request.workspace) {
+          quick.w = items.length
+          items.push({
+            label: "이 워크스페이스에서만 항상 허용 (w)",
+            value: "always-workspace",
+            description: `${request.workspace.name} 워크스페이스에만 적용되는 규칙으로 저장`,
+          })
+        }
+        quick.g = items.length
+        items.push({
+          label: "모든 프로젝트에서 항상 허용 (g)",
+          value: "always-global",
+          description: "모든 프로젝트에 적용되는 전역 승인 규칙으로 저장",
+        })
+      }
+    }
+    quick.n = items.length
+    items.push({ label: "거부 (n)", value: "deny", description: "실행하지 않음" })
+    openDialog(
+      request.title,
+      items,
+      (item) => {
+        const value = item.value
+        finishApproval(
+          value === "once" ||
+          value === "always" ||
+          value === "always-project" ||
+          value === "always-workspace" ||
+          value === "always-global"
+            ? value
+            : "deny",
+        )
+      },
+      request.detail ?? request.patterns?.join(", "),
+      () => finishApproval("deny"),
+      items.length - 1,
+      quick,
+    )
+  }
+
+  const approve = (request: ApprovalRequest): Promise<ApprovalDecision> =>
+    new Promise((resolve) => {
+      if (state.closed) {
+        resolve("deny")
+        return
+      }
+      approvalQueue.push({ request, resolve })
+      presentApproval()
+    })
+
+  const cancelApprovals = () => {
+    approvalActive = false
+    state.dialog = null
+    for (const item of approvalQueue.splice(0)) item.resolve("deny")
+  }
+
+  const showChoices = async (
+    kind: SessionChoiceKind,
+    title: string,
+    apply: (value: string) => void,
+  ) => {
+    if (!state.session) return
+    let result
+    try {
+      result = await state.session.choices(kind)
+    } catch (error) {
+      addLog(`${title} 목록을 읽지 못했다: ${(error as Error).message}`)
+      return
+    }
+    if (state.closed) return
+    openDialog(
+      title,
+      result.items.map((item) => ({
+        label: item.label,
+        value: item.value,
+        description: item.description,
+        current: item.current,
+      })),
+      (item) => apply(item.value),
+      result.note,
+    )
+  }
+
+  const openThemeDialog = () => {
+    openDialog(
+      "테마",
+      themeNames(config.themes).map((name) => ({
+        label: name,
+        value: name,
+        current: name === state.theme.name,
+      })),
+      (item) => {
+        config.theme = item.value
+        state.theme = resolveTheme(item.value, config.colors, config.themes)
+        addLog(`테마: ${item.value} (이 세션에만 적용)`)
+      },
+      "선택하면 이 세션의 색상이 바뀐다.",
+    )
+  }
+
+  const openStatusDialog = () => {
+    const s = state.status
+    const tokens = s.usage
+      ? s.usage.input + s.usage.output + s.usage.reasoning + s.usage.cache.read + s.usage.cache.write
+      : 0
+    const items: DialogItem[] = [
+      { label: "세션", value: s.sessionId ?? "-" },
+      { label: "이름", value: s.name },
+      ...(s.title && s.title !== s.name ? [{ label: "제목", value: s.title }] : []),
+      ...(s.model ? [{ label: "모델", value: `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` }] : []),
+      ...(s.agent ? [{ label: "에이전트", value: s.agent }] : []),
+      { label: "수신", value: s.inbound },
+      { label: "동료", value: String(s.peers) },
+      ...(s.thinking ? [{ label: "사고 표시", value: s.thinking === "show" ? "펼침" : "접힘" }] : []),
+      ...(s.cwd ? [{ label: "작업 디렉터리", value: s.cwd }] : []),
+      { label: "토큰", value: tokens.toLocaleString() },
+      { label: "컨텍스트", value: `${s.contextLimit ? Math.round((tokens / s.contextLimit) * 100) : 0}%` },
+      { label: "비용", value: MONEY.format(s.cost ?? 0) },
+      ...(s.todos ? [{ label: "할 일", value: `${s.todos.done}/${s.todos.total} 완료` }] : []),
+      ...(s.mcp ?? []).map((server) => ({
+        label: `MCP ${server.name}`,
+        value:
+          server.state === "connected"
+            ? `연결됨 (도구 ${server.tools})`
+            : server.state === "needs_auth"
+              ? "인증 필요"
+              : "실패",
+      })),
+      ...(s.lsp ?? []).map((server) => ({
+        label: `LSP ${server.id}`,
+        value: `${server.status} · ${server.root}`,
+      })),
+      ...(s.files ?? []).map((entry) => ({
+        label: `파일 ${entry.file}`,
+        value: `+${entry.additions} -${entry.deletions}`,
+      })),
+    ]
+    openDialog(
+      "상태",
+      items.map((item) => ({
+        label: `${item.label}: ${item.value}`,
+        value: item.value,
+      })),
+      () => {},
+      "읽기 전용",
+    )
+  }
+
+  const PALETTE: Array<{ name: string; summary: string }> = [
+    { name: "model", summary: "모델과 추론 수준을 고른다" },
+    { name: "agents", summary: "에이전트 역할을 고른다" },
+    { name: "skills", summary: "스킬 목록을 보고 실행한다" },
+    { name: "mcp", summary: "MCP 서버를 다시 연결한다" },
+    { name: "providers", summary: "공급자와 로그인 상태를 본다" },
+    { name: "sessions", summary: "저장된 세션을 연다" },
+    { name: "tasks", summary: "위임 태스크와 백그라운드 결과를 본다" },
+    { name: "croak", summary: "다른 세션에 질문을 보내고 답변을 모은다" },
+    { name: "status", summary: "세션 상태를 본다" },
+    { name: "theme", summary: "이 세션의 색상 테마를 고른다" },
+    { name: "help", summary: "전체 명령을 본다" },
+    { name: "commands", summary: "사용자 명령·스킬·MCP 프롬프트를 본다" },
+    { name: "todos", summary: "세션 할 일 목록을 본다" },
+    { name: "timeline", summary: "메시지 타임라인을 본다" },
+    { name: "copy", summary: "마지막 assistant 메시지나 전체 트랜스크립트를 복사한다" },
+    { name: "compact", summary: "이전 대화를 요약해 줄인다" },
+    { name: "context", summary: "컨텍스트 한도와 사용률을 본다" },
+    { name: "undo", summary: "마지막 턴을 되돌린다" },
+    { name: "redo", summary: "되돌린 턴을 복구한다" },
+    { name: "fork", summary: "현재 세션을 복제해 새 세션으로 이어간다" },
+    { name: "thinking", summary: "모델 사고 본문을 펼치거나 접는다" },
+    { name: "plugins", summary: "로드한 플러그인과 도구를 본다" },
+    { name: "whoami", summary: "로그인 사용자를 본다" },
+    { name: "login", summary: "croak-gate에 로그인한다" },
+    { name: "logout", summary: "로그인 세션을 지운다" },
+    { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
+    { name: "permissions", summary: "저장된 프로젝트/워크스페이스/전역 승인 규칙을 본다" },
+    { name: "projects", summary: "프로젝트를 고르고 그 작업 디렉터리에서 새 세션을 연다" },
+    { name: "workspaces", summary: "현재 프로젝트의 워크스페이스를 관리한다" },
+    { name: "share", summary: "세션 공유를 요청한다" },
+    { name: "unshare", summary: "세션 공유를 해제한다" },
+  ]
+
+  const openPalette = () => {
+    openDialog(
+      "명령 팔레트",
+      PALETTE.map((item) => ({
+        label: `/${item.name}`,
+        value: item.name,
+        description: item.summary,
+      })),
+      (item) => setInput(`/${item.value}`, item.value.length + 1),
+      "선택하면 입력창에 명령을 채운다. 인자는 이어서 입력하라.",
+    )
+  }
+
+  const chooseDialog = () => {
+    const dialog = state.dialog
+    if (!dialog) return
+    const item = dialog.items[clamp(dialog.selected, 0, Math.max(0, dialog.items.length - 1))]
+    state.dialog = null
+    if (item) dialog.onSelect(item)
+    schedule()
+  }
+
+  const copyToClipboard = (text: string | null, label: string, empty: string) => {
+    if (!text) {
+      addLog(empty)
+      return
+    }
+    try {
+      writeClipboard(text)
+      addLog(`${label}를 클립보드에 복사했다.`)
+    } catch {
+      addLog("클립보드에 복사하지 못했다.")
+    }
+  }
+
+  const copyLastAssistant = () => {
+    copyToClipboard(state.session?.lastAssistantText() ?? null, "마지막 assistant 메시지", "복사할 assistant 메시지가 없다.")
+  }
+
+  const copySessionTranscript = () => {
+    copyToClipboard(state.session?.transcriptText() ?? null, "세션 트랜스크립트", "복사할 대화가 없다.")
+  }
+
   const submit = () => {
     const line = state.input
     state.input = ""
     state.cursor = 0
+    state.mention = null
     state.historyIdx = -1
+    state.logScroll = 0
     if (line.trim()) {
       // 직전 항목과 같으면 중복 저장하지 않는다(히스토리 재호출 대응).
       if (state.history[state.history.length - 1] !== line) {
@@ -163,12 +945,195 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     }
     schedule()
     if (!line.trim() || !state.session) return
+    // 목록만 보여 주는 슬래시 명령은 TUI 대화상자로 연다.
+    const command = line.trim()
+    if (command === "/agents") {
+      void showChoices("agents", "에이전트", (value) => void state.session?.handleLine(`/agents ${value}`))
+      return
+    }
+    if (command === "/model") {
+      void showChoices("models", "모델", (value) => void state.session?.handleLine(`/model ${value}`))
+      return
+    }
+    if (command === "/skills") {
+      void showChoices("skills", "스킬", (value) => setInput(`/${value} `, value.length + 2))
+      return
+    }
+    if (command === "/mcp") {
+      void showChoices("mcp", "MCP 서버", (value) => void state.session?.handleLine(`/mcp reconnect ${value}`))
+      return
+    }
+    if (command === "/providers") {
+      void showChoices("providers", "공급자", (value) => {
+        if (value === "litellm-head") {
+          void state.session?.handleLine("/login")
+          return
+        }
+        addLog(`공급자 ${value}: 이 세션은 croak-gate 공급자로만 모델을 호출한다.`)
+      })
+      return
+    }
+    if (command === "/projects") {
+      void showChoices("projects", "프로젝트", (value) => {
+        if (!state.session?.switchProject) {
+          addLog("이 실행 모드에서는 프로젝트를 바로 전환할 수 없다.")
+          return
+        }
+        void state.session.switchProject(value)
+      })
+      return
+    }
+    if (command === "/sessions") {
+      void showChoices("sessions", "세션", (value) => {
+        const text = state.session?.historyView(value)
+        if (!text) {
+          addLog(`세션을 찾을 수 없다: ${value}`)
+          return
+        }
+        state.viewer = { title: `세션 ${value}`, lines: text.split("\n"), scroll: 0, diff: false }
+        schedule()
+      })
+      return
+    }
+    if (command === "/tasks") {
+      void showChoices("tasks", "태스크", (value) => {
+        const text = state.session?.taskView(value)
+        if (!text) {
+          addLog(`태스크를 찾을 수 없다: ${value}`)
+          return
+        }
+        state.viewer = { title: `태스크 ${value}`, lines: text.split("\n"), scroll: 0, diff: false }
+        schedule()
+      })
+      return
+    }
+    if (command === "/croak view") {
+      const text = state.session.croakView?.()
+      if (!text) {
+        addLog("croak 기록이 없다.")
+        return
+      }
+      state.viewer = { title: "croak", lines: text.split("\n"), scroll: 0, diff: false }
+      schedule()
+      return
+    }
+    if (command === "/status") {
+      openStatusDialog()
+      return
+    }
+    if (command === "/theme") {
+      openThemeDialog()
+      return
+    }
+    if (command === "/palette") {
+      openPalette()
+      return
+    }
+    const copy = /^\/copy(?:\s+(.*))?$/.exec(command)
+    if (copy) {
+      const target = copy[1]?.trim() ?? ""
+      if (target && target !== "last" && target !== "all") {
+        addLog("사용법: /copy [last|all] (기본 all)")
+        return
+      }
+      if (target === "last") copyLastAssistant()
+      else copySessionTranscript()
+      return
+    }
+    // TUI 플러그인 슬래시 명령은 세션 명령보다 먼저 처리한다. 다만 세션이 직접
+    // 처리하는 이름(/login, /whoami 등)은 플러그인이 가로채지 않는다. 플러그인의
+    // JSX 다이얼로그를 줄 기반 TUI에서 그릴 수 없어 세션 구현이 더 완전하다.
+    const plugin = tuiCommandMatch(plugins?.commands ?? [], command)
+    if (plugin && !SESSION_SLASH_COMMANDS.has(plugin.command.slashName ?? "")) {
+      Promise.resolve()
+        .then(() => plugin.command.run(plugin.args))
+        .catch((error: unknown) => {
+          const name = plugin.command.slashName ?? plugin.command.name ?? "command"
+          addLog(`(플러그인 오류) /${name}: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      return
+    }
     void state.session.handleLine(line)
+  }
+
+  let mentionCache: { root: string; at: number; files: string[] } | null = null
+  const mentionFiles = (): string[] => {
+    const root = state.status.cwd || process.cwd()
+    if (mentionCache?.root === root && Date.now() - mentionCache.at < 1_500) return mentionCache.files
+    const files = options.listFiles ? options.listFiles() : findFiles(root, "**/*").files
+    mentionCache = { root, at: Date.now(), files }
+    return files
+  }
+
+  /** 커서 앞의 `@질의`를 찾아 파일 후보를 갱신한다. 공백이 끼면 닫는다. */
+  const refreshMention = () => {
+    const before = state.input.slice(0, state.cursor)
+    const at = before.lastIndexOf("@")
+    if (at < 0) {
+      state.mention = null
+      return
+    }
+    if (at > 0 && !/\s/.test(before[at - 1] as string)) {
+      state.mention = null
+      return
+    }
+    const query = before.slice(at + 1)
+    if (/\s/.test(query)) {
+      state.mention = null
+      return
+    }
+    const lower = query.toLowerCase()
+    const items = mentionFiles()
+      .map((file) => {
+        const base = file.split("/").at(-1)?.toLowerCase() ?? file.toLowerCase()
+        const score = !lower ? 0 : base.startsWith(lower) ? 0 : base.includes(lower) ? 1 : file.toLowerCase().includes(lower) ? 2 : -1
+        return { file, score }
+      })
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => a.score - b.score || a.file.length - b.file.length || a.file.localeCompare(b.file))
+      .slice(0, 6)
+      .map((entry) => entry.file)
+    state.mention = items.length > 0 ? { start: at, query, selected: 0, items } : null
   }
 
   const setInput = (value: string, cursor: number) => {
     state.input = value
     state.cursor = clamp(cursor, 0, value.length)
+    refreshMention()
+  }
+
+  const acceptMention = (): boolean => {
+    const mention = state.mention
+    if (!mention || mention.items.length === 0) return false
+    const path = mention.items[clamp(mention.selected, 0, mention.items.length - 1)] as string
+    let end = state.cursor
+    while (end < state.input.length && !/\s/.test(state.input[end] as string)) end++
+    const replacement = `@${path} `
+    const value = state.input.slice(0, mention.start) + replacement + state.input.slice(end)
+    setInput(value, mention.start + replacement.length)
+    return true
+  }
+
+  const handleMentionKey = (key: string): boolean => {
+    const mention = state.mention
+    if (!mention) return false
+    if (key === "\x1b[A" || key === "\x10") {
+      mention.selected = (mention.selected - 1 + mention.items.length) % mention.items.length
+      schedule()
+      return true
+    }
+    if (key === "\x1b[B" || key === "\x0e") {
+      mention.selected = (mention.selected + 1) % mention.items.length
+      schedule()
+      return true
+    }
+    if (key === "\t" || key === "\r" || key === "\n") return acceptMention()
+    if (key === "\x1b") {
+      state.mention = null
+      schedule()
+      return true
+    }
+    return false
   }
 
   const insert = (text: string) => {
@@ -202,88 +1167,476 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     setInput(value, value.length)
   }
 
-  // 입력 편집용 키 처리. 이스케이프 시퀀스는 완성된 단위로 전달된다.
-  const handleEditKey = (key: string): boolean => {
-    switch (key) {
-      case "\r":
-      case "\n":
-        submit()
-        return true
-      case "\x7f":
-      case "\b":
-        backspace()
-        return true
-      case "\x03": // Ctrl+C
+  const persistStash = () => saveStash(stashFile, state.stash)
+
+  const attachClipboard = () => {
+    if (!state.session) return
+    try {
+      const image = readClipboard()
+      if (!image) {
+        addLog("클립보드에 이미지가 없다.")
+        return
+      }
+      state.session.attach([image])
+      addLog(`[이미지 첨부] ${describeImage(image)}`)
+    } catch (error) {
+      addLog(`이미지 첨부 실패: ${(error as Error).message}`)
+    }
+  }
+
+  const stashPrompt = () => {
+    if (!state.input.trim()) return
+    state.stash.push(state.input)
+    if (state.stash.length > MAX_STASH) state.stash.splice(0, state.stash.length - MAX_STASH)
+    persistStash()
+    setInput("", 0)
+    state.historyIdx = -1
+  }
+
+  const popStash = () => {
+    const value = state.stash.pop()
+    if (value === undefined) return
+    persistStash()
+    setInput(value, value.length)
+    state.historyIdx = -1
+  }
+
+  const listStash = () => {
+    if (state.stash.length === 0) return
+    const lines: string[] = []
+    state.stash.forEach((entry, index) => {
+      const parts = entry.split("\n")
+      lines.push(`[${index + 1}] ${parts[0]}`)
+      for (const part of parts.slice(1)) lines.push(`    ${part}`)
+    })
+    state.viewer = { title: `Stash (${state.stash.length})`, lines, scroll: 0, diff: false }
+  }
+
+  const runEditAction = (action: KeybindAction): void => {
+    switch (action) {
+      case "app_exit":
         void state.session?.interrupt()
         close()
-        return true
-      case "\x04": // Ctrl+D
+        return
+      case "input_submit":
+        submit()
+        return
+      case "input_backspace":
+        backspace()
+        return
+      case "input_delete":
+        deleteForward()
+        return
+      case "input_delete_or_exit":
         if (state.input.length === 0) {
           void state.session?.interrupt()
           close()
         } else {
           deleteForward()
         }
-        return true
-      case "\x01": // Ctrl+A
-        setInput(state.input, 0)
-        return true
-      case "\x05": // Ctrl+E
-        setInput(state.input, state.input.length)
-        return true
-      case "\x0b": // Ctrl+K: 줄 끝까지 삭제
-        setInput(state.input.slice(0, state.cursor), state.cursor)
-        return true
-      case "\x15": // Ctrl+U: 줄 시작까지 삭제
-        setInput(state.input.slice(state.cursor), 0)
-        return true
-      case "\x1b[D": // left
+        return
+      case "input_move_left":
         setInput(state.input, state.cursor - 1)
-        return true
-      case "\x1b[C": // right
+        return
+      case "input_move_right":
         setInput(state.input, state.cursor + 1)
-        return true
-      case "\x1b[H":
-      case "\x1b[1~":
-      case "\x1bOH":
+        return
+      case "input_home":
         setInput(state.input, 0)
-        return true
-      case "\x1b[F":
-      case "\x1b[4~":
-      case "\x1bOF":
+        return
+      case "input_end":
         setInput(state.input, state.input.length)
-        return true
-      case "\x1b[3~": // delete
-        deleteForward()
-        return true
-      case "\x1b[A": // up
+        return
+      case "input_clear_after":
+        setInput(state.input.slice(0, state.cursor), state.cursor)
+        return
+      case "input_clear_before":
+        setInput(state.input.slice(state.cursor), 0)
+        return
+      case "history_prev":
         historyPrev()
-        return true
-      case "\x1b[B": // down
+        return
+      case "history_next":
         historyNext()
-        return true
+        return
+      case "messages_page_up":
+        state.logScroll += Math.max(1, state.height - 3)
+        return
+      case "messages_page_down":
+        state.logScroll = Math.max(0, state.logScroll - Math.max(1, state.height - 3))
+        return
+      case "agent_cycle":
+        state.session?.cycleAgent()
+        return
+      case "session_share":
+        void state.session?.handleLine("/share")
+        return
+      case "session_unshare":
+        void state.session?.handleLine("/unshare")
+        return
+      case "messages_copy":
+        copyLastAssistant()
+        return
+      case "session_copy":
+        copySessionTranscript()
+        return
+      case "display_thinking":
+        void state.session?.handleLine("/thinking")
+        return
+      case "sidebar_toggle":
+        state.sidebar = !state.sidebar
+        state.sidebarScroll = 0
+        schedule()
+        return
+      case "which_key_toggle":
+        state.whichKey = state.whichKey ? null : { scroll: 0 }
+        schedule()
+        return
+      case "image_paste":
+        attachClipboard()
+        return
+      case "palette_open":
+        openPalette()
+        return
+      case "stash_save":
+        stashPrompt()
+        return
+      case "stash_pop":
+        popStash()
+        return
+      case "stash_list":
+        listStash()
+        return
+      case "input_editor":
+        void openExternalEditor()
+        return
       default:
-        return false
+        return
     }
+  }
+
+  // 입력 편집용 키 처리. 설정에 없는 키는 일반 문자로 취급한다.
+  const handleEditKey = (sequence: string): boolean => {
+    const action = matchAction(keyFromSequence(sequence), keybinds, EDITOR_ACTIONS)
+    if (!action) return false
+    if (action === "agent_cycle" && !agentCycle) return false
+    runEditAction(action)
+    return true
   }
 
   // 부분 이스케이프 시퀀스 버퍼
   let pending = ""
   const ESC_RE = /\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])/
 
-  const onData = (chunk: Buffer) => {
-    if (state.closed) return
-    if (state.viewer) {
-      handleViewerKey(chunk.toString("utf8"))
+  const handleMouse = (sequence: string): boolean => {
+    const match = MOUSE_RE.exec(sequence)
+    if (!match) return false
+    if (!state.mouse) return true
+    const code = Number(match[1])
+    const x = Number(match[2]) - 1
+    const y = Number(match[3]) - 1
+    const released = match[4] === "m"
+    const point = (): Point => ({
+      row: clamp(y, 0, state.height - 1),
+      col: clamp(x, 0, state.width - 1),
+    })
+
+    if ((code & 64) !== 0) {
+      const button = code & 3
+      if (button !== 0 && button !== 1) return true
+      state.selection = null
+      const amount = 3
+      if (state.whichKey) {
+        state.whichKey.scroll += button === 0 ? -amount : amount
+      } else if (state.dialog) {
+        state.dialog.selected = clamp(
+          state.dialog.selected + (button === 0 ? -amount : amount),
+          0,
+          Math.max(0, state.dialog.items.length - 1),
+        )
+      } else if (state.viewer) {
+        state.viewer.scroll += button === 0 ? -amount : amount
+      } else if (state.sidebar && x + 1 <= sidebarColumns(state.width)) {
+        state.sidebarScroll = Math.max(0, state.sidebarScroll + (button === 0 ? -amount : amount))
+      } else {
+        state.logScroll = Math.max(0, state.logScroll + (button === 0 ? amount : -amount))
+      }
+      schedule()
+      return true
+    }
+
+    if (released) {
+      const selection = state.selection
+      if (!selection) return true
+      selection.end = point()
+      state.selection = null
+      const text = selectionText(selection, state.screenLines)
+      if (text) {
+        try {
+          writeClipboard(text)
+        } catch {
+          // 클립보드 도구가 없어도 화면은 계속 쓸 수 있게 둔다.
+        }
+      }
+      schedule()
+      return true
+    }
+
+    // 왼쪽 버튼만 텍스트 선택에 쓴다. 가운데/오른쪽 버튼은 무시한다.
+    if ((code & 3) !== 0) return true
+    if ((code & 32) !== 0) {
+      if (!state.selection) return true
+      state.selection.end = point()
+      schedule()
+      return true
+    }
+    state.selection = { start: point(), end: point() }
+    schedule()
+    return true
+  }
+
+  const handleViewerKey = (sequence: string) => {
+    const v = state.viewer
+    if (!v) return
+    const action = matchAction(keyFromSequence(sequence), keybinds, VIEWER_ACTIONS)
+    switch (action) {
+      case "viewer_close":
+        state.viewer = null
+        return
+      case "viewer_scroll_down":
+        v.scroll += 1
+        return
+      case "viewer_scroll_up":
+        v.scroll -= 1
+        return
+      case "viewer_page_down":
+        v.scroll += state.height - 3
+        return
+      case "viewer_page_up":
+        v.scroll -= state.height - 3
+        return
+      default:
+        return
+    }
+  }
+
+  const handleDialogKey = (sequence: string) => {
+    const dialog = state.dialog
+    if (!dialog) return
+    const quick = dialog.quick?.[sequence]
+    if (quick !== undefined) {
+      dialog.selected = quick
+      chooseDialog()
       return
     }
-    let text = pending + chunk.toString("utf8")
-    pending = ""
+    const action = matchAction(keyFromSequence(sequence), keybinds, DIALOG_ACTIONS)
+    const last = Math.max(0, dialog.items.length - 1)
+    switch (action) {
+      case "dialog_close":
+        state.dialog = null
+        dialog.onCancel?.()
+        return
+      case "dialog_select":
+        chooseDialog()
+        return
+      case "dialog_down":
+        dialog.selected = Math.min(last, dialog.selected + 1)
+        return
+      case "dialog_up":
+        dialog.selected = Math.max(0, dialog.selected - 1)
+        return
+      case "dialog_page_down":
+        dialog.selected = Math.min(last, dialog.selected + state.height - 3)
+        return
+      case "dialog_page_up":
+        dialog.selected = Math.max(0, dialog.selected - (state.height - 3))
+        return
+      default:
+        return
+    }
+  }
 
+  const handleDialogText = (text: string) => {
     while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      if (text === "\x1b") {
+        handleDialogKey(text)
+        text = ""
+        continue
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
       const m = ESC_RE.exec(text)
       if (m && m.index === 0) {
-        handleEditKey(m[0])
+        handleDialogKey(m[0])
+        text = text.slice(m[0].length)
+        continue
+      }
+      if (text[0] === "\x1b") {
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleDialogKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
+        handleDialogKey("\x1b")
+        text = text.slice(1)
+        continue
+      }
+      const ch = text[0] as string
+      text = text.slice(1)
+      handleDialogKey(ch)
+    }
+    schedule()
+  }
+
+  const handleViewerText = (text: string) => {
+    while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
+      const m = ESC_RE.exec(text)
+      if (m && m.index === 0) {
+        handleViewerKey(m[0])
+        text = text.slice(m[0].length)
+        continue
+      }
+      if (text[0] === "\x1b") {
+        if (text.length === 1) {
+          pending = text
+          break
+        }
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleViewerKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
+        handleViewerKey("\x1b")
+        text = text.slice(1)
+        continue
+      }
+      const ch = text[0] as string
+      text = text.slice(1)
+      handleViewerKey(ch)
+    }
+    schedule()
+  }
+
+  const handleWhichKeyKey = (sequence: string) => {
+    if (!state.whichKey) return
+    const action = matchAction(keyFromSequence(sequence), keybinds, WHICH_KEY_ACTIONS)
+    switch (action) {
+      case "which_key_toggle":
+      case "which_key_close":
+        state.whichKey = null
+        return
+      case "which_key_scroll_down":
+        state.whichKey.scroll += 1
+        return
+      case "which_key_scroll_up":
+        state.whichKey.scroll -= 1
+        return
+      case "which_key_page_down":
+        state.whichKey.scroll += state.height - 3
+        return
+      case "which_key_page_up":
+        state.whichKey.scroll -= state.height - 3
+        return
+      default:
+        return
+    }
+  }
+
+  const handleWhichKeyText = (text: string) => {
+    while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      // 패널에서는 ESC 한 번으로 닫는다.
+      if (text === "\x1b") {
+        handleWhichKeyKey(text)
+        text = ""
+        continue
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
+      const m = ESC_RE.exec(text)
+      if (m && m.index === 0) {
+        handleWhichKeyKey(m[0])
+        text = text.slice(m[0].length)
+        continue
+      }
+      if (text[0] === "\x1b") {
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleWhichKeyKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
+        handleWhichKeyKey("\x1b")
+        text = text.slice(1)
+        continue
+      }
+      const ch = text[0] as string
+      text = text.slice(1)
+      handleWhichKeyKey(ch)
+    }
+    schedule()
+  }
+
+  const onData = (chunk: Buffer) => {
+    if (state.closed) return
+    let text = pending + chunk.toString("utf8")
+    pending = ""
+    if (state.dialog) {
+      handleDialogText(text)
+      return
+    }
+    if (state.whichKey) {
+      handleWhichKeyText(text)
+      return
+    }
+    if (state.viewer) {
+      handleViewerText(text)
+      return
+    }
+
+    while (text.length > 0) {
+      const mouse = MOUSE_RE.exec(text)
+      if (mouse && mouse.index === 0) {
+        handleMouse(mouse[0])
+        text = text.slice(mouse[0].length)
+        continue
+      }
+      if (text === "\x1b" && state.mention) {
+        state.mention = null
+        schedule()
+        break
+      }
+      if (text[0] === "\x1b" && incompleteEscape(text)) {
+        pending = text
+        break
+      }
+      const m = ESC_RE.exec(text)
+      if (m && m.index === 0) {
+        if (!handleMentionKey(m[0])) handleEditKey(m[0])
         text = text.slice(m[0].length)
         continue
       }
@@ -293,6 +1646,12 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
           pending = text // 다음 청크를 기다린다
           break
         }
+        // ESC + 일반 문자는 Alt 조합으로 처리한다.
+        if (text[1] !== "[" && text[1] !== "O") {
+          handleEditKey(text.slice(0, 2))
+          text = text.slice(2)
+          continue
+        }
         // 알 수 없는 이스케이프는 ESC 키로 간주하고 버린다.
         handleEditKey("\x1b")
         text = text.slice(1)
@@ -300,36 +1659,9 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
       }
       const ch = text[0] as string
       text = text.slice(1)
+      if (handleMentionKey(ch)) continue
       if (handleEditKey(ch)) continue
       if (ch >= " " || ch === "\t") insert(ch)
-    }
-    schedule()
-  }
-
-  const handleViewerKey = (text: string) => {
-    const v = state.viewer
-    if (!v) return
-    // 이스케이프 시퀀스(화살표/PageUp 등)를 먼저 처리한다.
-    const seq = ESC_RE.exec(text)
-    if (seq && seq.index === 0) {
-      const s = seq[0]
-      if (s === "\x1b[A" || s === "\x1b[5~") v.scroll -= state.height - 3
-      else if (s === "\x1b[B" || s === "\x1b[6~") v.scroll += state.height - 3
-      else if (s === "\x1b[Z") v.scroll -= 1
-      schedule()
-      return
-    }
-    for (const ch of text) {
-      if (ch === "q" || ch === "\x03" || ch === "\x1b") {
-        state.viewer = null
-        break
-      } else if (ch === "j") {
-        v.scroll += 1
-      } else if (ch === "k") {
-        v.scroll -= 1
-      } else if (ch === " ") {
-        v.scroll += state.height - 3
-      }
     }
     schedule()
   }
@@ -344,20 +1676,23 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
   const close = () => {
     if (state.closed) return
     state.closed = true
+    void plugins?.dispose?.()
+    cancelApprovals()
     if (frame) clearTimeout(frame)
     if (refresh) clearInterval(refresh)
     stdin.off("data", onData)
     stdout.off("resize", onResize)
     if (stdin.isTTY) stdin.setRawMode(false)
     stdin.pause()
-    write(`${CURSOR_SHOW}${ALT_OFF}`)
+    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_SHOW}${ALT_OFF}`)
   }
 
   return {
     writeLine(line: string) {
-      state.log.push(line)
-      if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
-      schedule()
+      for (const entry of line.split("\n")) addLog(entry)
+    },
+    writeDiff(text: string) {
+      for (const line of text.split("\n")) addLog(line, true)
     },
     setStatus(patch: Partial<Status>) {
       Object.assign(state.status, patch)
@@ -367,12 +1702,37 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
       state.statusProvider = fn
     },
     openViewer(title: string, text: string) {
-      state.viewer = { title, lines: text.split("\n"), scroll: 0 }
+      state.viewer = { title, lines: text.split("\n"), scroll: 0, diff: title.startsWith("diff") }
       schedule()
     },
+    approve,
     start(session: Session) {
       state.session = session
-      write(`${ALT_ON}${CURSOR_HIDE}`)
+      // TUI 플러그인 api.state/api.client 가 현재 세션을 읽도록 연결한다.
+      options.plugins?.bindState({
+        sessionID: session.id,
+        title: () => state.status.title ?? session.name,
+        cwd: () => state.status.cwd,
+        status: () => state.status.activity,
+        messages: () => session.tuiState?.().messages ?? [],
+        part: (messageID) => session.tuiState?.().parts?.[messageID] ?? [],
+        todo: () => session.tuiState?.().todo ?? [],
+        diff: () => session.tuiState?.().diff ?? [],
+        permission: () =>
+          approvalQueue.map((item, index) => ({
+            id: `approval-${index}`,
+            sessionID: session.id,
+            permission: item.request.rule?.permission ?? item.request.tool,
+            patterns: item.request.patterns ?? [],
+            metadata: { title: item.request.title },
+          })),
+        question: () => session.tuiState?.().question ?? [],
+        lsp: () => state.status.lsp ?? [],
+        mcp: () => state.status.mcp ?? [],
+        prompt: (text) => session.handleLine(text),
+        abort: () => session.abort(),
+      })
+      write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
       if (stdin.isTTY) stdin.setRawMode(true)
       stdin.on("data", onData)
       stdout.on("resize", onResize)
@@ -388,6 +1748,137 @@ export function createTui(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, 
     },
     close,
   }
+}
+
+function diffColor(line: string, color: boolean, theme: Theme): string | null {
+  if (!color) return null
+  if (line.startsWith("diff --git ")) return `${BOLD}${FG(theme.diffFile)}`
+  if (line.startsWith("+++ ") || line.startsWith("--- ")) return FG(theme.diffMeta)
+  if (line.startsWith("@@")) return FG(theme.diffHunk)
+  if (line.startsWith("+")) return FG(theme.diffAdd)
+  if (line.startsWith("-")) return FG(theme.diffDel)
+  if (/^(index |new file mode |deleted file mode |similarity index |rename (from|to) )/.test(line)) {
+    return FG(theme.diffMeta)
+  }
+  return null
+}
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
+}
+
+/** 인라인 코드·굵게·링크를 색상으로 표시하고 마크다운 기호는 숨긴다. */
+function inlineMarkdown(text: string, color: boolean, theme: Theme): string {
+  if (!color) return stripInlineMarkdown(text)
+  let out = text.replace(/`([^`]+)`/g, (_match, value: string) => `${FG(theme.diffHunk)}${value}${RESET}`)
+  out = out.replace(/\*\*([^*]+)\*\*/g, (_match, value: string) => `${BOLD}${value}${RESET}`)
+  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, url: string) => `${label} ${DIM}${url}${RESET}`)
+  return out
+}
+
+const SYNTAX_KEYWORDS =
+  "const|let|var|function|return|if|else|for|while|class|import|from|export|default|async|await|new|try|catch|finally|throw|switch|case|break|continue|typeof|instanceof|interface|type|enum|extends|implements|public|private|protected|static|readonly|def|lambda|yield|pass|raise|with|as|in|is|not|and|or|None|True|False|nil|func|package|struct|map|go|defer|chan|select|range|fn|mut|pub|use|mod|impl|trait|match|where|self|Self|void|int|string|bool|float|double|char|long|short|unsigned|true|false|null|undefined"
+
+/** 코드 펜스 안의 주석·문자열·숫자·키워드에만 색을 입힌다. 평문 폭은 바꾸지 않는다. */
+function highlightCode(text: string, lang: string, color: boolean, theme: Theme): string {
+  if (!color) return text
+  const hashComment = /^(?:py|python|sh|bash|zsh|shell|rb|ruby|ya?ml|toml|r|make|docker|conf)/.test(lang)
+  const comment = hashComment ? "#[^\\n]*" : "//[^\\n]*|#[^\\n]*|--[^\\n]*|/\\*[\\s\\S]*?\\*/"
+  const pattern = new RegExp(
+    `(${comment})|("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`)|(\\b\\d+(?:\\.\\d+)?\\b)|(\\b(?:${SYNTAX_KEYWORDS})\\b)`,
+    "g",
+  )
+  return text.replace(
+    pattern,
+    (match: string, commentText?: string, stringText?: string, numberText?: string) => {
+      if (commentText) return `${DIM}${FG(theme.diffMeta)}${commentText}${RESET}`
+      if (stringText) return `${FG(theme.diffAdd)}${stringText}${RESET}`
+      if (numberText) return `${FG(theme.busy)}${numberText}${RESET}`
+      return `${FG(theme.title)}${match}${RESET}`
+    },
+  )
+}
+
+function tableCells(line: string): string[] | null {
+  const text = line.trim()
+  if (!text.startsWith("|") || !text.endsWith("|") || text.length < 2) return null
+  return text.slice(1, -1).split("|").map((cell) => cell.trim())
+}
+
+function tableRow(line: string): boolean {
+  return tableCells(line) !== null
+}
+
+/** `| --- | :---: |` 처럼 각 열이 구분선인 행. */
+function tableSeparator(line: string): boolean {
+  const cells = tableCells(line)
+  return cells !== null && cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell))
+}
+
+function renderTable(line: string, color: boolean, theme: Theme, header: boolean): string {
+  const cells = tableCells(line) ?? [line]
+  const body = cells.map((cell) => (header ? stripInlineMarkdown(cell) : inlineMarkdown(cell, color, theme))).join(" │ ")
+  if (!color) return body
+  const style = header ? `${BOLD}${FG(theme.title)}` : FG(theme.barName)
+  return `${style}${body}${RESET}`
+}
+
+function renderLine(
+  line: string,
+  width: number,
+  color: boolean,
+  diff: boolean,
+  theme: Theme,
+  prefix = "",
+  tone: LogTone = "text",
+  lang = "",
+): string {
+  const prefixWidth = displayWidth(prefix)
+  const text = truncate(line, Math.max(0, width - prefixWidth))
+  const styledPrefix = color && prefix ? `${DIM}${prefix}${RESET}` : prefix
+  if (diff) {
+    const code = diffColor(line, color, theme)
+    return `${styledPrefix}${code ? `${code}${text}${RESET}` : text}`
+  }
+  let rendered = text
+  switch (tone) {
+    case "heading":
+      rendered = color
+        ? `${BOLD}${FG(theme.title)}${inlineMarkdown(text.replace(/^\s{0,3}#{1,6}\s+/, ""), color, theme)}${RESET}`
+        : stripInlineMarkdown(text.replace(/^\s{0,3}#{1,6}\s+/, ""))
+      break
+    case "code":
+      rendered = highlightCode(text, lang, color, theme)
+      break
+    case "quote":
+      rendered = color
+        ? `${DIM}${FG(theme.diffMeta)}${inlineMarkdown(text.replace(/^\s{0,3}>\s?/, ""), color, theme)}${RESET}`
+        : stripInlineMarkdown(text.replace(/^\s{0,3}>\s?/, ""))
+      break
+    case "list":
+      rendered = inlineMarkdown(text, color, theme)
+      break
+    case "table":
+      rendered = renderTable(text, color, theme, false)
+      break
+    case "tableHeader":
+      rendered = renderTable(text, color, theme, true)
+      break
+    case "tableRule":
+      rendered = color
+        ? `${DIM}${"─".repeat(Math.max(0, width - prefixWidth))}${RESET}`
+        : "─".repeat(Math.max(0, width - prefixWidth))
+      break
+    case "muted":
+      rendered = color ? `${DIM}${text}${RESET}` : text
+      break
+    default:
+      rendered = inlineMarkdown(text, color, theme)
+  }
+  return `${styledPrefix}${rendered}`
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -411,6 +1902,76 @@ function charWidth(ch: string): number {
     return 2
   }
   return 1
+}
+
+function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;]*m/g, "")
+}
+
+function orderedSelection(selection: Selection): { start: Point; end: Point } {
+  const { start, end } = selection
+  if (start.row < end.row || (start.row === end.row && start.col <= end.col)) return { start, end }
+  return { start: end, end: start }
+}
+
+/** 화면 열 범위를 문자 단위로 잘라낸다. 넓은 문자는 걸친 셀을 포함한다. */
+function sliceColumns(text: string, from: number, to: number): string {
+  let out = ""
+  let col = 0
+  for (const ch of text) {
+    const w = charWidth(ch)
+    if (col + w > from && col < to) out += ch
+    col += w
+    if (col >= to) break
+  }
+  return out
+}
+
+function selectionText(selection: Selection, lines: string[]): string {
+  const { start, end } = orderedSelection(selection)
+  if (start.row === end.row && start.col === end.col) return ""
+  const picked: string[] = []
+  for (let row = Math.max(0, start.row); row <= Math.min(lines.length - 1, end.row); row++) {
+    const line = lines[row] ?? ""
+    const from = row === start.row ? start.col : 0
+    const to = row === end.row ? end.col + 1 : Number.MAX_SAFE_INTEGER
+    picked.push(sliceColumns(line, from, to).replace(/[ \t]+$/, ""))
+  }
+  return picked.join("\n").replace(/\n+$/, "")
+}
+
+/** 선택 영역을 배경/전경색을 유지한 채 반전 표시한다. */
+function highlightColumns(text: string, from: number, to: number): string {
+  if (to <= from) return text
+  let out = ""
+  let col = 0
+  let active = false
+  for (let i = 0; i < text.length; ) {
+    const escape = /^\x1b\[[0-9;]*m/.exec(text.slice(i))
+    if (escape) {
+      const sequence = escape[0]
+      out += sequence
+      if (active && (sequence === RESET || sequence === "\x1b[m")) out += REVERSE
+      i += sequence.length
+      continue
+    }
+    const code = text.codePointAt(i) ?? 0
+    const ch = String.fromCodePoint(code)
+    const w = charWidth(ch)
+    if (!active && col >= from && col < to) {
+      out += REVERSE
+      active = true
+    }
+    out += ch
+    col += w
+    if (active && col >= to) {
+      out += REVERSE_OFF
+      active = false
+    }
+    i += ch.length
+  }
+  if (active) out += REVERSE_OFF
+  return out
 }
 
 function displayWidth(text: string): number {

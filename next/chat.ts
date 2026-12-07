@@ -1,4 +1,16 @@
+import { randomUUID } from "node:crypto"
 import type { openGate } from "./gate"
+import { imageDataUrl, type ImageAttachment } from "./image"
+import {
+  runChatHeaders,
+  runChatParams,
+  runMessagesTransform,
+  runSystemTransform,
+  runTextComplete,
+  runToolDefinitions,
+  type ChatPluginContext,
+  type PluginEvent,
+} from "./plugins"
 
 export interface Call {
   id: string
@@ -9,13 +21,43 @@ export interface Call {
 export type Message = {
   role: "system" | "user" | "assistant" | "tool"
   content: string | null
+  /** 사용자 메시지에 붙인 이미지. 저장소에는 그대로 두고 요청 직렬화 때만 파트로 바꾼다. */
+  images?: ImageAttachment[]
   tool_calls?: Call[]
   tool_call_id?: string
+  /** 이 응답을 만든 모델 별칭. 통계의 모델별 집계에 쓴다. */
+  model?: string
+  /** 이 응답의 토큰 사용량. 통계의 토큰 집계에 쓴다. */
+  usage?: TokenUsage
+  /** 이 응답의 USD 비용. 가격표를 아는 모델이면 채운다. */
+  cost?: number
 }
 
-const MODEL = "croak"
+type WireContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+
+/** 내부 Message 를 OpenAI 호환 요청 본문으로 바꾼다. 이미지는 user content 파트로 펼친다. */
+export function toWireMessage(message: Message): Record<string, unknown> {
+  const { images, ...rest } = message
+  // model/usage/cost 는 저장·통계용 메타데이터이므로 서버 요청에는 보내지 않는다.
+  delete rest.model
+  delete rest.usage
+  delete rest.cost
+  if (message.role !== "user" || !images?.length) return rest
+  const parts: WireContentPart[] = []
+  if (typeof message.content === "string" && message.content.length > 0) {
+    parts.push({ type: "text", text: message.content })
+  }
+  for (const image of images) parts.push({ type: "image_url", image_url: { url: imageDataUrl(image) } })
+  return { ...rest, content: parts }
+}
+
+export const DEFAULT_MODEL = "croak"
 const TIMEOUT_MS = 90_000
 const MAX_BUFFER_BYTES = 512 * 1024
+const MAX_TOOL_CALLS = 32
+const MAX_PARALLEL_TOOL_CALLS = 4
 
 const TOOLS = [
   {
@@ -42,15 +84,81 @@ function streamError(reason: string): Error {
   return new Error(`chat stream invalid: ${reason}`)
 }
 
-type ToolCallState = { id: string; name: string; args: string }
+/**
+ * 일부 모델/프록시가 native tool_calls 대신 본문 맨 앞에 레거시 XML 도구 호출을
+ * 흉내 내는 경우가 있다. 그런 텍스트는 절대 실행하지 않고 명확히 거부한다.
+ * 코드블록이나 설명 중간의 XML 은 건드리지 않도록 "맨 앞"만 본다.
+ */
+const TEXT_TOOL_CALL_PATTERNS: Array<{ marker: string; pattern: RegExp }> = [
+  { marker: "function_calls", pattern: /^<function_calls(?:\s|>)/i },
+  { marker: "invoke", pattern: /^<invoke(?:\s|>)/i },
+  { marker: "antml:invoke", pattern: /^<antml:invoke(?:\s|>)/i },
+  { marker: "tool_call", pattern: /^<tool_call(?:\s|>)/i },
+  { marker: "function", pattern: /^<function(?:\s|=|>)/i },
+]
 
-type StreamResult = {
-  text: string
-  calls: Call[]
-  finishReason: string | null
+export function textToolCallMarker(text: string): string | null {
+  const trimmed = text.trimStart()
+  for (const { marker, pattern } of TEXT_TOOL_CALL_PATTERNS) {
+    if (pattern.test(trimmed)) return marker
+  }
+  return null
 }
 
-function parseEvent(data: string, state: { text: string; call: ToolCallState | null; finishReason: string | null }): boolean {
+export class TextToolCallError extends Error {
+  readonly code = "text_tool_call"
+  readonly marker: string
+  constructor(marker: string) {
+    super(
+      `도구 호출이 텍스트로 출력되었다(${marker}). 실행하지 않았다. ` +
+        "모델/서버가 native tool calling을 지원하는지, tools 스키마가 전달되는지 확인하라.",
+    )
+    this.name = "TextToolCallError"
+    this.marker = marker
+  }
+}
+
+type ToolCallState = { id: string; name: string; args: string }
+
+export type TokenUsage = {
+  input: number
+  output: number
+  reasoning: number
+  cache: { read: number; write: number }
+}
+
+const EMPTY_USAGE: TokenUsage = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+
+type StreamState = {
+  text: string
+  reasoning: string
+  calls: Map<number, ToolCallState>
+  finishReason: string | null
+  usage: TokenUsage
+  started: boolean
+}
+
+type StreamResult = StreamState
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+/** OpenAI 호환 usage를 플러그인 이벤트용 토큰 수로 바꾼다. */
+function parseUsage(raw: unknown): TokenUsage | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const usage = raw as Record<string, unknown>
+  const prompt = usage.prompt_tokens_details as Record<string, unknown> | undefined
+  const completion = usage.completion_tokens_details as Record<string, unknown> | undefined
+  return {
+    input: count(usage.prompt_tokens),
+    output: count(usage.completion_tokens),
+    reasoning: count(completion?.reasoning_tokens),
+    cache: { read: count(prompt?.cached_tokens), write: 0 },
+  }
+}
+
+function parseEvent(data: string, state: StreamState, onFirst?: () => void): boolean {
   if (data === "[DONE]") return true
 
   let chunk: unknown
@@ -63,9 +171,15 @@ function parseEvent(data: string, state: { text: string; call: ToolCallState | n
 
   const record = chunk as Record<string, unknown>
   if (record.error !== undefined && record.error !== null) throw streamError("event reported an error")
+  const usage = parseUsage(record.usage)
+  if (usage) state.usage = usage
 
   const choices = record.choices
   if (choices === undefined) return false
+  if (Array.isArray(choices) && choices.length > 0 && !state.started) {
+    state.started = true
+    onFirst?.()
+  }
   if (!Array.isArray(choices)) throw streamError("choices is not an array")
   if (choices.length === 0) return false
 
@@ -82,16 +196,30 @@ function parseEvent(data: string, state: { text: string; call: ToolCallState | n
       if (typeof d.content === "string" && d.content.length > 0) {
         state.text += d.content
       }
+      // LiteLLM/OpenAI 호환 서버는 추론 조각을 reasoning_content 로 보낸다.
+      // 일부 서버는 reasoning 을 쓰므로 둘 다 받되, 같은 조각을 두 번 더하지 않는다.
+      if (typeof d.reasoning_content === "string" && d.reasoning_content.length > 0) {
+        state.reasoning += d.reasoning_content
+      } else if (typeof d.reasoning === "string" && d.reasoning.length > 0) {
+        state.reasoning += d.reasoning
+      }
       const toolCalls = d.tool_calls
       if (toolCalls !== undefined) {
         if (!Array.isArray(toolCalls)) throw streamError("tool_calls is not an array")
         for (const raw of toolCalls) {
           if (!raw || typeof raw !== "object") throw streamError("tool call is not an object")
           const tc = raw as Record<string, unknown>
-          if (tc.index !== 0) throw streamError("multiple tool calls are not supported")
-          if (!state.call) state.call = { id: "", name: "", args: "" }
-          const call = state.call
-          if (typeof tc.id === "string" && tc.id.length > 0) call.id += tc.id
+          const index = tc.index === undefined ? 0 : tc.index
+          if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= MAX_TOOL_CALLS) {
+            throw streamError("tool call index is invalid")
+          }
+          let call = state.calls.get(index)
+          if (!call) {
+            call = { id: "", name: "", args: "" }
+            state.calls.set(index, call)
+          }
+          // id/name은 보통 첫 조각에만 오지만, 같은 값을 반복하는 서버도 있어 비어 있을 때만 채운다.
+          if (typeof tc.id === "string" && tc.id.length > 0 && !call.id) call.id = tc.id
           const fn = tc.function
           if (fn && typeof fn === "object") {
             const f = fn as Record<string, unknown>
@@ -111,15 +239,18 @@ function parseEvent(data: string, state: { text: string; call: ToolCallState | n
   return false
 }
 
-async function readStream(response: Response): Promise<StreamResult> {
+async function readStream(response: Response, onFirst?: () => void): Promise<StreamResult> {
   if (!response.body) throw streamError("missing body")
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder("utf-8", { fatal: true })
-  const state: { text: string; call: ToolCallState | null; finishReason: string | null } = {
+  const state: StreamState = {
     text: "",
-    call: null,
+    reasoning: "",
+    calls: new Map(),
     finishReason: null,
+    usage: EMPTY_USAGE,
+    started: false,
   }
 
   let buffer = ""
@@ -138,7 +269,7 @@ async function readStream(response: Response): Promise<StreamResult> {
       }
     }
     if (dataLines.length === 0) return false
-    return parseEvent(dataLines.join("\n"), state)
+    return parseEvent(dataLines.join("\n"), state, onFirst)
   }
 
   try {
@@ -184,17 +315,17 @@ async function readStream(response: Response): Promise<StreamResult> {
   if (!sawDone && state.finishReason === null) throw streamError("stream ended without finish")
 
   const calls: Call[] = []
-  if (state.call) {
-    if (!state.call.id) throw streamError("tool call id missing")
-    if (!state.call.name) throw streamError("tool call name missing")
+  for (const [, call] of [...state.calls.entries()].sort((a, b) => a[0] - b[0])) {
+    if (!call.id) throw streamError("tool call id missing")
+    if (!call.name) throw streamError("tool call name missing")
     calls.push({
-      id: state.call.id,
+      id: call.id,
       type: "function",
-      function: { name: state.call.name, arguments: state.call.args },
+      function: { name: call.name, arguments: call.args },
     })
   }
 
-  return { text: state.text, calls, finishReason: state.finishReason }
+  return { text: state.text, reasoning: state.reasoning, calls, finishReason: state.finishReason, usage: state.usage }
 }
 
 export async function completion(
@@ -202,26 +333,65 @@ export async function completion(
   ids: { sid: string; rid: string },
   messages: Message[],
   first: boolean,
-  options?: { tools?: unknown[]; toolChoice?: unknown; expect?: "tool" | "stop" | "any" },
-): Promise<{ text: string; calls: Call[] }> {
+  options?: {
+    tools?: unknown[]
+    toolChoice?: unknown
+    expect?: "tool" | "stop" | "any"
+    model?: string
+    reasoning?: string
+    plugin?: ChatPluginContext
+    /** 첫 스트림 청크가 도착했을 때. step-start 이벤트 타이밍에 쓴다. */
+    onFirst?: () => void
+    /** 실행 중단 신호. 요청과 스트림 읽기를 함께 취소한다. */
+    signal?: AbortSignal
+    /** 이 응답의 메시지 ID. `experimental.text.complete` 훅 입력에 쓴다. */
+    messageID?: string
+  },
+): Promise<{ text: string; reasoning: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
   const toolChoice = options?.toolChoice ?? TOOL_CHOICE
   const expect = options?.expect ?? (first ? "tool" : "stop")
+  let requestMessages = messages
+  let requestTools = tools
+  if (options?.plugin?.hooks.length) {
+    requestMessages = await runMessagesTransform(options.plugin, requestMessages)
+    requestTools = await runToolDefinitions(options.plugin, requestTools)
+    const system = requestMessages
+      .filter((message) => message.role === "system")
+      .map((message) => (typeof message.content === "string" ? message.content : ""))
+    const transformed = await runSystemTransform(
+      options.plugin,
+      { sessionID: options.plugin.sessionID, model: String(options.model ?? DEFAULT_MODEL) },
+      system,
+    )
+    if (transformed.join("\u0000") !== system.join("\u0000")) {
+      requestMessages = [
+        ...transformed.map((content) => ({ role: "system" as const, content })),
+        ...requestMessages.filter((message) => message.role !== "system"),
+      ]
+    }
+  }
   const body: Record<string, unknown> = {
-    model: MODEL,
+    model: options?.model ?? DEFAULT_MODEL,
     stream: true,
-    messages,
+    messages: requestMessages.map(toWireMessage),
+  }
+  if (options?.reasoning) body.reasoning_effort = options.reasoning
+  let pluginHeaders: Record<string, string> | undefined
+  if (options?.plugin?.hooks.length) {
+    await runChatParams(options.plugin, String(body.model), body)
+    pluginHeaders = await runChatHeaders(options.plugin, String(body.model))
   }
   if (expect === "tool") {
-    body.tools = tools
+    body.tools = requestTools
     body.tool_choice = toolChoice
-  } else if (tools.length > 0) {
-    body.tools = tools
+  } else if (requestTools.length > 0) {
+    body.tools = requestTools
   }
 
   let response: Response
   try {
-    response = await gate.post("/v1/chat/completions", body, ids, TIMEOUT_MS)
+    response = await gate.post("/v1/chat/completions", body, ids, TIMEOUT_MS, pluginHeaders, options?.signal)
   } catch (error) {
     const status = (error as { status?: unknown }).status
     if (typeof status === "number") throw httpError(status)
@@ -230,10 +400,10 @@ export async function completion(
 
   if (!response.ok) throw httpError(response.status)
 
-  const result = await readStream(response)
+  const result = await readStream(response, options?.onFirst)
 
   const allowed = new Set(
-    (tools as Array<{ function?: { name?: unknown } }>)
+    (requestTools as Array<{ function?: { name?: unknown } }>)
       .map((tool) => tool.function?.name)
       .filter((name): name is string => typeof name === "string"),
   )
@@ -250,7 +420,15 @@ export async function completion(
     if (result.text.trim().length === 0) throw streamError("empty response text")
   }
 
-  return { text: result.text, calls: result.calls }
+  if (options?.plugin?.hooks.length && options.messageID) {
+    result.text = await runTextComplete(
+      options.plugin,
+      { sessionID: options.plugin.sessionID, messageID: options.messageID, partID: `prt_${options.messageID}` },
+      result.text,
+    )
+  }
+
+  return { text: result.text, reasoning: result.reasoning, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
 }
 
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
@@ -261,25 +439,158 @@ export async function chatTurn(
   tools: unknown[],
   execute: (call: Call) => Promise<string>,
   maxRounds = 8,
-): Promise<{ text: string; messages: Message[] }> {
+  model?: string,
+  reasoning?: string,
+  plugin?: ChatPluginContext,
+  parallel?: (call: Call) => boolean,
+  signal?: AbortSignal,
+): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null }> {
   const history = [...messages]
+  let reasoningText = ""
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw new DOMException("aborted", "AbortError")
+  }
+  // 마지막 라운드의 사용량이 다음 요청의 맥락 크기에 가장 가깝다.
+  let lastUsage: TokenUsage | null = null
+  const emit = async (event: PluginEvent) => {
+    try {
+      await plugin?.onEvent?.(event)
+    } catch {
+      // 플러그인 이벤트 오류는 대화를 막지 않는다.
+    }
+  }
+  const modelID = model ?? DEFAULT_MODEL
+  if (plugin && history.at(-1)?.role === "user") {
+    await emit({
+      type: "message.updated",
+      properties: {
+        info: {
+          id: `msg_${randomUUID()}`,
+          sessionID: plugin.sessionID,
+          role: "user",
+          agent: plugin.agent,
+          providerID: "litellm-head",
+          modelID,
+          time: { created: Date.now() },
+        },
+      },
+    })
+  }
   for (let round = 0; round < maxRounds; round++) {
+    throwIfAborted()
+    const messageID = `msg_${randomUUID()}`
+    const created = Date.now()
+    let stepStarted = false
+    const onFirst = () => {
+      if (!plugin || stepStarted) return
+      stepStarted = true
+      void emit({
+        type: "message.part.updated",
+        properties: {
+          part: { id: `prt_${randomUUID()}`, sessionID: plugin.sessionID, messageID, type: "step-start" },
+        },
+      })
+    }
+    if (plugin) {
+      await emit({
+        type: "message.updated",
+        properties: {
+          info: {
+            id: messageID,
+            sessionID: plugin.sessionID,
+            role: "assistant",
+            agent: plugin.agent,
+            providerID: "litellm-head",
+            modelID,
+            time: { created },
+          },
+        },
+      })
+    }
     const result = await completion(gate, ids, history, round === 0, {
       tools,
       toolChoice: "auto",
       expect: "any",
+      model,
+      reasoning,
+      plugin,
+      onFirst,
+      signal,
+      messageID,
     })
+    if (result.reasoning.trim()) {
+      reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning
+    }
+    lastUsage = result.usage
+    if (plugin) {
+      await emit({
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: `prt_${randomUUID()}`,
+            sessionID: plugin.sessionID,
+            messageID,
+            type: "step-finish",
+            reason: result.finishReason,
+            tokens: result.usage,
+          },
+        },
+      })
+      await emit({
+        type: "message.updated",
+        properties: {
+          info: {
+            id: messageID,
+            sessionID: plugin.sessionID,
+            role: "assistant",
+            agent: plugin.agent,
+            providerID: "litellm-head",
+            modelID,
+            finish: result.finishReason,
+            tokens: result.usage,
+            time: { created, completed: Date.now() },
+          },
+        },
+      })
+    }
     const assistant: Message = {
       role: "assistant",
       content: result.text.length > 0 ? result.text : null,
       tool_calls: result.calls.length > 0 ? result.calls : undefined,
+      model: modelID,
+      usage: result.usage,
+      ...(plugin?.costFor ? { cost: plugin.costFor(result.usage, modelID) } : {}),
     }
     history.push(assistant)
-    if (result.calls.length === 0) return { text: result.text, messages: history }
-    for (const call of result.calls) {
-      const toolMessage: Message = { role: "tool", content: await execute(call), tool_call_id: call.id }
-      history.push(toolMessage)
+    if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage }
+    const parallelCalls =
+      parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
+        ? result.calls
+        : null
+    if (parallelCalls) {
+      // 위임처럼 서로 독립적인 도구 호출은 동시에 실행하되, 대화에 남는 tool 메시지 순서는 원래 호출 순서를 유지한다.
+      const contents = new Array<string>(parallelCalls.length)
+      let next = 0
+      const worker = async (): Promise<void> => {
+        while (true) {
+          const index = next++
+          if (index >= parallelCalls.length) return
+          throwIfAborted()
+          contents[index] = await execute(parallelCalls[index]!)
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(MAX_PARALLEL_TOOL_CALLS, parallelCalls.length) }, () => worker()),
+      )
+      for (const [index, call] of parallelCalls.entries()) {
+        history.push({ role: "tool", content: contents[index]!, tool_call_id: call.id })
+      }
+    } else {
+      for (const call of result.calls) {
+        throwIfAborted()
+        history.push({ role: "tool", content: await execute(call), tool_call_id: call.id })
+      }
     }
   }
-  return { text: "도구 호출이 너무 많아 턴을 종료했다.", messages: history }
+  return { text: "도구 호출이 너무 많아 턴을 종료했다.", reasoning: reasoningText, messages: history, usage: lastUsage }
 }

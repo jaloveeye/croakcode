@@ -1,10 +1,12 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, relative } from "node:path"
-import INITIALIZE_TEMPLATE from "../upstream/packages/opencode/src/command/template/initialize.txt"
-import REVIEW_TEMPLATE from "../upstream/packages/opencode/src/command/template/review.txt"
+import INITIALIZE_TEMPLATE from "./templates/initialize.txt"
+import REVIEW_TEMPLATE from "./templates/review.txt"
+import { loadConfig, type ConfigCommand } from "./config"
+import { discoverSkills } from "./skills"
 
-export type CommandSource = "builtin" | "global" | "project"
+export type CommandSource = "builtin" | "global" | "project" | "config" | "skill"
 
 export type Command = {
   name: string
@@ -58,9 +60,14 @@ function parseFrontmatter(raw: string): Frontmatter {
   }
 }
 
+/** 명령 인자를 셸과 비슷하게 나눈다. 따옴표로 묶은 공백은 유지한다. */
+export function commandArguments(argumentText: string): string[] {
+  return Array.from(argumentText.matchAll(ARG_RE)).map((match) => match[0].replace(/^["']|["']$/g, ""))
+}
+
 /** `$ARGUMENTS`, `$1`… 플레이스홀더를 실제 입력으로 바꾼다. 마지막 번호는 남은 인자를 모두 받는다. */
 export function expandCommand(template: string, argumentText: string): string {
-  const args = Array.from(argumentText.matchAll(ARG_RE)).map((match) => match[0].replace(/^["']|["']$/g, ""))
+  const args = commandArguments(argumentText)
   const placeholders = Array.from(template.matchAll(PLACEHOLDER_RE))
   let last = 0
   for (const match of placeholders) {
@@ -174,6 +181,21 @@ function walk(dir: string, source: CommandSource, out: Command[], depth = 0, bas
   }
 }
 
+function configCommand(name: string, spec: ConfigCommand): Command | null {
+  const template = spec.template.trim()
+  if (!template) return null
+  return {
+    name,
+    description: spec.description?.trim() ?? "",
+    template,
+    agent: spec.agent,
+    model: spec.model,
+    subtask: spec.subtask,
+    hints: commandHints(template),
+    source: "config",
+  }
+}
+
 /** 프로젝트·전역 설정에서 슬래시 명령을 찾는다. 나중에 찾은 명령이 같은 이름을 덮어쓴다. */
 export function discoverCommands(cwd: string): Command[] {
   const commands = new Map<string, Command>()
@@ -203,6 +225,27 @@ export function discoverCommands(cwd: string): Command[] {
     const found: Command[] = []
     walk(root.path, root.source, found)
     for (const command of found) commands.set(command.name, command)
+  }
+
+  // opencode.json `command` 항목이 파일 명령보다 우선한다. template 이 있는 항목만 인정한다.
+  const configured = loadConfig(cwd).commands ?? {}
+  for (const [name, spec] of Object.entries(configured)) {
+    if (!validName(name)) continue
+    const command = configCommand(name, spec)
+    if (command) commands.set(name, command)
+  }
+
+  // 스킬은 같은 이름의 명령이 없을 때만 슬래시 명령으로 등록한다(upstream Command 순서와 같다).
+  for (const skill of discoverSkills(cwd)) {
+    if (!validName(skill.name) || commands.has(skill.name)) continue
+    commands.set(skill.name, {
+      name: skill.name,
+      description: skill.description,
+      template: skill.content,
+      hints: commandHints(skill.content),
+      source: "skill",
+      location: skill.location,
+    })
   }
   return Array.from(commands.values()).sort((a, b) => a.name.localeCompare(b.name))
 }

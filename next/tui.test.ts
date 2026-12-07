@@ -1,24 +1,77 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
 import { createTui } from "./tui"
-import type { Session } from "./session"
+import { defaultKeybinds, resolveTheme, type TuiConfig } from "./tui-config"
+import type { LoadedTuiPlugins, TuiPluginStateBinding } from "./tui-plugins"
+import type { Session, SessionChoiceKind, SessionChoices } from "./session"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-type FakeSession = Session & { lines: string[]; interrupts: number }
+type FakeSession = Session & {
+  lines: string[]
+  interrupts: number
+  cycles: Array<1 | -1>
+  switched: string[]
+  images: Array<{ mime: string; data: string; size: number; filename?: string }>
+  choiceSets: Partial<Record<SessionChoiceKind, SessionChoices>>
+}
 
 function fakeSession(): FakeSession {
   const lines: string[] = []
+  const images: FakeSession["images"] = []
   const s = {
     lines,
+    images,
+    cycles: [] as Array<1 | -1>,
+    switched: [] as string[],
     interrupts: 0,
+    choiceSets: {} as Partial<Record<SessionChoiceKind, SessionChoices>>,
     handleLine(line: string) {
       lines.push(line)
+      images.length = 0
       return Promise.resolve()
+    },
+    choices(kind: SessionChoiceKind) {
+      return Promise.resolve(s.choiceSets[kind] ?? { items: [] })
+    },
+    switchProject(id: string) {
+      s.switched.push(id)
+      return Promise.resolve(true)
+    },
+    historyView(id: string) {
+      return `세션: ${id}\n\n사용자: 안녕`
+    },
+    lastAssistantText() {
+      return "마지막 assistant 응답"
+    },
+    transcriptText() {
+      return "# t1\n\n**Session ID:** ses_test\n\n---\n\n## User\n\n안녕\n\n---\n\n## Assistant\n\n마지막 assistant 응답\n"
+    },
+    tasks() {
+      return []
+    },
+    taskView(id: string) {
+      return `태스크: ${id}\n상태: completed`
+    },
+    cancelTask() {
+      return true
     },
     interrupt() {
       s.interrupts += 1
       return Promise.resolve()
+    },
+    cycleAgent(direction: 1 | -1 = 1) {
+      s.cycles.push(direction)
+    },
+    attach(next: FakeSession["images"]) {
+      images.push(...next)
+    },
+    attachments() {
+      return [...images]
     },
   } as unknown as FakeSession
   return s
@@ -29,22 +82,47 @@ type Harness = {
   session: FakeSession
   send: (data: string) => void
   screen: () => string
+  frame: () => string
   dispose: () => void
 }
 
-function harness(): Harness {
+function harness(
+  options: {
+    stashFile?: string
+    readClipboard?: () => { mime: string; data: string; size: number; filename?: string } | null
+    writeClipboard?: (text: string) => void
+    config?: TuiConfig
+    listFiles?: () => string[]
+    choices?: Partial<Record<SessionChoiceKind, SessionChoices>>
+    color?: boolean
+    plugins?: LoadedTuiPlugins
+    width?: number
+    height?: number
+  } = {},
+): Harness {
   const stdin = new PassThrough()
   const chunks: string[] = []
   const out = new PassThrough()
-  ;(out as unknown as { columns: number }).columns = 40
-  ;(out as unknown as { rows: number }).rows = 10
+  const stashFile = options.stashFile ?? join(tmpdir(), `croak-tui-stash-${randomUUID()}.jsonl`)
+  ;(out as unknown as { columns: number }).columns = options.width ?? 40
+  ;(out as unknown as { rows: number }).rows = options.height ?? 10
   out.on("data", (b: Buffer) => chunks.push(b.toString("utf8")))
   const tui = createTui(
     stdin as unknown as NodeJS.ReadStream,
     out as unknown as NodeJS.WriteStream,
     { name: "t1", inbound: "hold", activity: "idle", peers: 1 },
+    {
+      stashFile,
+      readClipboard: options.readClipboard,
+      writeClipboard: options.writeClipboard,
+      listFiles: options.listFiles,
+      color: options.color,
+      config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
+      plugins: options.plugins,
+    },
   )
   const session = fakeSession()
+  Object.assign(session.choiceSets, options.choices ?? {})
   tui.start(session)
   return {
     tui,
@@ -52,9 +130,15 @@ function harness(): Harness {
     send: (data: string) => stdin.write(Buffer.from(data, "utf8")),
     // 전체 출력을 이어붙여 렌더 상태를 검사한다(ANSI 포함).
     screen: () => chunks.join(""),
+    // 마지막 프레임만 잘라 스크롤 위치를 검사한다.
+    frame: () => {
+      const all = chunks.join("")
+      return all.slice(all.lastIndexOf("\x1b[H\x1b[2J"))
+    },
     dispose: () => {
       tui.close()
       stdin.end()
+      rmSync(stashFile, { force: true })
     },
   }
 }
@@ -71,6 +155,46 @@ describe("tui 입력 편집", () => {
     open.send("hello\r")
     await sleep(10)
     expect(open.session.lines).toEqual(["hello"])
+  })
+
+  test("@ 파일 멘션은 후보를 보여주고 Tab 으로 경로를 삽입한다", async () => {
+    open = harness({ listFiles: () => ["README.md", "src/app.ts", "src/index.ts"] })
+    open.send("@in")
+    await sleep(30)
+    expect(open.frame()).toContain("@src/index.ts")
+    expect(open.frame()).not.toContain("@src/app.ts")
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("> @src/index.ts ")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["@src/index.ts "])
+  })
+
+  test("@ 파일 멘션은 화살표로 선택하고 Enter 로 삽입한다", async () => {
+    open = harness({ listFiles: () => ["src/app.ts", "src/index.ts"] })
+    open.send("@")
+    await sleep(30)
+    open.send("\x1b[B")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["@src/index.ts "])
+  })
+
+  test("@ 파일 멘션은 Esc 로 닫고 입력은 유지한다", async () => {
+    open = harness({ listFiles: () => ["src/app.ts"] })
+    open.send("@")
+    await sleep(30)
+    expect(open.frame()).toContain("@src/app.ts")
+    open.send("\x1b")
+    await sleep(30)
+    expect(open.frame()).not.toContain("@src/app.ts")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["@"])
   })
 
   test("빈 줄은 제출하지 않는다", async () => {
@@ -165,16 +289,174 @@ describe("tui 입력 편집", () => {
   })
 })
 
+describe("tui markdown", () => {
+  test("여러 줄 응답을 각각 로그 줄로 나눈다", async () => {
+    open = harness()
+    open.tui.writeLine("첫 줄\n둘째 줄")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("첫 줄")
+    expect(frame).toContain("둘째 줄")
+  })
+
+  test("제목·굵게·인라인 코드 기호를 렌더링한다", async () => {
+    open = harness()
+    open.tui.writeLine("(나) ## 제목 **굵게** `코드`")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("(나) 제목 굵게 코드")
+    expect(frame).not.toContain("**")
+    expect(frame).not.toContain("`")
+  })
+
+  test("코드 펜스 안은 마크다운 기호를 건드리지 않는다", async () => {
+    open = harness()
+    open.tui.writeLine("```ts")
+    open.tui.writeLine("const s = \"**그대로**\" // 주석")
+    open.tui.writeLine("```")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain('const s = "**그대로**" // 주석')
+  })
+
+  test("마크다운 표는 셀 구분선을 유지하고 헤더를 강조한다", async () => {
+    open = harness({ color: true, width: 60 })
+    open.tui.writeLine("| 이름 | 값 |\n| --- | --- |\n| 알파 | **베타** |")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("이름 │ 값")
+    expect(frame).toContain("알파 │")
+    expect(frame).toContain("베타")
+    expect(frame).not.toContain("---")
+    expect(frame).toContain("\x1b[1m\x1b[38;5;81m이름 │ 값")
+  })
+
+  test("색상 모드에서 코드 키워드·문자열·주석을 강조한다", async () => {
+    open = harness({ color: true })
+    open.tui.writeLine("```ts")
+    open.tui.writeLine('const s = "hi" // c')
+    open.tui.writeLine("```")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("\x1b[38;5;81mconst")
+    expect(frame).toContain('\x1b[38;5;114m"hi"')
+    expect(frame).toContain("\x1b[38;5;244m// c")
+  })
+})
+
+describe("tui stash", () => {
+  test("Ctrl+S 로 입력을 보관하고 Ctrl+P 로 복원한다", async () => {
+    open = harness()
+    open.send("보관할 메시지")
+    open.send("\x13") // Ctrl+S
+    await sleep(10)
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+
+    open.send("\x10") // Ctrl+P
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["보관할 메시지"])
+  })
+
+  test("Ctrl+O 로 stash 목록을 뷰어에 보여준다", async () => {
+    open = harness()
+    open.send("첫 번째")
+    open.send("\x13")
+    open.send("두 번째")
+    open.send("\x13")
+    open.send("\x0f") // Ctrl+O
+    await sleep(30)
+    const screen = open.screen()
+    expect(screen).toContain("Stash (2)")
+    expect(screen).toContain("[1] 첫 번째")
+    open.send("q")
+  })
+
+  test("stash 는 JSONL 파일에 저장된다", async () => {
+    const stashFile = join(tmpdir(), `croak-tui-stash-${randomUUID()}.jsonl`)
+    open = harness({ stashFile })
+    open.send("파일에 저장")
+    open.send("\x13")
+    await sleep(10)
+    expect(readFileSync(stashFile, "utf8")).toContain('"input":"파일에 저장"')
+  })
+})
+
+describe("tui $EDITOR", () => {
+  test("Ctrl+X 로 외부 편집 결과를 입력줄에 넣는다", async () => {
+    const script = join(tmpdir(), `croak-tui-editor-${randomUUID()}.sh`)
+    writeFileSync(script, "#!/bin/sh\nprintf 'edited line\\nsecond line\\n' > \"$1\"\n")
+    chmodSync(script, 0o755)
+    const previous = process.env.EDITOR
+    process.env.EDITOR = script
+    try {
+      open = harness()
+      open.send("초기 입력")
+      open.send("\x18") // Ctrl+X
+      for (let i = 0; i < 100 && !open.screen().includes("edited line"); i++) await sleep(10)
+      expect(open.screen()).toContain("edited line")
+      open.send("\r")
+      await sleep(20)
+      expect(open.session.lines).toEqual(["edited line\nsecond line"])
+    } finally {
+      if (previous === undefined) delete process.env.EDITOR
+      else process.env.EDITOR = previous
+      rmSync(script, { force: true })
+    }
+  })
+})
+
+describe("tui 이미지 첨부", () => {
+  test("Ctrl+V 는 클립보드 이미지를 세션에 붙이고 개수를 보여준다", async () => {
+    const image = { mime: "image/png", data: "AAAA", size: 3, filename: "clipboard" }
+    open = harness({ readClipboard: () => image })
+    open.send("\x16") // Ctrl+V
+    await sleep(30)
+    expect(open.session.images).toEqual([image])
+    const screen = open.screen()
+    expect(screen).toContain("[이미지 첨부] clipboard (image/png, 3 B)")
+    expect(screen).toContain("이미지 1")
+  })
+
+  test("클립보드에 이미지가 없으면 안내만 남긴다", async () => {
+    open = harness({ readClipboard: () => null })
+    open.send("\x16")
+    await sleep(30)
+    expect(open.session.images).toEqual([])
+    expect(open.screen()).toContain("클립보드에 이미지가 없다")
+  })
+
+  test("메시지를 보내면 fake 세션의 대기 첨부가 비워진다", async () => {
+    const image = { mime: "image/png", data: "AAAA", size: 3, filename: "clipboard" }
+    open = harness({ readClipboard: () => image })
+    open.send("\x16")
+    open.send("설명해줘\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["설명해줘"])
+    expect(open.session.images).toEqual([])
+  })
+})
+
 describe("tui 상태/뷰어", () => {
   test("setStatus 가 상태줄에 반영된다", async () => {
     open = harness()
-    open.tui.setStatus({ activity: "busy", peers: 3, inbound: "accept", todos: { done: 1, total: 3 } })
+    open.tui.setStatus({
+      activity: "busy",
+      peers: 3,
+      inbound: "accept",
+      todos: { done: 1, total: 3 },
+      model: "croak-small",
+      reasoning: "low",
+    })
     await sleep(30)
     const screen = open.screen()
     expect(screen).toContain("busy")
     expect(screen).toContain("3 peers")
     expect(screen).toContain("accept")
     expect(screen).toContain("1/3 todos")
+    expect(screen).toContain("croak-small/low")
   })
 
   test("openViewer 로 전체화면 뷰어를 열고 q 로 닫는다", async () => {
@@ -189,6 +471,318 @@ describe("tui 상태/뷰어", () => {
     // 뷰어를 닫으면 입력줄 프롬프트가 다시 보인다.
     screen = open.screen()
     expect(screen.lastIndexOf(">")).toBeGreaterThan(-1)
+  })
+})
+
+describe("tui 메시지 복사", () => {
+  test("/copy 는 기본으로 세션 트랜스크립트를 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text) })
+    open.send("/copy\r")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).toContain("# t1")
+    expect(copied[0]).toContain("## Assistant")
+    expect(open.screen()).toContain("세션 트랜스크립트를 클립보드에 복사했다")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("/copy last 는 마지막 assistant 메시지만 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text), width: 80 })
+    open.send("/copy last\r")
+    await sleep(30)
+    expect(copied).toEqual(["마지막 assistant 응답"])
+    expect(open.screen()).toContain("마지막 assistant 메시지를 클립보드에 복사했다")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("/copy all 은 트랜스크립트를 복사하고 잘못된 인자는 사용법을 보여준다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text) })
+    open.send("/copy all\r")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).toContain("## User")
+
+    open.send("/copy nope\r")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(open.screen()).toContain("사용법: /copy [last|all]")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("messages_copy 키바인드는 마지막 assistant 메시지를 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({
+      writeClipboard: (text) => copied.push(text),
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), messages_copy: "ctrl+y" } },
+    })
+    open.send("\x19")
+    await sleep(30)
+    expect(copied).toEqual(["마지막 assistant 응답"])
+    expect(open.session.lines).toEqual([])
+  })
+})
+
+describe("tui 설정", () => {
+  test("tui.json 키바인드가 기본 키를 대체한다", async () => {
+    open = harness({
+      config: {
+        theme: "opencode",
+        keybinds: { ...defaultKeybinds(), stash_save: "ctrl+x", stash_pop: "ctrl+y" },
+      },
+    })
+    open.send("보관할 메시지")
+    open.send("\x13") // 기본 Ctrl+S 는 더 이상 저장하지 않는다
+    open.send("\x15") // 입력을 지운다
+    await sleep(10)
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+
+    open.send("보관할 메시지")
+    open.send("\x18") // Ctrl+X 로 저장
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+
+    open.send("\x19") // Ctrl+Y 로 복원
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["보관할 메시지"])
+  })
+
+  test("세션 공유 키바인드는 /share·/unshare 명령을 보낸다", async () => {
+    open = harness({
+      config: {
+        theme: "opencode",
+        keybinds: { ...defaultKeybinds(), session_share: "ctrl+x", session_unshare: "ctrl+y" },
+      },
+    })
+    open.send("\x18")
+    await sleep(10)
+    open.send("\x19")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["/share", "/unshare"])
+  })
+
+  test("display_thinking 키바인드는 /thinking 명령을 보낸다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), display_thinking: "ctrl+t" } },
+    })
+    open.send("\x14")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["/thinking"])
+  })
+
+  test("Tab 은 다음 에이전트 역할로 바꾼다", async () => {
+    open = harness()
+    open.send("\t")
+    await sleep(10)
+    expect(open.session.cycles).toEqual([1])
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("agentCycle=false 면 Tab 은 역할을 바꾸지 않고 입력에 들어간다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: defaultKeybinds(), agentCycle: false },
+    })
+    open.send("\tx")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.cycles).toEqual([])
+    expect(open.session.lines).toEqual(["\tx"])
+  })
+
+  test("agent_cycle 키바인드를 none 으로 두면 Tab 은 입력에 들어간다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), agent_cycle: "none" } },
+    })
+    open.send("\tx")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.cycles).toEqual([])
+    expect(open.session.lines).toEqual(["\tx"])
+  })
+
+  test("which-key 닫기 키는 패널 밖에서 일반 입력을 먹지 않는다", async () => {
+    open = harness()
+    open.send("q")
+    await sleep(20)
+    expect(open.frame()).toContain("> q")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["q"])
+  })
+
+  test("which-key 패널은 설정된 키바인드를 보여주고 q 로 닫힌다", async () => {
+    open = harness()
+    open.send("\x1b\x0b") // Ctrl+Alt+K
+    await sleep(30)
+    let frame = open.frame()
+    expect(frame).toContain("which-key")
+    expect(frame).toContain("세션을 중단하고")
+    expect(frame).toContain("ctrl+c")
+    expect(frame).toContain("ctrl+alt+k 닫기")
+
+    open.send("q")
+    await sleep(30)
+    frame = open.frame()
+    expect(frame).not.toContain("which-key")
+    expect(frame).toContain("> ")
+  })
+
+  test("뷰어 닫기 키도 설정으로 바꿀 수 있다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), viewer_close: "x" } },
+    })
+    open.tui.openViewer("보낸이: a1", "내용")
+    await sleep(30)
+    open.send("q")
+    await sleep(30)
+    expect(open.screen()).toContain("내용")
+    open.send("x")
+    await sleep(30)
+    expect(open.screen().lastIndexOf(">")).toBeGreaterThan(-1)
+  })
+})
+
+describe("tui 사이드바", () => {
+  const status = {
+    name: "s-1234",
+    title: "맥락 제목",
+    sessionId: "s-1234",
+    agent: "orchestrator",
+    cwd: "/work/project",
+    model: "croak",
+    reasoning: "low",
+    inbound: "hold",
+    peers: 2,
+    thinking: "hide" as const,
+    usage: { input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } },
+    contextLimit: 20_000,
+    cost: 0.00756,
+    mcp: [
+      { name: "demo", state: "connected" as const, tools: 1 },
+      { name: "dead", state: "failed" as const, tools: 0 },
+    ],
+    files: [
+      { file: "src/a.ts", additions: 3, deletions: 1 },
+      { file: "note.txt", additions: 1, deletions: 0 },
+    ],
+    todos: { done: 1, total: 3 },
+    todoItems: [
+      { status: "completed", content: "끝난 일" },
+      { status: "in_progress", content: "하는 일" },
+      { status: "pending", content: "남은 일" },
+    ],
+  }
+
+  test("Ctrl+B 로 사이드바를 열어 세션·작업 공간·수정 파일을 보여준다", async () => {
+    open = harness({ width: 100, height: 42 })
+    open.tui.setStatus(status)
+    await sleep(30)
+    expect(open.frame()).not.toContain("Workspace")
+
+    open.send("\x02") // Ctrl+B
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("맥락 제목")
+    expect(frame).toContain("s-1234")
+    expect(frame).toContain("Session")
+    expect(frame).toContain("model    croak/low")
+    expect(frame).toContain("agent    orchestrator")
+    expect(frame).toContain("thinking hide")
+    expect(frame).toContain("Workspace")
+    expect(frame).toContain("/work/project")
+    expect(frame).toContain("Context")
+    expect(frame).toContain("1,800 tokens")
+    expect(frame).toContain("9% used")
+    expect(frame).toContain("$0.01 spent")
+    expect(frame).toContain("MCP")
+    expect(frame).toContain("demo Connected (1)")
+    expect(frame).toContain("dead Failed")
+    expect(frame).toContain("LSP")
+    expect(frame).toContain("LSPs will activate as files are read")
+    expect(frame).toContain("Todo")
+    expect(frame).toContain("1/3 done")
+    expect(frame).toContain("[x] 끝난 일")
+    expect(frame).toContain("[~] 하는 일")
+    expect(frame).toContain("[ ] 남은 일")
+    expect(frame).toContain("Modified Files")
+    expect(frame).toContain("src/a.ts +3 -1")
+    expect(frame).toContain("note.txt +1")
+    expect(frame).toContain("ctrl+b 닫기")
+    expect(frame).toContain("│")
+  })
+
+  test("사이드바는 연결된 LSP 서버를 보여준다", async () => {
+    open = harness({ width: 100, height: 36 })
+    open.tui.setStatus({
+      ...status,
+      lsp: [{ id: "typescript", root: ".", status: "connected" }],
+    })
+    open.send("\x02")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("LSP")
+    expect(frame).toContain("typescript .")
+    expect(frame).not.toContain("LSPs will activate as files are read")
+  })
+
+  test("다시 누르면 사이드바를 닫는다", async () => {
+    open = harness({ width: 100, height: 31 })
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).toContain("Session")
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).not.toContain("Session")
+  })
+
+  test("열린 사이드바는 상태 변경을 즉시 반영한다", async () => {
+    open = harness({ width: 100, height: 31 })
+    open.tui.setStatus(status)
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).toContain("agent    orchestrator")
+
+    open.tui.setStatus({ agent: "planner", thinking: "show", todos: { done: 2, total: 3 } })
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("agent    planner")
+    expect(frame).toContain("thinking show")
+    expect(frame).toContain("2/3 done")
+  })
+
+  test("사이드바 위에서 휠을 굴리면 사이드바만 스크롤한다", async () => {
+    open = harness({ width: 100, height: 22 })
+    open.tui.setStatus(status)
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).toContain("MCP")
+    expect(open.frame()).not.toContain("LSPs will activate as files are read")
+
+    open.send("\x1b[<65;1;10M") // 왼쪽 패널 위 휠 다운
+    await sleep(20)
+    open.send("\x1b[<65;1;10M")
+    await sleep(30)
+    expect(open.frame()).toContain("LSPs will activate as files are read")
+  })
+
+  test("사이드바 토글 키는 설정으로 바꿀 수 있다", async () => {
+    open = harness({
+      width: 100,
+      height: 31,
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), sidebar_toggle: "ctrl+g" } },
+    })
+    open.send("\x02") // 기본 Ctrl+B 는 더 이상 열지 않는다
+    await sleep(30)
+    expect(open.frame()).not.toContain("Session")
+    open.send("\x07") // Ctrl+G
+    await sleep(30)
+    expect(open.frame()).toContain("Session")
   })
 })
 
@@ -218,5 +812,587 @@ describe("tui 색상", () => {
     const screen = open.screen()
     expect(screen).not.toContain("\x1b[48;5;24m")
     expect(screen).not.toContain("\x1b[38;5;")
+  })
+
+  test("diff 뷰어는 추가/삭제/헤더 색상으로 렌더링된다", async () => {
+    process.env.FORCE_COLOR = "1"
+    delete process.env.NO_COLOR
+    open = harness()
+    open.tui.openViewer(
+      "diff (staged)",
+      ["diff --git a/a.txt b/a.txt", "@@ -1 +1 @@", "+추가", "-삭제"].join("\n"),
+    )
+    await sleep(30)
+    const screen = open.screen()
+    expect(screen).toContain("\x1b[38;5;114m+추가\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;203m-삭제\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;81m@@ -1 +1 @@\x1b[0m")
+  })
+
+  test("설정한 테마의 색상으로 렌더링된다", async () => {
+    process.env.FORCE_COLOR = "1"
+    delete process.env.NO_COLOR
+    open = harness({ config: { theme: "nord", keybinds: defaultKeybinds() } })
+    open.tui.writeDiff(["+new", "-old"].join("\n"))
+    await sleep(30)
+    const theme = resolveTheme("nord")
+    const screen = open.screen()
+    expect(screen).toContain(`\x1b[38;5;${theme.diffAdd}m+new\x1b[0m`)
+    expect(screen).toContain(`\x1b[38;5;${theme.diffDel}m-old\x1b[0m`)
+    expect(screen).toContain(`\x1b[48;5;${theme.barBg}m`)
+  })
+
+  test("writeDiff 로 들어온 도구 diff 도 색상으로 렌더링된다", async () => {
+    process.env.FORCE_COLOR = "1"
+    delete process.env.NO_COLOR
+    open = harness()
+    open.tui.writeDiff(
+      ["--- a/file.txt", "+++ b/file.txt", "@@ -1,2 +1,2 @@", " keep", "-old", "+new"].join("\n"),
+    )
+    await sleep(30)
+    const screen = open.screen()
+    expect(screen).toContain("\x1b[38;5;114m+new\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;203m-old\x1b[0m")
+    expect(screen).toContain("\x1b[38;5;81m@@ -1,2 +1,2 @@\x1b[0m")
+  })
+})
+
+describe("tui 마우스/로그 스크롤", () => {
+  test("마우스 캡처를 켜고 끈다", async () => {
+    open = harness()
+    await sleep(20)
+    expect(open.screen()).toContain("\x1b[?1000h")
+    expect(open.screen()).toContain("\x1b[?1002h")
+    expect(open.screen()).toContain("\x1b[?1006h")
+    open.dispose()
+    open = null
+    const disabled = harness({ config: { theme: "opencode", keybinds: defaultKeybinds(), mouse: false } })
+    await sleep(20)
+    expect(disabled.screen()).not.toContain("\x1b[?1000h")
+    disabled.dispose()
+  })
+
+  test("드래그로 선택한 텍스트를 복사하고 선택 영역을 반전 표시한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text) })
+    open.tui.writeLine("hello world")
+    await sleep(30)
+
+    open.send("\x1b[<0;1;2M") // 2행 1열에서 누름
+    open.send("\x1b[<32;5;2M") // 5열까지 드래그
+    await sleep(30)
+    expect(open.frame()).toContain("\x1b[7mhello\x1b[27m world")
+
+    open.send("\x1b[<0;5;2m") // 놓기
+    await sleep(30)
+    expect(copied).toEqual(["hello"])
+    expect(open.frame()).not.toContain("\x1b[7mhello\x1b[27m world")
+  })
+
+  test("휠 업으로 로그를 위로 스크롤하고 새 로그가 와도 위치를 유지한다", async () => {
+    open = harness()
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    expect(open.frame()).toContain("line 20")
+
+    open.send("\x1b[<64;1;1M") // 휠 업
+    await sleep(30)
+    expect(open.frame()).toContain("line 11")
+    expect(open.frame()).not.toContain("line 20")
+
+    open.tui.writeLine("new line")
+    await sleep(30)
+    expect(open.frame()).toContain("line 11")
+    expect(open.frame()).not.toContain("new line")
+  })
+
+  test("PgUp/PgDn 키로도 로그를 스크롤한다", async () => {
+    open = harness()
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    open.send("\x1b[5~") // PageUp
+    await sleep(30)
+    expect(open.frame()).toContain("line 07")
+    expect(open.frame()).not.toContain("line 20")
+    open.send("\x1b[6~") // PageDown
+    await sleep(30)
+    expect(open.frame()).toContain("line 20")
+  })
+
+  test("뷰어에서 휠 다운으로 스크롤한다", async () => {
+    open = harness()
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${String(i + 1).padStart(2, "0")}`)
+    open.tui.openViewer("viewer", lines.join("\n"))
+    await sleep(30)
+    expect(open.frame()).toContain("line 01")
+    open.send("\x1b[<65;1;1M") // 휠 다운
+    await sleep(30)
+    expect(open.frame()).toContain("line 04")
+    expect(open.frame()).not.toContain("line 01")
+  })
+
+  test("청크로 나뉜 마우스 시퀀스를 처리한다", async () => {
+    open = harness()
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    open.send("\x1b[<6")
+    await sleep(5)
+    open.send("4;1;1M")
+    await sleep(30)
+    expect(open.frame()).toContain("line 11")
+    // 마우스 시퀀스가 입력줄에 문자로 들어가지 않는다.
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+  })
+})
+
+describe("tui 대화상자", () => {
+  test("/agents 는 역할 목록을 열고 선택을 세션 명령으로 보낸다", async () => {
+    open = harness({
+      choices: {
+        agents: {
+          items: [
+            { value: "build", label: "build", description: "구현", current: true },
+            { value: "plan", label: "plan", description: "계획" },
+          ],
+        },
+      },
+    })
+    open.send("/agents\r")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("에이전트")
+    expect(frame).toContain("* build")
+    expect(frame).toContain("> * build")
+    open.send("j")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/agents plan"])
+  })
+
+  test("/model 대화상자는 현재 모델을 표시하고 선택한 모델을 적용한다", async () => {
+    open = harness({
+      choices: {
+        models: {
+          items: [
+            { value: "croak-small", label: "croak-small", description: "작은 모델", current: true },
+            { value: "croak-fast", label: "croak-fast", description: "빠른 모델" },
+          ],
+          note: "캐시 목록",
+        },
+      },
+    })
+    open.send("/model\r")
+    await sleep(30)
+    expect(open.frame()).toContain("캐시 목록")
+    open.send("\x1b[B")
+    await sleep(20)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/model croak-fast"])
+  })
+
+  test("/croak view 는 croak 기록을 뷰어로 연다", async () => {
+    open = harness()
+    open.session.croakView = () => "(crk_1234) 완료 · 질문\n  beta [답변]: 답변"
+    open.send("/croak view\r")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("croak")
+    expect(frame).toContain("crk_1234")
+    expect(frame).toContain("beta [답변]")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("/skills 는 선택한 스킬을 입력줄에 넣는다", async () => {
+    open = harness({
+      choices: {
+        skills: {
+          items: [{ value: "review", label: "review", description: "리뷰 스킬" }],
+          note: "선택하면 입력줄에 /이름을 넣는다.",
+        },
+      },
+    })
+    open.send("/skills\r")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("> /review ")
+    expect(open.session.lines).toEqual([])
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/review "])
+  })
+
+  test("/theme 대화상자는 테마를 바꾸고 esc 로 닫는다", async () => {
+    open = harness()
+    open.send("/theme\r")
+    await sleep(30)
+    expect(open.frame()).toContain("테마")
+    open.send("j")
+    await sleep(20)
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("테마: tokyonight (이 세션에만 적용)")
+    open.send("/theme\r")
+    await sleep(30)
+    open.send("\x1b")
+    await sleep(30)
+    expect(open.frame()).not.toContain("q/esc 닫기")
+  })
+
+  test("/mcp 대화상자는 선택한 서버를 다시 연결한다", async () => {
+    open = harness({
+      choices: {
+        mcp: {
+          items: [{ value: "main", label: "main", description: "stdio, 도구 2", current: true }],
+        },
+      },
+    })
+    open.send("/mcp\r")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/mcp reconnect main"])
+  })
+
+  test("/tasks 대화상자는 선택한 태스크의 상태를 연다", async () => {
+    open = harness({
+      choices: {
+        tasks: {
+          items: [{ value: "tsk_1", label: "tsk_1 · explorer", description: "completed · 조사" }],
+        },
+      },
+    })
+    open.send("/tasks\r")
+    await sleep(30)
+    expect(open.frame()).toContain("tsk_1 · explorer")
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("태스크: tsk_1")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("승인 대화상자는 기본 거부 선택과 y/a/n 단축키를 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "write",
+      title: "도구 실행 승인",
+      detail: "write · a.txt",
+      patterns: ["a.txt"],
+      prompt: "도구 'write' 실행을 승인할까?",
+    })
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("도구 실행 승인 — write · a.txt")
+    expect(frame).toContain("한 번 허용 (y)")
+    expect(frame).toContain("이 세션에서 항상 허용 (a)")
+    expect(frame).toMatch(/>\s+거부 \(n\)/)
+    open.send("y")
+    expect(await decision).toBe("once")
+    await sleep(30)
+    expect(open.frame()).not.toContain("한 번 허용")
+  })
+
+  test("승인 대화상자는 프로젝트 전체 허용 선택을 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "프로젝트 승인",
+      detail: "read · a.txt",
+      patterns: ["a.txt"],
+      rule: { permission: "read", patterns: ["a.txt"] },
+      prompt: "프로젝트 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("이 프로젝트에서 항상 허용 (p)")
+    open.send("p")
+    expect(await decision).toBe("always-project")
+  })
+
+  test("승인 대화상자는 전역 허용 선택을 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "전역 승인",
+      detail: "read · a.txt",
+      patterns: ["a.txt"],
+      rule: { permission: "read", patterns: ["a.txt"] },
+      prompt: "전역 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("모든 프로젝트에서 항상 허용 (g)")
+    open.send("g")
+    expect(await decision).toBe("always-global")
+  })
+
+  test("승인 대화상자는 워크스페이스 범위 허용 선택을 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "워크스페이스 승인",
+      detail: "read · a.txt",
+      patterns: ["a.txt"],
+      rule: { permission: "read", patterns: ["a.txt"] },
+      workspace: { id: "wrk_1", name: "app", directory: "/tmp/app" },
+      prompt: "워크스페이스 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("이 워크스페이스에서만 항상 허용 (w)")
+    open.send("w")
+    expect(await decision).toBe("always-workspace")
+  })
+
+  test("승인 대화상자는 요청을 큐에 두고 하나씩 처리한다", async () => {
+    open = harness()
+    const first = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "첫 승인",
+      detail: "read · a.txt",
+      patterns: ["a.txt"],
+      prompt: "첫 승인",
+    })
+    const second = open.tui.approve({
+      kind: "shell",
+      tool: "shell",
+      title: "둘째 승인",
+      detail: '"bun" "test"',
+      patterns: ["bun test"],
+      prompt: "둘째 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("첫 승인")
+    expect(open.frame()).not.toContain("둘째 승인")
+    open.send("n")
+    expect(await first).toBe("deny")
+    await sleep(30)
+    expect(open.frame()).toContain("둘째 승인")
+    open.send("a")
+    expect(await second).toBe("always")
+  })
+
+  test("승인 대화상자는 세션 전체 허용을 제공하지 않을 수 있고 esc 는 거부한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "authority",
+      tool: "shell",
+      title: "위임 권한 승인",
+      detail: "shell · grant_capability",
+      patterns: ["shell"],
+      allowAlways: false,
+      prompt: "위임 권한 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("위임 권한 승인")
+    expect(open.frame()).not.toContain("이 세션에서 항상 허용")
+    expect(open.frame()).not.toContain("이 프로젝트에서 항상 허용")
+    expect(open.frame()).not.toContain("모든 프로젝트에서 항상 허용")
+    open.send("\x1b")
+    expect(await decision).toBe("deny")
+    await sleep(30)
+    expect(open.frame()).not.toContain("위임 권한 승인")
+  })
+
+  test("/palette 는 명령 목록을 열고 선택한 명령을 입력줄에 넣는다", async () => {
+    open = harness()
+    open.send("/palette\r")
+    await sleep(30)
+    expect(open.frame()).toContain("명령 팔레트")
+    expect(open.frame()).toContain("/model — 모델과 추론 수준")
+    for (let i = 0; i < 10; i++) {
+      open.send("j")
+      await sleep(10)
+    }
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("> /help")
+    expect(open.session.lines).toEqual([])
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/help"])
+  })
+
+  test("/providers 대화상자는 게이트 로그인을 시작한다", async () => {
+    open = harness({
+      choices: {
+        providers: {
+          items: [
+            { value: "litellm-head", label: "litellm-head", description: "게이트 로그인 필요" },
+            { value: "custom", label: "custom", description: "자격 증명 없음" },
+          ],
+          note: "litellm-head를 고르면 게이트 로그인을 시작한다.",
+        },
+      },
+    })
+    open.send("/providers\r")
+    await sleep(30)
+    expect(open.frame()).toContain("공급자")
+    expect(open.frame()).toContain("litellm-head — 게이트 로그인 필요")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login"])
+  })
+
+  test("/sessions 대화상자는 선택한 세션을 읽기 전용 뷰어로 연다", async () => {
+    open = harness({
+      choices: {
+        sessions: {
+          items: [
+            { value: "ses_one", label: "첫 세션", description: "completed · 메시지 2개", current: true },
+          ],
+          note: "선택하면 그 세션의 대화를 읽기 전용으로 연다.",
+        },
+      },
+    })
+    open.send("/sessions\r")
+    await sleep(30)
+    expect(open.frame()).toContain("첫 세션")
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("세션 ses_one")
+    expect(open.frame()).toContain("사용자: 안녕")
+  })
+
+  test("/projects 대화상자는 선택한 프로젝트로 전환한다", async () => {
+    open = harness({
+      choices: {
+        projects: {
+          items: [
+            { value: "prj_one", label: "croakcode", description: "/work/croakcode", current: true },
+            { value: "prj_two", label: "other", description: "/work/other" },
+          ],
+          note: "선택하면 그 프로젝트의 작업 디렉터리에서 새 세션을 시작한다.",
+        },
+      },
+    })
+    open.send("/projects\r")
+    await sleep(30)
+    expect(open.frame()).toContain("croakcode — /work/croakcode")
+    open.send("j")
+    await sleep(10)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.switched).toEqual(["prj_two"])
+  })
+
+  test("/status 대화상자는 세션 상태를 읽기 전용으로 보여 준다", async () => {
+    open = harness()
+    open.send("/status\r")
+    await sleep(30)
+    expect(open.frame()).toContain("상태 — 읽기 전용")
+    expect(open.frame()).toContain("이름: t1")
+    expect(open.frame()).toContain("수신: hold")
+  })
+
+  test("ctrl+g 는 명령 팔레트를 연다", async () => {
+    open = harness()
+    open.send("\x07")
+    await sleep(30)
+    expect(open.frame()).toContain("명령 팔레트")
+    expect(open.frame()).toContain("/model — 모델과 추론 수준")
+  })
+})
+
+describe("tui 플러그인", () => {
+  const plugins = (calls: string[]): LoadedTuiPlugins => ({
+    commands: [
+      {
+        name: "demo.ping",
+        slashName: "ping",
+        run: (args: string) => {
+          calls.push(args)
+        },
+      },
+    ],
+    slots: [{ order: 0, slots: { sidebar_content: () => ["플러그인 슬롯 내용"] } }],
+    files: ["demo.mjs"],
+    errors: [],
+    skipped: [],
+    emitEvent: () => {},
+    bindState: () => {},
+    dispose: async () => {},
+  })
+
+  test("슬래시 명령은 세션이 아니라 플러그인이 처리한다", async () => {
+    const calls: string[] = []
+    open = harness({ plugins: plugins(calls) })
+    open.send("/ping hello\r")
+    await sleep(20)
+    expect(calls).toEqual(["hello"])
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("세션이 처리하는 이름은 플러그인이 가로채지 않는다", async () => {
+    const calls: string[] = []
+    open = harness({
+      plugins: {
+        ...plugins(calls),
+        commands: [{ name: "croak.login", slashName: "login", run: (args) => calls.push(args) }],
+      },
+    })
+    open.send("/login\r")
+    await sleep(20)
+    expect(calls).toEqual([])
+    expect(open.session.lines).toEqual(["/login"])
+  })
+
+  test("sidebar_content 슬롯을 사이드바에 렌더한다", async () => {
+    const calls: string[] = []
+    open = harness({ plugins: plugins(calls), width: 80, height: 40 })
+    open.send("\x02")
+    await sleep(30)
+    expect(open.frame()).toContain("Plugins")
+    expect(open.frame()).toContain("플러그인 슬롯 내용")
+  })
+
+  test("sidebar_content 슬롯은 세션마다 한 번만 평가한다", async () => {
+    let calls = 0
+    open = harness({
+      width: 80,
+      height: 40,
+      plugins: {
+        ...plugins([]),
+        slots: [
+          {
+            order: 0,
+            slots: {
+              sidebar_content: () => {
+                calls += 1
+                return ["한 번만"]
+              },
+            },
+          },
+        ],
+      },
+    })
+    open.send("\x02")
+    await sleep(30)
+    expect(calls).toBe(1)
+    open.send("ab")
+    await sleep(30)
+    expect(calls).toBe(1)
+  })
+
+  test("start 는 현재 세션 상태를 플러그인에 연결한다", () => {
+    let bound: TuiPluginStateBinding | null | undefined
+    const opened = harness({
+      plugins: {
+        ...plugins([]),
+        bindState: (binding) => {
+          bound = binding
+        },
+      },
+    })
+    open = opened
+    expect(bound?.sessionID).toBe(opened.session.id)
+    expect(bound?.status?.()).toBe("idle")
+    expect(bound?.messages?.()).toEqual([])
   })
 })

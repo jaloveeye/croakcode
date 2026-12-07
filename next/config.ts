@@ -1,0 +1,275 @@
+import { existsSync, readFileSync, statSync } from "node:fs"
+import { dirname, isAbsolute, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { dataDir } from "./paths"
+import { nodeValue, parseJsonc } from "./jsonc-edit"
+
+const MAX_CONFIG_BYTES = 512 * 1024
+
+export type PermissionAction = "allow" | "deny" | "ask"
+export type PermissionRule = PermissionAction | Record<string, PermissionAction>
+
+export type ConfigAgent = {
+  description?: string
+  mode?: string
+  prompt?: string
+  deny?: string[]
+  ask?: string[]
+  tools?: string[]
+}
+
+/** 설정 파일의 `plugin` 항목. 상대 경로는 그 설정 파일 기준으로 절대화한다. */
+export type ConfigPlugin = {
+  spec: string
+  options?: Record<string, unknown>
+  source: string
+  scope: "global" | "project"
+}
+
+/** opencode.json `command` 항목. template 이 있는 항목만 명령으로 등록한다. */
+export type ConfigCommand = {
+  template: string
+  description?: string
+  agent?: string
+  model?: string
+  subtask?: boolean
+}
+
+/** 설정 파일의 자동 압축 정책. `at`은 맥락 사용 비율(0~1)이다. */
+export type ConfigCompaction = {
+  auto?: boolean
+  at?: number
+}
+
+export type CroakConfig = {
+  /** 기본 모델 별칭. */
+  model?: string
+  /** 기본 에이전트 역할. */
+  agent?: string
+  /** 추가 지시문 파일(프로젝트 cwd 기준 상대 경로). */
+  instructions?: string[]
+  /** 설정 파일에서 정의한 에이전트. */
+  agents?: Record<string, ConfigAgent>
+  /** 도구별 권한 규칙. opencode.json `permission` 과 같은 모양이다. */
+  permission?: Record<string, PermissionRule>
+  /** 설정 파일에서 정의한 슬래시 명령. */
+  commands?: Record<string, ConfigCommand>
+  /** 활성 모델의 맥락 한도 override(토큰). `"252K"`, `"1M"` 같은 문자열도 받는다. */
+  contextLimit?: number
+  /** 자동 압축 정책. */
+  compaction?: ConfigCompaction
+  /** 공급자 설정(게이트 범위에서는 참고용). */
+  provider?: Record<string, unknown>
+  /** 설치된 플러그인 스펙. 로더가 실제 엔트리를 해석한다. */
+  plugins?: ConfigPlugin[]
+}
+
+const CANDIDATES = [
+  ".croakcode/croakcode.jsonc",
+  ".croakcode/croakcode.json",
+  ".croakcode/config.json",
+  "croakcode.jsonc",
+  "croakcode.json",
+  ".opencode/opencode.jsonc",
+  ".opencode/opencode.json",
+  "opencode.json",
+]
+
+function readObject(file: string): Record<string, unknown> | null {
+  try {
+    if (!existsSync(file)) return null
+    const stat = statSync(file)
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return null
+    const value = nodeValue(parseJsonc(readFileSync(file, "utf8")))
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null
+    return value as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+function strings(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+}
+
+function configAgent(value: unknown): ConfigAgent | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  return {
+    description: typeof record.description === "string" ? record.description : undefined,
+    mode: typeof record.mode === "string" ? record.mode : undefined,
+    prompt: typeof record.prompt === "string" ? record.prompt : undefined,
+    deny: strings(record.deny),
+    ask: strings(record.ask),
+    tools: strings(record.tools),
+  }
+}
+
+function action(value: unknown): PermissionAction | null {
+  return value === "allow" || value === "deny" || value === "ask" ? value : null
+}
+
+/** 문자열 축약(`"ask"`)과 패턴 객체(`{"git *": "allow"}`)를 모두 받는다. */
+function permissionRule(value: unknown): PermissionRule | null {
+  const single = action(value)
+  if (single) return single
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const rule: Record<string, PermissionAction> = {}
+  for (const [pattern, raw] of Object.entries(value as Record<string, unknown>)) {
+    const parsed = action(raw)
+    if (!parsed || !pattern.trim()) continue
+    rule[pattern] = parsed
+  }
+  return Object.keys(rule).length > 0 ? rule : null
+}
+
+function mergePermission(
+  base: Record<string, PermissionRule> | undefined,
+  raw: unknown,
+): Record<string, PermissionRule> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base
+  const next = { ...(base ?? {}) }
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key.trim()) continue
+    const parsed = permissionRule(value)
+    if (!parsed) continue
+    const previous = next[key]
+    if (typeof parsed === "object" && typeof previous === "object") next[key] = { ...previous, ...parsed }
+    else next[key] = parsed
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+/** 토큰 수를 숫자나 `252K`/`1M` 표기로 읽는다. 잘못된 값은 undefined. */
+export function parseContextLimit(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined
+  }
+  if (typeof value !== "string") return undefined
+  const match = /^(\d+(?:\.\d+)?)\s*([kKmM]?)$/.exec(value.trim().replace(/[_,]/g, ""))
+  if (!match) return undefined
+  const amount = Number(match[1])
+  const unit = match[2]?.toLowerCase()
+  const multiplier = unit === "k" ? 1_000 : unit === "m" ? 1_000_000 : 1
+  const tokens = Math.round(amount * multiplier)
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined
+}
+
+/** 자동 압축 비율을 숫자(0~1)나 `80%` 표기로 읽는다. 잘못된 값은 undefined. */
+export function parseCompactRatio(value: unknown): number | undefined {
+  let ratio: number | null = null
+  if (typeof value === "number") ratio = value
+  else if (typeof value === "string") {
+    const match = /^(\d+(?:\.\d+)?)\s*%$/.exec(value.trim())
+    if (match) ratio = Number(match[1]) / 100
+  }
+  if (ratio === null || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1) return undefined
+  return ratio
+}
+
+function configCommand(value: unknown): ConfigCommand | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  if (typeof record.template !== "string" || !record.template.trim()) return null
+  return {
+    template: record.template,
+    description: typeof record.description === "string" ? record.description : undefined,
+    agent: typeof record.agent === "string" ? record.agent.trim() || undefined : undefined,
+    model: typeof record.model === "string" ? record.model.trim() || undefined : undefined,
+    subtask: typeof record.subtask === "boolean" ? record.subtask : undefined,
+  }
+}
+
+function pathSpec(spec: string, file: string): string {
+  if (spec.startsWith("file://")) return spec
+  if (!spec.startsWith(".") && !isAbsolute(spec) && !/^[A-Za-z]:[\\/]/.test(spec)) return spec
+  return pathToFileURL(resolve(dirname(file), spec)).href
+}
+
+/** `croakcode.json`/`tui.json` 공통 plugin 항목을 읽는다. 상대 경로는 file 기준으로 절대화한다. */
+export function configPlugin(value: unknown, file: string, scope: "global" | "project"): ConfigPlugin | null {
+  let spec: unknown
+  let options: unknown
+  if (typeof value === "string") spec = value
+  else if (Array.isArray(value)) {
+    spec = value[0]
+    options = value[1]
+  }
+  if (typeof spec !== "string" || !spec.trim()) return null
+  return {
+    spec: pathSpec(spec.trim(), file),
+    options:
+      options && typeof options === "object" && !Array.isArray(options)
+        ? (options as Record<string, unknown>)
+        : undefined,
+    source: file,
+    scope,
+  }
+}
+
+function merge(base: CroakConfig, file: string, scope: "global" | "project"): CroakConfig {
+  const raw = readObject(file)
+  if (!raw) return base
+  const next: CroakConfig = { ...base }
+  if (typeof raw.model === "string" && raw.model.trim()) next.model = raw.model.trim()
+  const defaultAgent = raw.default_agent ?? raw.defaultAgent
+  if (typeof defaultAgent === "string" && defaultAgent.trim()) next.agent = defaultAgent.trim()
+  if (strings(raw.instructions)) next.instructions = strings(raw.instructions)
+  const contextLimit = parseContextLimit(raw.contextLimit)
+  if (contextLimit !== undefined) next.contextLimit = contextLimit
+  if (raw.compaction && typeof raw.compaction === "object" && !Array.isArray(raw.compaction)) {
+    const source = raw.compaction as Record<string, unknown>
+    const compaction: ConfigCompaction = { ...(next.compaction ?? {}) }
+    if (typeof source.auto === "boolean") compaction.auto = source.auto
+    const at = parseCompactRatio(source.at)
+    if (at !== undefined) compaction.at = at
+    if (Object.keys(compaction).length > 0) next.compaction = compaction
+  }
+  if (raw.provider && typeof raw.provider === "object" && !Array.isArray(raw.provider)) {
+    next.provider = { ...(next.provider ?? {}), ...(raw.provider as Record<string, unknown>) }
+  }
+  const agents = raw.agent ?? raw.agents
+  if (agents && typeof agents === "object" && !Array.isArray(agents)) {
+    next.agents = { ...(next.agents ?? {}) }
+    for (const [name, value] of Object.entries(agents as Record<string, unknown>)) {
+      if (!name.trim()) continue
+      const parsed = configAgent(value)
+      if (parsed) next.agents[name] = parsed
+    }
+  }
+  if (Array.isArray(raw.plugin)) {
+    next.plugins = [...(next.plugins ?? [])]
+    for (const value of raw.plugin) {
+      const parsed = configPlugin(value, file, scope)
+      if (parsed) next.plugins.push(parsed)
+    }
+  }
+  const permission = mergePermission(next.permission, raw.permission)
+  if (permission) next.permission = permission
+  if (raw.command && typeof raw.command === "object" && !Array.isArray(raw.command)) {
+    next.commands = { ...(next.commands ?? {}) }
+    for (const [name, value] of Object.entries(raw.command as Record<string, unknown>)) {
+      if (!name.trim()) continue
+      const parsed = configCommand(value)
+      if (parsed) next.commands[name] = parsed
+    }
+  }
+  return next
+}
+
+/**
+ * 전역 데이터 디렉터리 설정과 프로젝트 설정을 합친다. 뒤에 읽는 프로젝트 파일이 이긴다.
+ * 지원 파일: `croakcode.json`, `.croakcode/croakcode.json`, `.opencode/opencode.json` 등.
+ */
+export function loadConfig(cwd: string = process.cwd()): CroakConfig {
+  const root = resolve(cwd)
+  let config: CroakConfig = {}
+  for (const name of ["config.json", "croakcode.jsonc", "croakcode.json", "opencode.json"]) {
+    config = merge(config, resolve(dataDir(), name), "global")
+  }
+  for (const name of CANDIDATES) config = merge(config, resolve(root, name), "project")
+  return config
+}
+
+export { CANDIDATES, MAX_CONFIG_BYTES }

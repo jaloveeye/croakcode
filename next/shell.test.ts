@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SafeError } from "./fsafe"
-import { runShell, SHELL_MAX_OUTPUT_BYTES, validateShell } from "./shell"
+import { parseShellInput, runShell, runShellArgv, SHELL_MAX_OUTPUT_BYTES, validateShell, validateShellRequest } from "./shell"
 
 const root = mkdtempSync(join(tmpdir(), "croak-shell-"))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -31,6 +31,40 @@ describe("shell 허용목록", () => {
       expect(error).toBeInstanceOf(SafeError)
       expect((error as SafeError).code).toBe("shell_denied")
     }
+  })
+})
+
+describe("shell 일반화", () => {
+  test("허용목록 밖 argv는 승인 대상으로 분류한다", () => {
+    expect(validateShellRequest("git", ["status"])).toEqual({ argv: ["git", "status"], allowlisted: false })
+    expect(validateShellRequest("bun", ["--version"])).toEqual({ argv: ["bun", "--version"], allowlisted: true })
+  })
+
+  test("형태가 잘못된 argv는 승인 전에도 거부한다", () => {
+    expect(() => validateShellRequest("/bin/sh", ["-c", "id"])).toThrow(SafeError)
+    expect(() => validateShellRequest("sh", ["-c", "id\0"])).toThrow(SafeError)
+    expect(() => validateShellRequest("sh", "nope")).toThrow(SafeError)
+  })
+
+  test("승인된 argv를 셸 없이 실행한다", async () => {
+    const result = await runShellArgv(root, ["bun", "-e", "console.log('approved')"])
+    expect(result.code).toBe(0)
+    expect(result.output.trim()).toBe("approved")
+  })
+})
+
+describe("! 셸 입력", () => {
+  test("따옴표와 백슬래시를 argv로 나눈다", () => {
+    expect(parseShellInput("bun -e \"console.log('hi there')\"")).toEqual(["bun", "-e", "console.log('hi there')"])
+    expect(parseShellInput("echo 'a b' c\\ d")).toEqual(["echo", "a b", "c d"])
+    expect(parseShellInput("printf \"a\\\"b\"")).toEqual(["printf", 'a"b'])
+  })
+
+  test("닫히지 않은 따옴표와 셸 연산자를 거부한다", () => {
+    expect(() => parseShellInput("echo '열림")).toThrow(SafeError)
+    expect(() => parseShellInput("ls | grep x")).toThrow(SafeError)
+    expect(() => parseShellInput("ls > out.txt")).toThrow(SafeError)
+    expect(() => parseShellInput("   ")).toThrow(SafeError)
   })
 })
 

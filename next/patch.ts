@@ -27,6 +27,8 @@ export type ApplyResult = {
   modified: string[]
   deleted: string[]
   moved: Array<{ from: string; to: string }>
+  /** 사이드바 변경 파일 집계용. 같은 파일에 여러 hunk 가 있으면 순서대로 담긴다. */
+  changes: Array<{ path: string; before: string; after: string }>
 }
 
 const BEGIN = "*** Begin Patch"
@@ -309,13 +311,16 @@ export function applyPatch(cwd: string, patchText: unknown): ApplyResult {
   const modified: string[] = []
   const deleted: string[] = []
   const moved: Array<{ from: string; to: string }> = []
+  const changes: Array<{ path: string; before: string; after: string }> = []
 
   for (const hunk of hunks) {
     if (hunk.type === "add") {
       const content = hunk.contents.length === 0 || hunk.contents.endsWith("\n") ? hunk.contents : `${hunk.contents}\n`
       const abs = validateWriteTarget(cwd, hunk.path, content)
+      const before = diskFileExists(cwd, hunk.path) ? virtualContent(cwd, planned, hunk.path) : ""
       planned.set(abs, { kind: "file", rel: hunk.path, content, onDisk: diskFileExists(cwd, hunk.path) })
       added.push(hunk.path)
+      changes.push({ path: hunk.path, before, after: content })
       continue
     }
     if (hunk.type === "delete") {
@@ -327,6 +332,7 @@ export function applyPatch(cwd: string, patchText: unknown): ApplyResult {
       }
       if (prior?.kind === "file") {
         validateWriteTarget(cwd, hunk.path, "")
+        changes.push({ path: hunk.path, before: prior.content, after: "" })
         if (!prior.onDisk) {
           planned.delete(abs)
         } else {
@@ -336,6 +342,7 @@ export function applyPatch(cwd: string, patchText: unknown): ApplyResult {
         continue
       }
       validateDeleteTarget(cwd, hunk.path)
+      changes.push({ path: hunk.path, before: virtualContent(cwd, planned, hunk.path), after: "" })
       planned.set(abs, { kind: "delete", rel: hunk.path })
       deleted.push(hunk.path)
       continue
@@ -354,6 +361,7 @@ export function applyPatch(cwd: string, patchText: unknown): ApplyResult {
       const fromPlanned = planned.get(fromAbs)
       const toAbs = validateWriteTarget(cwd, hunk.move_path, content)
       if (fromAbs === toAbs) fail("같은 경로로 이동할 수 없다")
+      changes.push({ path: hunk.path, before: original, after: "" })
       if (fromPlanned?.kind === "file" && !fromPlanned.onDisk) {
         planned.delete(fromAbs)
       } else {
@@ -362,7 +370,9 @@ export function applyPatch(cwd: string, patchText: unknown): ApplyResult {
       }
       const toPlanned = planned.get(toAbs)
       const toOnDisk = toPlanned?.kind === "file" ? toPlanned.onDisk : diskFileExists(cwd, hunk.move_path)
+      const targetBefore = diskFileExists(cwd, hunk.move_path) ? virtualContent(cwd, planned, hunk.move_path) : ""
       planned.set(toAbs, { kind: "file", rel: hunk.move_path, content, onDisk: toOnDisk })
+      changes.push({ path: hunk.move_path, before: targetBefore, after: content })
       modified.push(hunk.move_path)
       deleted.push(hunk.path)
       moved.push({ from: hunk.path, to: hunk.move_path })
@@ -371,6 +381,7 @@ export function applyPatch(cwd: string, patchText: unknown): ApplyResult {
       const prior = planned.get(abs)
       const onDisk = prior?.kind === "file" ? prior.onDisk : diskFileExists(cwd, hunk.path)
       planned.set(abs, { kind: "file", rel: hunk.path, content, onDisk })
+      changes.push({ path: hunk.path, before: original, after: content })
       modified.push(hunk.path)
     }
   }
@@ -380,5 +391,5 @@ export function applyPatch(cwd: string, patchText: unknown): ApplyResult {
     if (entry.kind === "delete") deleteFileBounded(cwd, entry.rel)
     else writeFileBounded(cwd, entry.rel, entry.content)
   }
-  return { added, modified, deleted, moved }
+  return { added, modified, deleted, moved, changes }
 }

@@ -2,12 +2,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { dirname, join } from "node:path"
 import { configFile, dataDir, type Inbound } from "./paths"
 import type { InboundMessage } from "./peers"
+import { isThinkingMode, type ThinkingMode } from "./thinking"
 
 export type Settings = {
   inbound: Inbound
+  thinking: ThinkingMode
 }
 
-const DEFAULT_SETTINGS: Settings = { inbound: "hold" }
+const DEFAULT_SETTINGS: Settings = { inbound: "hold", thinking: "hide" }
 
 export function loadSettings(): Settings {
   const file = configFile()
@@ -18,8 +20,17 @@ export function loadSettings(): Settings {
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
-  const inbound = (raw as { inbound?: unknown } | null)?.inbound
-  return { inbound: inbound === "accept" || inbound === "hold" || inbound === "refuse" ? inbound : DEFAULT_SETTINGS.inbound }
+  const record = raw as { inbound?: unknown; thinking?: unknown; thinking_visibility?: unknown } | null
+  const inbound = record?.inbound
+  const thinking = isThinkingMode(record?.thinking)
+    ? record.thinking
+    : record?.thinking_visibility === true
+      ? "show"
+      : DEFAULT_SETTINGS.thinking
+  return {
+    inbound: inbound === "accept" || inbound === "hold" || inbound === "refuse" ? inbound : DEFAULT_SETTINGS.inbound,
+    thinking,
+  }
 }
 
 export function saveSettings(settings: Settings): void {

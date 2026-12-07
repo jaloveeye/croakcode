@@ -7,15 +7,22 @@ Linux 전용(pty). 외부 의존성 없음. 실패 시 0 이 아닌 코드로 �
     python3 next/e2e-tui.py            # dist 바이너리 자동 빌드
     python3 next/e2e-tui.py --bin PATH  # 이미 빌드된 바이너리 사용
 """
+import base64
+import fcntl
+import json
 import os
 import pty
 import re
 import select
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -35,17 +42,20 @@ def strip(data: str) -> str:
 
 
 class Session:
-    def __init__(self, bin_path, env, name, cwd=None):
+    def __init__(self, bin_path, env, name, cwd=None, args=None):
         self.name = name
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             if cwd:
                 os.chdir(cwd)
+            command = [bin_path] + (args or ["session", "--name", name, "--tui"])
             try:
-                os.execvpe(bin_path, [bin_path, "session", "--name", name, "--tui"], env)
+                os.execvpe(bin_path, command, env)
             except Exception:
                 os._exit(3)
         self.buf = ""
+        # 기본 80x24 보다 넓게 잡아 세션 id 가 헤더에서 잘리지 않게 한다.
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 
     def read(self, secs=0.5):
         end = time.time() + secs
@@ -128,9 +138,40 @@ def main():
         f.write("needle deep\n")
     with open(os.path.join(work, ".env"), "w") as f:
         f.write("SECRET=needle\n")
+    git = shutil.which("git")
+    if git:
+        subprocess.call([git, "init", "-q"], cwd=work)
+        subprocess.call([git, "add", "a.ts"], cwd=work)
 
-    alpha = beta = None
+    # TUI Ctrl+V 경로를 검증하기 위해 wl-paste 대역을 PATH 앞에 둔다.
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    clip_png = os.path.join(base, "clip.png")
+    with open(clip_png, "wb") as f:
+        f.write(png)
+    with open(os.path.join(work, "clip.png"), "wb") as f:
+        f.write(png)
+    bin_dir = os.path.join(base, "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    wl_paste = os.path.join(bin_dir, "wl-paste")
+    with open(wl_paste, "w") as f:
+        f.write('#!/bin/sh\ncat "$CROAK_E2E_PNG"\n')
+    os.chmod(wl_paste, 0o755)
+    env["PATH"] = bin_dir + ":" + env["PATH"]
+    env["CROAK_E2E_PNG"] = clip_png
+
+    alpha = beta = attach = default = None
+    server = None
     try:
+        print("[0] 인자 없이 실행해 기본 TUI 진입")
+        default = Session(bin_path, env, "default", work, args=[])
+        time.sleep(1.2)
+        default.read(0.3)
+        check("무인자 실행 시 TUI", "default (ses_" in default.screen(), default.screen()[-200:])
+        default.send("/quit\r")
+        default.wait_exit()
+
         print("[1] 두 TUI 세션 시작")
         alpha = Session(bin_path, env, "alpha", work)
         time.sleep(0.5)
@@ -144,6 +185,20 @@ def main():
         screen_beta = beta.screen()
         check("beta 가 peer 2 로 인식", "2 peers" in screen_beta, screen_beta[-200:])
         check("색상 코드(배경) 적용", "\x1b[48;5;24m" in beta.buf)
+
+        print("[1b] alpha 사이드바")
+        alpha.send("\x02")  # Ctrl+B
+        time.sleep(0.4)
+        alpha.read(0.3)
+        side = alpha.screen()
+        check("사이드바 세션 섹션", "Session" in side, side[-300:])
+        check("사이드바 작업 공간", "Workspace" in side and work in side, side[-300:])
+        check("사이드바 문맥 섹션", "Context" in side and "0 tokens" in side and "0% used" in side, side[-300:])
+        check("사이드바 LSP 섹션", "LSP" in side and "LSPs will activate" in side, side[-300:])
+        check("사이드바 닫기 힌트", "ctrl+b 닫기" in side, side[-300:])
+        alpha.send("\x02")
+        time.sleep(0.3)
+        alpha.read(0.2)
 
         print("[2] alpha -> beta 전송")
         alpha.send("/send beta 한글 메시지 전체 뷰어 확인\r")
@@ -191,6 +246,60 @@ def main():
         beta.read(0.3)
         check("beta /grep 파일:줄:내용", "a.ts:2: // Needle here" in beta.screen())
 
+        print("[4c] beta diff 뷰어")
+        if git:
+            beta.send("/diff --staged\r")
+            time.sleep(0.5)
+            beta.read(0.4)
+            diff_screen = beta.screen()
+            check("diff 뷰어 헤더", "diff (staged)" in diff_screen, diff_screen[-300:])
+            check("diff 뷰어 추가 줄", "+const a = 1" in diff_screen)
+            beta.send("q")
+            time.sleep(0.2)
+            beta.read(0.2)
+        else:
+            print("  [SKIP] git 이 없어 diff 뷰어 확인 생략")
+
+        print("[4d] beta 프롬프트 stash")
+        beta.send("임시 보관 텍스트")
+        beta.send("\x13")  # Ctrl+S
+        time.sleep(0.2)
+        beta.read(0.2)
+        beta.send("\x0f")  # Ctrl+O
+        time.sleep(0.4)
+        beta.read(0.3)
+        stash_screen = beta.screen()
+        check("stash 뷰어 헤더", "Stash (1)" in stash_screen, stash_screen[-300:])
+        check("stash 뷰어 내용", "임시 보관 텍스트" in stash_screen)
+        beta.send("q")
+        time.sleep(0.2)
+        beta.send("\x10")  # Ctrl+P
+        beta.send("\x15")  # Ctrl+U
+        time.sleep(0.2)
+        beta.read(0.2)
+
+        print("[4e] beta 이미지 첨부")
+        beta.send("/image clip.png\r")
+        time.sleep(0.4)
+        beta.read(0.3)
+        image_screen = beta.screen()
+        check("이미지 첨부 안내", "이미지 첨부: clip.png (image/png" in image_screen, image_screen[-300:])
+        check("이미지 대기 수 표시", "이미지 1" in image_screen)
+        beta.send("/image list\r")
+        time.sleep(0.3)
+        beta.read(0.3)
+        check("이미지 목록", "[1] clip.png (image/png" in beta.screen())
+        beta.send("\x16")  # Ctrl+V -> 가짜 wl-paste
+        time.sleep(0.4)
+        beta.read(0.3)
+        ctrlv_screen = beta.screen()
+        check("Ctrl+V 클립보드 이미지", "[이미지 첨부] clipboard (image/png" in ctrlv_screen)
+        check("Ctrl+V 대기 수 2", "이미지 2" in ctrlv_screen)
+        beta.send("/image clear\r")
+        time.sleep(0.3)
+        beta.read(0.3)
+        check("이미지 전체 지움", "첨부한 이미지 2개를 지웠다" in beta.screen())
+
         print("[5] 정상 종료(/quit)")
         alpha.send("/quit\r")
         beta.send("/quit\r")
@@ -198,10 +307,66 @@ def main():
         code_b = beta.wait_exit()
         check("alpha exit 0", code_a == 0, f"code={code_a}")
         check("beta exit 0", code_b == 0, f"code={code_b}")
+
+        print("[6] attach 원격 TUI")
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        server = subprocess.Popen(
+            [bin_path, "serve", "--port", str(port)],
+            cwd=work,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.8)
+        if server.poll() is not None:
+            out = server.stdout.read() if server.stdout else ""
+            err = server.stderr.read() if server.stderr else ""
+            check("serve 시작", False, (out + err)[-300:])
+        else:
+            url = f"http://127.0.0.1:{port}"
+            request = urllib.request.Request(
+                url + "/session",
+                data=json.dumps({"cwd": work}).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                method="POST",
+            )
+            session_id = json.load(urllib.request.urlopen(request, timeout=3))["id"]
+            attach = Session(
+                bin_path,
+                env,
+                "attach",
+                work,
+                args=["attach", url, "--session", session_id, "--tui"],
+            )
+            time.sleep(1.0)
+            attach.read(0.4)
+            attach_screen = attach.screen()
+            check("attach 세션 헤더", f"세션에 연결됨: " in attach_screen and session_id in attach_screen, attach_screen[-300:])
+            attach.send("/todos\r")
+            time.sleep(0.4)
+            attach.read(0.4)
+            check("attach /todos", "할 일이 없다." in attach.screen(), attach.screen()[-300:])
+            attach.send("/help\r")
+            time.sleep(0.4)
+            attach.read(0.4)
+            check("attach /help", "원격 세션 명령:" in attach.screen(), attach.screen()[-300:])
+            attach.send("/quit\r")
+            code_attach = attach.wait_exit()
+            check("attach exit 0", code_attach == 0, f"code={code_attach}")
     finally:
-        for s in (alpha, beta):
+        for s in (alpha, beta, attach, default):
             if s:
                 s.kill()
+        if server:
+            server.terminate()
+            try:
+                server.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                server.kill()
         shutil.rmtree(base, ignore_errors=True)
 
     print()

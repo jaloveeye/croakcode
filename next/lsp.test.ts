@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { detectLspRoot, LspError, lspTool, resolveLspCommand, serverForFile } from "./lsp"
+import { detectLspRoot, LspError, LspManager, lspTool, resolveLspCommand, serverForFile } from "./lsp"
 
 const dirs: string[] = []
 let previousDisableGlobal: string | undefined
@@ -111,7 +111,12 @@ process.stdin.on("data", (chunk) => {
 
 function serverOptions(dir: string, requestConfiguration = false) {
   return {
-    server: { command: process.execPath, args: [makeServer(dir, requestConfiguration)], languageId: "typescript" },
+    server: {
+      id: "typescript",
+      command: process.execPath,
+      args: [makeServer(dir, requestConfiguration)],
+      languageId: "typescript",
+    },
     cwd: dir,
     timeoutMs: 5000,
   }
@@ -179,6 +184,38 @@ describe("lsp", () => {
     }
     const methods = readFileSync(record, "utf8").trim().split("\n")
     expect(methods.slice(-2)).toEqual(["shutdown", "exit"])
+  })
+
+  test("매니저는 서버를 재사용하고 바뀐 문서를 다시 열며 dispose에서 닫는다", async () => {
+    const dir = tempDir()
+    const file = join(dir, "sample.ts")
+    const record = join(dir, "methods.log")
+    writeFileSync(file, "export function hello() { return 1 }\n")
+    const original = process.env.LSP_RECORD_FILE
+    process.env.LSP_RECORD_FILE = record
+    const manager = new LspManager()
+    try {
+      const options = { ...serverOptions(dir), manager }
+      expect(await lspTool({ operation: "documentSymbol", filePath: file }, options)).toContain("hello")
+      expect(await lspTool({ operation: "workspaceSymbol", filePath: file, query: "ws" }, options)).toContain("ws-symbol")
+      expect(manager.status(dir)).toEqual([{ id: "typescript", root: ".", status: "connected" }])
+
+      writeFileSync(file, "export function bye() { return 2 }\n")
+      expect(await lspTool({ operation: "documentSymbol", filePath: file }, options)).toContain("hello")
+
+      const methods = readFileSync(record, "utf8").trim().split("\n")
+      expect(methods.filter((method) => method === "initialize")).toHaveLength(1)
+      expect(methods.filter((method) => method === "textDocument/didOpen")).toHaveLength(2)
+      expect(methods.filter((method) => method === "textDocument/didClose")).toHaveLength(1)
+      expect(methods).not.toContain("shutdown")
+    } finally {
+      await manager.dispose()
+      if (original === undefined) delete process.env.LSP_RECORD_FILE
+      else process.env.LSP_RECORD_FILE = original
+    }
+    const methods = readFileSync(record, "utf8").trim().split("\n")
+    expect(methods.slice(-2)).toEqual(["shutdown", "exit"])
+    expect(manager.status(dir)).toEqual([])
   })
 
   test("서버의 workspace/configuration 요청에 응답한다", async () => {

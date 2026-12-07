@@ -34,7 +34,9 @@ export const apply = Effect.fn("SessionReminders.apply")(function* (input: {
       })
     }
     const wasPlan = input.messages.some((msg) => msg.info.role === "assistant" && msg.info.agent === "plan")
-    if (wasPlan && input.agent.name === "build") {
+    // Any agent other than plan can edit; croakcode's default is dev-main, not
+    // the hidden built-in build agent.
+    if (wasPlan && input.agent.name !== "plan") {
       userMessage.parts.push({
         id: PartID.ascending(),
         messageID: userMessage.info.id,

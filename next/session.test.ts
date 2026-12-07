@@ -1,16 +1,56 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import { PassThrough } from "node:stream"
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { startSession, type Session } from "./session"
+import { dirname, join } from "node:path"
+import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
 import type { Gate } from "./gate"
 import type { Message } from "./chat"
+import type { PluginEvent } from "./plugins"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
+import { loadSettings } from "./settings"
+import { peersDir } from "./paths"
+import {
+  addApprovalRule,
+  addGlobalApprovalRule,
+  createHistoryStore,
+  listApprovalRules,
+  openDb,
+  listGlobalApprovalRules,
+  listWorkspaceApprovalRules,
+  type LoadedHistory,
+} from "./store"
+import { listProjects, listWorkspaces, registerProject } from "./project"
+import {
+  beginSessionRun,
+  createTask,
+  endSessionRun,
+  finishTask,
+  getActiveRun,
+  getGrant,
+  getPrincipal,
+  getTask,
+  getTaskRun,
+  listSessionRuns,
+  listTaskAudit,
+  listTaskGrants,
+  recordTaskAudit,
+  restartTask,
+  revokeTaskPrincipal,
+  taskAuthorityDecision,
+  taskAuthorityDenial,
+  taskDeliverable,
+} from "./tasks"
 
 let root = ""
+let prevConfigDir: string | undefined
+let prevDisablePlugins: string | undefined
+let prevTrustPlugins: string | undefined
+let prevDisableMcp: string | undefined
+let prevTrustMcp: string | undefined
 const opened: Session[] = []
 
 function output(sink: string[]) {
@@ -22,13 +62,14 @@ function output(sink: string[]) {
   } as unknown as NodeJS.WritableStream
 }
 
-async function open(name: string, sink: string[]): Promise<Session> {
+async function open(name: string, sink: string[], gate?: Gate): Promise<Session> {
   const input = new PassThrough()
   const session = await startSession({
     name,
     input: input as unknown as NodeJS.ReadableStream,
     output: output(sink),
     cwd: root,
+    ...(gate ? { gate } : {}),
   })
   opened.push(session)
   return session
@@ -36,12 +77,31 @@ async function open(name: string, sink: string[]): Promise<Session> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+async function waitFor(check: () => boolean, timeout = 2_000): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    if (check()) return
+    await sleep(20)
+  }
+  throw new Error("조건이 시간 안에 만족되지 않았다")
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "croak-session-"))
   process.env.XDG_DATA_HOME = join(root, "data")
   process.env.XDG_RUNTIME_DIR = join(root, "run")
   process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS = "1"
   process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS = "1"
+  prevConfigDir = process.env.CROAK_CONFIG_DIR
+  process.env.CROAK_CONFIG_DIR = join(root, "config")
+  prevDisablePlugins = process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS
+  prevTrustPlugins = process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+  process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = "1"
+  delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+  prevDisableMcp = process.env.CROAKCODE_DISABLE_GLOBAL_MCP
+  prevTrustMcp = process.env.CROAKCODE_TRUST_PROJECT_MCP
+  process.env.CROAKCODE_DISABLE_GLOBAL_MCP = "1"
+  delete process.env.CROAKCODE_TRUST_PROJECT_MCP
 })
 
 afterEach(async () => {
@@ -54,6 +114,16 @@ afterEach(async () => {
   }
   delete process.env.CROAKCODE_DISABLE_GLOBAL_SKILLS
   delete process.env.CROAKCODE_DISABLE_GLOBAL_COMMANDS
+  if (prevConfigDir === undefined) delete process.env.CROAK_CONFIG_DIR
+  else process.env.CROAK_CONFIG_DIR = prevConfigDir
+  if (prevDisablePlugins === undefined) delete process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS
+  else process.env.CROAKCODE_DISABLE_GLOBAL_PLUGINS = prevDisablePlugins
+  if (prevTrustPlugins === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
+  else process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = prevTrustPlugins
+  if (prevDisableMcp === undefined) delete process.env.CROAKCODE_DISABLE_GLOBAL_MCP
+  else process.env.CROAKCODE_DISABLE_GLOBAL_MCP = prevDisableMcp
+  if (prevTrustMcp === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_MCP
+  else process.env.CROAKCODE_TRUST_PROJECT_MCP = prevTrustMcp
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -194,6 +264,130 @@ describe("session messaging", () => {
     cOut.length = 0
     await c.handleLine("/held")
     expect(cOut.join("")).toContain("남겨둘것")
+    void a
+  })
+
+  test("/croak 는 다른 세션에 질문을 보내고 자동 답변을 모은다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    const b = await open("beta", bOut, textGate("베타 답변"))
+
+    await a.handleLine("/croak 지금 뭐 해?")
+    await waitFor(() => aOut.join("").includes("beta: 베타 답변"))
+
+    expect(bOut.join("")).toContain("[croak] alpha: 지금 뭐 해?")
+    aOut.length = 0
+    await a.handleLine("/croak view")
+    const view = aOut.join("")
+    expect(view).toContain("beta [답변]")
+    expect(view).toContain("베타 답변")
+    expect(view).not.toContain("[대기]")
+    void a
+    void b
+  })
+
+  test("/croak off 는 이 세션의 자동 답변을 끄고 상대에게 알린다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    const b = await open("beta", bOut, textGate("쓰이면 안 되는 답변"))
+    await b.handleLine("/croak off")
+
+    aOut.length = 0
+    await a.handleLine("/croak @beta 질문")
+    await waitFor(() => aOut.join("").includes("beta: (자동 응답 꺼짐)"))
+    expect(bOut.join("")).not.toContain("쓰이면 안 되는 답변")
+    void a
+    void b
+  })
+
+  test("/croak 는 수신 거부 세션에 모델 호출 없이 거부를 답한다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    const b = await open("beta", bOut, textGate("쓰이면 안 되는 답변"))
+    await b.handleLine("/inbound refuse")
+
+    aOut.length = 0
+    await a.handleLine("/croak @beta 질문")
+    await waitFor(() => aOut.join("").includes("beta: (수신 거부)"))
+    expect(bOut.join("")).not.toContain("쓰이면 안 되는 답변")
+    void a
+    void b
+  })
+
+  test("/croak 는 대상 세션과 자동 응답 상태를 보여준다", async () => {
+    const aOut: string[] = []
+    const a = await open("alpha", aOut)
+    await open("beta", [])
+
+    aOut.length = 0
+    await a.handleLine("/croak")
+    const text = aOut.join("")
+    expect(text).toContain("beta — idle")
+    expect(text).toContain("자동 응답 켜짐")
+    expect(text).toContain("/croak <질문>")
+    void a
+  })
+
+  test("croak 기록은 이름을 바꿔 재시작해도 남는다", async () => {
+    const aOut: string[] = []
+    const bOut: string[] = []
+    const a = await open("alpha", aOut)
+    await open("beta", bOut, textGate("베타 답변"))
+
+    await a.handleLine("/croak 남길 질문")
+    await waitFor(() => aOut.join("").includes("beta: 베타 답변"))
+    await a.handleLine("/rename gamma")
+    await a.interrupt()
+
+    const cOut: string[] = []
+    const c = await open("gamma", cOut)
+    await c.handleLine("/croak view")
+    const view = cOut.join("")
+    expect(view).toContain("남길 질문")
+    expect(view).toContain("beta [답변]")
+    expect(view).toContain("베타 답변")
+    void c
+  })
+
+  test("/croak retry 는 전송에 실패한 대상에 다시 보낸다", async () => {
+    const aOut: string[] = []
+    const a = await open("alpha", aOut)
+    const dir = peersDir()
+    mkdirSync(dir, { recursive: true })
+    const id = "ses_fakeghost"
+    const socket = join(root, "ghost.sock")
+    writeFileSync(socket, "")
+    writeFileSync(
+      join(dir, `${id}.json`),
+      JSON.stringify({
+        id,
+        name: "ghost",
+        socket,
+        cwd: root,
+        pid: process.pid,
+        startedAt: Date.now(),
+        status: "idle",
+      }),
+    )
+
+    await a.handleLine("/croak @ghost 첫 질문")
+    await a.handleLine("/croak view")
+    expect(aOut.join("")).toContain("ghost [오류]")
+    rmSync(join(dir, `${id}.json`), { force: true })
+    rmSync(socket, { force: true })
+
+    const bOut: string[] = []
+    await open("ghost", bOut, textGate("재시도 답변"))
+    aOut.length = 0
+    await a.handleLine("/croak retry")
+    await waitFor(() => aOut.join("").includes("ghost: 재시도 답변"))
+    await a.handleLine("/croak view")
+    const view = aOut.join("")
+    expect(view).toContain("ghost [답변] · 재시도 1")
+    expect(view).toContain("재시도 답변")
     void a
   })
 
@@ -403,6 +597,108 @@ describe("websearch/repo_clone", () => {
     expect(result?.content).toContain("LSP 서버")
   })
 
+  test("lsp 요청 뒤 사이드바 상태에 서버가 남고 세션 종료 시 닫힌다", async () => {
+    const script = join(root, "session-fake-lsp.mjs")
+    const record = join(root, "lsp-methods.log")
+    writeFileSync(
+      script,
+      `
+import process from "node:process"
+import { appendFileSync } from "node:fs"
+const record = process.env.LSP_RECORD_FILE
+let buffer = Buffer.alloc(0)
+function send(message) {
+  const body = JSON.stringify({ jsonrpc: "2.0", ...message })
+  process.stdout.write("Content-Length: " + Buffer.byteLength(body, "utf8") + "\\r\\n\\r\\n" + body)
+}
+function handle(message) {
+  if (record && message.method) appendFileSync(record, message.method + "\\n")
+  if (message.method === "initialize") return send({ id: message.id, result: { capabilities: {} } })
+  if (message.method === "shutdown") return send({ id: message.id, result: null })
+  if (message.method === "exit") process.exit(0)
+  if (message.method === "textDocument/documentSymbol") {
+    return send({ id: message.id, result: [{ name: "hello", kind: 12 }] })
+  }
+  if (message.id !== undefined) send({ id: message.id, result: null })
+}
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk])
+  while (true) {
+    const end = buffer.indexOf("\\r\\n\\r\\n")
+    if (end < 0) return
+    const header = buffer.subarray(0, end).toString("ascii")
+    const match = /content-length:\\s*(\\d+)/i.exec(header)
+    if (!match) {
+      buffer = buffer.subarray(end + 4)
+      continue
+    }
+    const length = Number(match[1])
+    const start = end + 4
+    if (buffer.length < start + length) return
+    const payload = buffer.subarray(start, start + length).toString("utf8")
+    buffer = buffer.subarray(start + length)
+    const message = JSON.parse(payload)
+    if (message.method) handle(message)
+  }
+})
+`,
+    )
+    writeFileSync(join(root, "sample.ts"), "export function hello() { return 1 }\n")
+    const config = join(root, "lsp.json")
+    writeFileSync(
+      config,
+      JSON.stringify({
+        typescript: { command: [process.execPath, script], languageId: "typescript" },
+      }),
+    )
+    const previousConfig = process.env.CROAKCODE_LSP_CONFIG
+    const previousRecord = process.env.LSP_RECORD_FILE
+    process.env.CROAKCODE_LSP_CONFIG = config
+    process.env.LSP_RECORD_FILE = record
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("lsp", { operation: "documentSymbol", filePath: "sample.ts" })
+      return textEvents("찾았다")
+    })
+    try {
+      const session = await startSession({
+        name: "lsp-sidebar",
+        input: new PassThrough() as unknown as NodeJS.ReadableStream,
+        output: output(out),
+        cwd: root,
+        gate,
+        tui: tui as never,
+      })
+      opened.push(session)
+
+      await session.handleLine("심볼 찾아줘")
+
+      const result = bodies[1]?.messages.find((message) => message.role === "tool")
+      expect(result?.content).toContain("hello")
+      expect(statuses.at(-1)?.lsp).toEqual([{ id: "typescript", root: ".", status: "connected" }])
+      expect(readFileSync(record, "utf8")).toContain("textDocument/didOpen")
+
+      await session.interrupt()
+      const methods = readFileSync(record, "utf8").trim().split("\n")
+      expect(methods.slice(-2)).toEqual(["shutdown", "exit"])
+    } finally {
+      if (previousConfig === undefined) delete process.env.CROAKCODE_LSP_CONFIG
+      else process.env.CROAKCODE_LSP_CONFIG = previousConfig
+      if (previousRecord === undefined) delete process.env.LSP_RECORD_FILE
+      else process.env.LSP_RECORD_FILE = previousRecord
+    }
+  })
+
   test("glob path 로 repo_clone 관리 캐시를 탐색한다", async () => {
     const cache = join(root, "data", "croakcode-next", "repos", "github.com", "owner", "repo")
     mkdirSync(cache, { recursive: true })
@@ -453,6 +749,20 @@ describe("slash command", () => {
     expect(out.join("")).toContain("(나) 인사했다")
   })
 
+  test("스킬 이름을 슬래시 명령으로 실행한다", async () => {
+    const file = join(root, ".croakcode", "skills", "checklist", "SKILL.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\nname: checklist\ndescription: 체크리스트\n---\nFollow $ARGUMENTS.\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("확인했다"))
+    const session = await openWith("slash-skill", [], { gate })
+
+    await session.handleLine("/checklist now")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.content).toBe("Follow now.")
+  })
+
   test("/commands 는 내장 명령과 사용자 명령을 보여준다", async () => {
     const file = join(root, ".croakcode", "command", "greet.md")
     mkdirSync(join(file, ".."), { recursive: true })
@@ -481,6 +791,64 @@ describe("slash command", () => {
     expect(user?.content).toContain("문서에 집중해")
   })
 
+  test("명령의 model 은 그 실행의 요청 본문에 반영된다", async () => {
+    const file = join(root, ".croakcode", "command", "fast.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\ndescription: 빠른 명령\nmodel: croak-small\n---\n빠르게 답해\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("빨리 답했다"))
+    const session = await openWith("command-model", [], { gate })
+
+    await session.handleLine("/fast")
+
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.model).toBe("croak-small")
+  })
+
+  test("subtask 명령은 하위 에이전트로 실행하고 결과를 대화 이력에 남긴다", async () => {
+    const file = join(root, ".croakcode", "command", "scan.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(
+      file,
+      "---\ndescription: 탐색 명령\nagent: explorer\nmodel: croak-small\nsubtask: true\n---\n$ARGUMENTS 를 찾아라\n",
+    )
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("찾은 파일: README.md"))
+    const out: string[] = []
+    const appended: Message[] = []
+    const session = await openWith("subtask-command", out, { gate, onAppend: (message) => appended.push(message) })
+
+    await session.handleLine("/scan 문서")
+
+    const text = out.join("")
+    expect(text).toContain("(명령 위임) /scan: explorer")
+    expect(text).toContain("(명령 완료) /scan: 찾은 파일: README.md")
+    expect(text).toContain("찾은 파일: README.md")
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.model).toBe("croak-small")
+    expect(bodies[0]?.messages.find((message) => message.role === "user")?.content).toBe("문서 를 찾아라")
+    expect(bodies[0]?.messages.find((message) => message.role === "system")?.content).toContain("[명령 컨텍스트]")
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("task")
+    expect(appended.map((message) => message.role)).toEqual(["user", "assistant"])
+    expect(appended[0]?.content).toContain("문서 를 찾아라")
+    expect(appended[1]?.content).toBe("찾은 파일: README.md")
+  })
+
+  test("잘못된 model 을 지정한 명령은 요청 없이 오류를 보여준다", async () => {
+    const file = join(root, ".croakcode", "command", "bad-model.md")
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "---\nmodel: \"bad model!\"\n---\nHello\n")
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("실행되면 안 된다"))
+    const out: string[] = []
+    const session = await openWith("bad-model-command", out, { gate })
+
+    await session.handleLine("/bad-model")
+
+    expect(out.join("")).toContain("모델 별칭이 올바르지 않다")
+    expect(bodies).toHaveLength(0)
+  })
+
   test("알 수 없는 에이전트를 지정한 명령은 대화 없이 오류를 보여준다", async () => {
     const file = join(root, ".croakcode", "command", "bad.md")
     mkdirSync(join(file, ".."), { recursive: true })
@@ -494,6 +862,173 @@ describe("slash command", () => {
 
     expect(out.join("")).toContain("오류:")
     expect(bodies).toHaveLength(0)
+  })
+})
+
+describe("diff command", () => {
+  test("/diff --staged 는 git diff 를 출력한다", async () => {
+    if (spawnSync("git", ["--version"], { stdio: "ignore" }).status !== 0) return
+    expect(spawnSync("git", ["init", "-q"], { cwd: root }).status).toBe(0)
+    writeFileSync(join(root, "notes.txt"), "hello\n")
+    expect(spawnSync("git", ["add", "notes.txt"], { cwd: root }).status).toBe(0)
+
+    const out: string[] = []
+    const session = await open("diff-command", out)
+    await session.handleLine("/diff --staged")
+
+    const text = out.join("")
+    expect(text).toContain("diff --git a/notes.txt b/notes.txt")
+    expect(text).toContain("+hello")
+  })
+
+  test("/diff 경로는 cwd 밖을 거부한다", async () => {
+    const out: string[] = []
+    const session = await open("diff-outside", out)
+    await session.handleLine("/diff ../secret.txt")
+    expect(out.join("")).toContain("오류:")
+    expect(out.join("")).toContain("현재 디렉터리 밖은 허용되지 않는다")
+  })
+})
+
+describe("share commands", () => {
+  test("/share 와 /unshare 는 외부 업로드 없이 정책을 알린다", async () => {
+    const out: string[] = []
+    const session = await open("share-command", out)
+
+    await session.handleLine("/share")
+    expect(out.join("")).toContain("croakcode는 대화를 외부 공유 서버에 올리지 않습니다.")
+
+    out.length = 0
+    await session.handleLine("/unshare")
+    expect(out.join("")).toContain("이 세션은 공유 중이 아니다")
+    expect(out.join("")).toContain("외부 공유 서버를 사용하지 않는다")
+  })
+})
+
+describe("image command", () => {
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  )
+
+  test("/image 로 붙인 이미지는 다음 메시지의 image_url 파트로 전송된다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("그림을 봤다"))
+    const out: string[] = []
+    const session = await openWith("image-attach", out, { gate })
+    writeFileSync(join(root, "dot.png"), PNG)
+
+    await session.handleLine("/image dot.png")
+    expect(out.join("")).toContain("이미지 첨부: dot.png (image/png")
+    expect(session.attachments()).toHaveLength(1)
+
+    await session.handleLine("이 그림을 설명해")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.images).toBeUndefined()
+    const parts = user?.content as unknown as Array<{
+      type: string
+      text?: string
+      image_url?: { url: string }
+    }>
+    expect(parts[0]).toEqual({ type: "text", text: "이 그림을 설명해" })
+    expect(parts[1]?.type).toBe("image_url")
+    expect(parts[1]?.image_url?.url).toStartWith("data:image/png;base64,")
+    expect(session.attachments()).toHaveLength(0)
+  })
+
+  test("/image list 와 clear, 이미지가 아닌 파일 거부", async () => {
+    const out: string[] = []
+    const session = await open("image-list", out)
+    writeFileSync(join(root, "dot.png"), PNG)
+    writeFileSync(join(root, "note.txt"), "not image")
+
+    await session.handleLine("/image dot.png")
+    await session.handleLine("/image list")
+    expect(out.join("")).toContain("[1] dot.png (image/png")
+    await session.handleLine("/image clear")
+    expect(session.attachments()).toHaveLength(0)
+    expect(out.join("")).toContain("첨부한 이미지 1개를 지웠다")
+
+    out.length = 0
+    await session.handleLine("/image note.txt")
+    expect(out.join("")).toContain("지원하지 않는 이미지 형식")
+    expect(session.attachments()).toHaveLength(0)
+  })
+
+  test("/image 는 cwd 밖과 최대 개수를 넘는 첨부를 거부한다", async () => {
+    const out: string[] = []
+    const session = await open("image-limits", out)
+    writeFileSync(join(root, "dot.png"), PNG)
+
+    await session.handleLine("/image ../outside.png")
+    expect(out.join("")).toContain("현재 디렉터리 밖은 허용되지 않는다")
+
+    for (let index = 0; index < 4; index++) await session.handleLine("/image dot.png")
+    out.length = 0
+    await session.handleLine("/image dot.png")
+    expect(out.join("")).toContain("최대 4개")
+    expect(session.attachments()).toHaveLength(4)
+  })
+})
+
+describe("model command", () => {
+  const registry = [
+    { id: "croak", display: "사내 모델", levels: ["none", "low", "high"], default: "none", limits: { context: 200_000, output: 8_192 } },
+    { id: "croak-small", display: "작은 모델", levels: ["none", "low"], default: "low" },
+  ]
+
+  test("/model 목록을 보여주고 별칭과 추론 수준을 다음 요청에 반영한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("model-select", out, { gate })
+
+    await session.handleLine("/model")
+    let text = out.join("")
+    expect(text).toContain("현재 모델: croak")
+    expect(text).toContain("* croak — 사내 모델 (수준 none|low|high 기본=none)")
+    expect(text).toContain("  croak-small — 작은 모델 (수준 none|low 기본=low)")
+
+    out.length = 0
+    await session.handleLine("/model croak-small low")
+    expect(out.join("")).toContain("모델: croak-small (low)")
+
+    await session.handleLine("안녕")
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.model).toBe("croak-small")
+    expect(bodies[0]?.reasoning_effort).toBe("low")
+  })
+
+  test("지원하지 않는 수준과 모르는 모델은 요청 없이 거부한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("model-invalid", out, { gate })
+
+    await session.handleLine("/model croak-small high")
+    expect(out.join("")).toContain("'high' 수준을 지원하지 않는다")
+
+    out.length = 0
+    await session.handleLine("/model nope")
+    expect(out.join("")).toContain("알 수 없는 모델이다: nope")
+    expect(bodies).toHaveLength(0)
+  })
+
+  test("목록을 가져오지 못하면 경고 후 별칭을 그대로 설정한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry, true)
+    const out: string[] = []
+    const session = await openWith("model-offline", out, { gate, model: "croak" })
+
+    await session.handleLine("/model croak-small low")
+    const text = out.join("")
+    expect(text).toContain("모델: croak-small (low)")
+    expect(text).toContain("확인 없이 설정했다")
+
+    await session.handleLine("안녕")
+    expect(bodies[0]?.model).toBe("croak-small")
+    expect(bodies[0]?.reasoning_effort).toBe("low")
   })
 })
 
@@ -572,6 +1107,28 @@ describe("read", () => {
     await session.handleLine("전체를 읽어")
     const whole = bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content
     expect(whole).toBe("one\ntwo\nthree\nfour\n")
+  })
+
+  test("같은 permit nonce는 두 번째 도구 실행에서 거부된다", async () => {
+    writeFileSync(join(root, "nonce.txt"), "한 번만")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(
+      bodies,
+      (body, index) => {
+        if (index === 0) return tool("read", { filePath: "nonce.txt" })
+        if (index === 1) return tool("read", { filePath: "nonce.txt" })
+        return textEvents("끝")
+      },
+      randomUUID(),
+    )
+    const session = await openWith("read-nonce", [], { gate })
+
+    await session.handleLine("읽어")
+    expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content).toContain("한 번만")
+
+    await session.handleLine("다시 읽어")
+    const replay = bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content
+    expect(replay).toContain("permit_replayed")
   })
 
   test("offset 이 2000 을 넘어도 permit 을 통과한다", async () => {
@@ -681,6 +1238,47 @@ describe("session history", () => {
     expect(out.join("")).toContain("되돌릴 대화가 없다")
   })
 
+  test("/undo 는 도구가 바꾼 파일을 되돌리고 /redo 는 다시 적용한다", async () => {
+    writeFileSync(join(root, "note.txt"), "원본\n")
+    const out: string[] = []
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) return tool("write", { filePath: "note.txt", content: "바뀐 내용\n" })
+      return textEvents("고쳤다")
+    })
+    const session = await openWith("undo-files", out, { gate })
+
+    await session.handleLine("파일을 고쳐")
+    expect(readFileSync(join(root, "note.txt"), "utf8")).toBe("바뀐 내용\n")
+
+    out.length = 0
+    await session.handleLine("/undo")
+    expect(readFileSync(join(root, "note.txt"), "utf8")).toBe("원본\n")
+    expect(out.join("")).toContain("파일 1개 복원")
+
+    out.length = 0
+    await session.handleLine("/redo")
+    expect(readFileSync(join(root, "note.txt"), "utf8")).toBe("바뀐 내용\n")
+    expect(out.join("")).toContain("파일 1개 복원")
+  })
+
+  test("/undo 는 그 턴에서 새로 만든 파일을 지운다", async () => {
+    const out: string[] = []
+    const gate = permitScriptGate([], (body, index) => {
+      if (index === 0) return tool("write", { filePath: "created.txt", content: "새 파일" })
+      return textEvents("만들었다")
+    })
+    const session = await openWith("undo-new-file", out, { gate })
+
+    await session.handleLine("파일을 만들어")
+    expect(existsSync(join(root, "created.txt"))).toBe(true)
+
+    out.length = 0
+    await session.handleLine("/undo")
+    expect(existsSync(join(root, "created.txt"))).toBe(false)
+    expect(out.join("")).toContain("파일 1개 삭제")
+  })
+
   test("/timeline 은 현재 대화의 메시지 순번과 역할을 보여준다", async () => {
     const out: string[] = []
     const session = await openWith("timeline", out, {
@@ -705,6 +1303,54 @@ describe("session history", () => {
     await session.handleLine("/timeline 1")
     expect(out.join("")).toContain("(최근 1개)")
     expect(out.join("")).toContain("2\tassistant")
+  })
+
+  test("lastAssistantText 와 transcriptText 는 복사용 본문을 만든다", async () => {
+    const out: string[] = []
+    const session = await openWith("copy-session", out, {
+      gate: textGate("응답"),
+      title: "복사 테스트",
+      history: [
+        { role: "system", content: "시스템 지침" },
+        { role: "user", content: "첫 질문" },
+        {
+          role: "assistant",
+          content: "첫 답변",
+          tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a"}' } }],
+        },
+        { role: "tool", content: "도구 결과", tool_call_id: "c1" },
+        { role: "user", content: "둘째 질문" },
+        { role: "assistant", content: "마지막 답변" },
+      ],
+    })
+
+    expect(session.lastAssistantText()).toBe("마지막 답변")
+    const transcript = session.transcriptText()
+    expect(transcript).toContain("# 복사 테스트")
+    expect(transcript).toContain("**Session ID:**")
+    expect(transcript).toContain("**Messages:** 6")
+    expect(transcript).toContain("## User\n\n첫 질문")
+    expect(transcript).toContain("## Assistant\n\n첫 답변")
+    expect(transcript).toContain("**Tool: read**")
+    expect(transcript).toContain("## tool\n\n도구 결과")
+    expect(transcript).not.toContain("시스템 지침")
+
+    out.length = 0
+    await session.handleLine("/copy last")
+    expect(out.join("")).toContain("마지막 답변")
+    expect(out.join("")).not.toContain("첫 질문")
+
+    out.length = 0
+    await session.handleLine("/copy")
+    expect(out.join("")).toContain("# 복사 테스트")
+    expect(out.join("")).toContain("## tool")
+  })
+
+  test("/copy 는 잘못된 인자를 거부한다", async () => {
+    const out: string[] = []
+    const session = await openWith("copy-usage", out, { gate: textGate("응답") })
+    await session.handleLine("/copy nope")
+    expect(out.join("")).toContain("사용법: /copy [last|all]")
   })
 
   test("/compact 는 이전 대화를 요약하고 최근 두 턴을 남긴다", async () => {
@@ -732,6 +1378,281 @@ describe("session history", () => {
     expect(next[0]?.content).toContain("[이전 대화 요약]")
     expect(next[0]?.content).toContain("핵심 결정과 남은 작업 요약")
     expect(next.slice(2).map((m) => m.content)).toEqual(initial.slice(-4).map((m) => m.content))
+  })
+
+  test("맥락 사용량이 설정 비율을 넘으면 자동으로 압축한다", async () => {
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ contextLimit: "1K", compaction: { at: "50%" } }),
+    )
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = [
+      { role: "user", content: "질문 1" },
+      { role: "assistant", content: "답변 1" },
+      { role: "user", content: "질문 2" },
+      { role: "assistant", content: "답변 2" },
+      { role: "user", content: "질문 3" },
+      { role: "assistant", content: "답변 3" },
+    ]
+    const events = (reply: string, usage?: Record<string, unknown>) => [
+      { choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
+      {
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        ...(usage ? { usage } : {}),
+      },
+    ]
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0
+        ? events("응답", { prompt_tokens: 700, completion_tokens: 100 })
+        : textEvents("자동 압축 요약"),
+    )
+    const session = await openWith("auto-compact", out, {
+      gate,
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("새 질문")
+
+    expect(out.join("")).toContain("(자동 압축) 맥락 80% 사용")
+    expect(out.join("")).toContain("이전 대화 4개를 요약하고 최근 4개를 남겼다")
+    expect(bodies[1]?.messages[0]?.content).toContain("대화 압축기")
+    expect(bodies[1]?.messages[1]?.content).toContain("질문 1")
+    const next = replaced.at(-1) ?? []
+    expect(next[0]?.content).toContain("[이전 대화 요약]")
+    expect(next[0]?.content).toContain("자동 압축 요약")
+    expect(next).toHaveLength(6)
+  })
+
+  test("첫 턴 뒤 첫 사용자 메시지로 제목을 만들고 /title 로 바꾼다", async () => {
+    const out: string[] = []
+    const titles: string[] = []
+    const session = await openWith("title-auto", out, {
+      gate: textGate("응답"),
+      onTitle: (title) => titles.push(title),
+    })
+
+    await session.handleLine("맥락 한도를 조정해 줘")
+    expect(titles).toEqual(["맥락 한도를 조정해 줘"])
+
+    out.length = 0
+    await session.handleLine("/title")
+    expect(out.join("")).toContain("(제목) 맥락 한도를 조정해 줘")
+
+    await session.handleLine("/title 새 제목")
+    expect(titles.at(-1)).toBe("새 제목")
+
+    // 두 번째 턴부터는 자동 제목이 기존 제목을 덮어쓰지 않는다.
+    await session.handleLine("다음 질문")
+    expect(titles.at(-1)).toBe("새 제목")
+  })
+
+  test("모델 제목 요약을 쓰고 실패하면 첫 요청 문장으로 대체한다", async () => {
+    const bodies: CapturedBody[] = []
+    const titles: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? textEvents("응답") : textEvents("제목: 모델이 만든 제목\n설명은 버린다"),
+    )
+    const session = await openWith("title-model", [], {
+      gate,
+      onTitle: (title) => titles.push(title),
+      modelTitle: true,
+    })
+
+    await session.handleLine("결제 모듈을 정리해 줘")
+
+    expect(titles).toEqual(["모델이 만든 제목"])
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]?.messages[1]?.content).toContain("사용자: 결제 모듈을 정리해 줘")
+    expect(bodies[1]?.messages[1]?.content).toContain("도우미: 응답")
+  })
+
+  test("모델 제목 요약이 실패해도 첫 요청 문장으로 제목을 만든다", async () => {
+    const bodies: CapturedBody[] = []
+    const titles: string[] = []
+    let calls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        bodies.push(raw as CapturedBody)
+        if (calls++ === 0) return sse(textEvents("응답"))
+        throw new Error("title model down")
+      },
+    }
+    const session = await openWith("title-model-fail", [], {
+      gate,
+      onTitle: (title) => titles.push(title),
+      modelTitle: true,
+    })
+
+    await session.handleLine("검색 성능을 개선해 줘")
+
+    expect(titles).toEqual(["검색 성능을 개선해 줘"])
+  })
+
+  test("저장된 제목이 있으면 첫 턴 뒤에도 자동 제목을 만들지 않는다", async () => {
+    const out: string[] = []
+    const titles: string[] = []
+    const session = await openWith("title-resume", out, {
+      gate: textGate("응답"),
+      title: "이어가는 제목",
+      onTitle: (title) => titles.push(title),
+    })
+
+    await session.handleLine("새 질문")
+    expect(titles).toEqual([])
+
+    out.length = 0
+    await session.handleLine("/title")
+    expect(out.join("")).toContain("(제목) 이어가는 제목")
+  })
+
+  test("/context 로 맥락 한도와 자동 압축 비율을 바꾸고 되돌린다", async () => {
+    const out: string[] = []
+    const session = await openWith("context-command", out, { gate: textGate("응답") })
+
+    await session.handleLine("/context 1K 50%")
+    expect(out.join("")).toContain("(맥락) 1,000 토큰")
+    expect(out.join("")).toContain("자동 압축 켜짐 50%")
+    expect(out.join("")).toContain("설정 override")
+
+    out.length = 0
+    await session.handleLine("/context auto off")
+    expect(out.join("")).toContain("자동 압축 꺼짐")
+
+    out.length = 0
+    await session.handleLine("/context reset")
+    expect(out.join("")).toContain("한도 미확인")
+    expect(out.join("")).toContain("자동 압축 켜짐 80%")
+
+    out.length = 0
+    await session.handleLine("/context 1K nope")
+    expect(out.join("")).toContain("자동 압축 비율을 읽지 못했다")
+
+    out.length = 0
+    await session.handleLine("/context")
+    expect(out.join("")).toContain("한도 미확인")
+    expect(out.join("")).not.toContain("설정 override")
+  })
+
+  test("/context 로 바꾼 한도와 비율이 자동 압축에 즉시 적용된다", async () => {
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = [
+      { role: "user", content: "질문 1" },
+      { role: "assistant", content: "답변 1" },
+      { role: "user", content: "질문 2" },
+      { role: "assistant", content: "답변 2" },
+      { role: "user", content: "질문 3" },
+      { role: "assistant", content: "답변 3" },
+    ]
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0
+        ? [
+            { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+            {
+              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+              usage: { prompt_tokens: 700, completion_tokens: 100 },
+            },
+          ]
+        : textEvents("명령 압축 요약"),
+    )
+    const session = await openWith("context-auto-compact", out, {
+      gate,
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("/context 1K 50%")
+    await session.handleLine("새 질문")
+
+    expect(out.join("")).toContain("(자동 압축) 맥락 80% 사용")
+    expect(bodies[1]?.messages[0]?.content).toContain("대화 압축기")
+    expect(replaced.at(-1)?.[0]?.content).toContain("명령 압축 요약")
+  })
+
+  test("자동 압축은 설정 비율에 닿지 않거나 auto=false 면 동작하지 않는다", async () => {
+    const out: string[] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = [
+      { role: "user", content: "질문 1" },
+      { role: "assistant", content: "답변 1" },
+      { role: "user", content: "질문 2" },
+      { role: "assistant", content: "답변 2" },
+      { role: "user", content: "질문 3" },
+      { role: "assistant", content: "답변 3" },
+    ]
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ contextLimit: "1K", compaction: { at: "90%" } }),
+    )
+    const low = await openWith("auto-compact-low", out, {
+      gate: scriptGate(bodies, () => [
+        { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+        {
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 700, completion_tokens: 100 },
+        },
+      ]),
+      history: initial,
+    })
+    await low.handleLine("새 질문")
+    expect(out.join("")).not.toContain("자동 압축")
+    expect(bodies).toHaveLength(1)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ contextLimit: "1K", compaction: { auto: false, at: "50%" } }),
+    )
+    const disabledOut: string[] = []
+    const disabledBodies: CapturedBody[] = []
+    const disabled = await openWith("auto-compact-off", disabledOut, {
+      gate: scriptGate(disabledBodies, (_body, index) =>
+        index === 0
+          ? [
+              { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+              {
+                choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+                usage: { prompt_tokens: 700, completion_tokens: 100 },
+              },
+            ]
+          : textEvents("요약"),
+      ),
+      history: initial,
+    })
+    await disabled.handleLine("새 질문")
+    expect(disabledOut.join("")).not.toContain("자동 압축")
+    expect(disabledBodies).toHaveLength(1)
+  })
+
+  test("/undo 스냅샷은 세션을 다시 열어도 유지된다", async () => {
+    writeFileSync(join(root, "persisted.txt"), "원본\n")
+    const out: string[] = []
+    const gate = permitScriptGate([], (body, index) => {
+      if (index === 0) return tool("write", { filePath: "persisted.txt", content: "바뀐 내용\n" })
+      return textEvents("고쳤다")
+    })
+    const session = await openWith("undo-persist", out, { gate, snapshotID: "ses_undo_persist" })
+    await session.handleLine("파일을 고쳐")
+    expect(readFileSync(join(root, "persisted.txt"), "utf8")).toBe("바뀐 내용\n")
+    await session.interrupt()
+    opened.splice(opened.indexOf(session), 1)
+
+    const reopened = await openWith("undo-persist", out, {
+      gate: textGate("무시"),
+      snapshotID: "ses_undo_persist",
+      history: [
+        { role: "user", content: "파일을 고쳐" },
+        { role: "assistant", content: "고쳤다" },
+      ],
+    })
+    await reopened.handleLine("/undo")
+    expect(readFileSync(join(root, "persisted.txt"), "utf8")).toBe("원본\n")
+    expect(out.join("")).toContain("파일 1개 복원")
   })
 
   test("짧은 대화는 압축하지 않는다", async () => {
@@ -774,8 +1695,47 @@ describe("session history", () => {
 })
 
 type CapturedBody = {
+  model?: string
+  reasoning_effort?: string
   messages: Message[]
   tools?: Array<{ function?: { name?: string; description?: string } }>
+}
+
+function multiTool(
+  calls: Array<{ name: string; args: Record<string, unknown>; id?: string }>,
+): unknown[] {
+  return [
+    {
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: calls.map((call, index) => ({
+              index,
+              id: call.id ?? `call_${randomUUID()}`,
+              type: "function",
+              function: { name: call.name, arguments: "" },
+            })),
+          },
+        },
+      ],
+    },
+    {
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: calls.map((call, index) => ({
+              index,
+              function: { arguments: JSON.stringify(call.args) },
+            })),
+          },
+        },
+      ],
+    },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]
 }
 
 function tool(name: string, args: Record<string, unknown>, id = `call_${randomUUID()}`): unknown[] {
@@ -802,9 +1762,21 @@ function scriptGate(bodies: CapturedBody[], handler: (body: CapturedBody, index:
   }
 }
 
+function withModelList(gate: Gate, models: unknown[], fail = false): Gate {
+  return {
+    ...gate,
+    async get(route) {
+      if (route !== "/v1/croak/models") throw new Error(`unexpected route: ${route}`)
+      if (fail) return new Response("down", { status: 503 })
+      return Response.json({ models })
+    },
+  }
+}
+
 function permitScriptGate(
   bodies: CapturedBody[],
   handler: (body: CapturedBody, index: number) => unknown[],
+  nonce?: string,
 ): Gate {
   const chat = scriptGate(bodies, handler)
   const keys = generateKeyPairSync("ed25519")
@@ -822,7 +1794,7 @@ function permitScriptGate(
             rid: body.rid,
             tool: body.tool,
             args: body.args,
-            nonce: randomUUID(),
+            nonce: nonce ?? randomUUID(),
             iat: now,
             exp: now + 60_000,
             rev: 0,
@@ -847,28 +1819,249 @@ async function openWith(
   sink: string[],
   options: {
     agent?: string
+    model?: string
     gate: Gate
     onAgent?: (name: string) => void
     history?: Message[]
+    snapshotID?: string
+    onAppend?: (message: Message) => void
     onReplace?: (messages: Message[]) => void
+    onTitle?: (title: string) => void
+    title?: string
+    modelTitle?: boolean
     ask?: Ask
+    cwd?: string
+    approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
+    onSwitchProject?: (cwd: string) => void
+    onFork?: (fork: LoadedHistory) => void
   },
 ): Promise<Session> {
   const session = await startSession({
     name,
     input: new PassThrough() as unknown as NodeJS.ReadableStream,
     output: output(sink),
-    cwd: root,
+    cwd: options.cwd ?? root,
     gate: options.gate,
     agent: options.agent,
+    model: options.model,
     history: options.history,
+    snapshotID: options.snapshotID,
+    onAppend: options.onAppend,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
+    onTitle: options.onTitle,
+    title: options.title,
+    modelTitle: options.modelTitle,
     ask: options.ask,
+    approve: options.approve,
+    onSwitchProject: options.onSwitchProject,
+    onFork: options.onFork,
   })
   opened.push(session)
   return session
 }
+
+describe("thinking", () => {
+  test("사고 요약을 제목으로 보여주고 /thinking 으로 본문을 펼친다", async () => {
+    const out: string[] = []
+    const gate = scriptGate([], () => [
+      {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              reasoning_content: "**PR 흐름 점검**\n\n비밀 본문",
+              content: "응답",
+            },
+          },
+        ],
+      },
+      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    ])
+    const session = await openWith("thinking", out, { gate })
+
+    await session.handleLine("점검해")
+    let text = session.transcript().join("\n")
+    expect(text).toContain("(사고: PR 흐름 점검)")
+    expect(text).not.toContain("비밀 본문")
+    expect(text).toContain("(나) 응답")
+
+    await session.handleLine("/thinking")
+    expect(out.join("")).toContain("사고 표시: 펼침")
+    expect(loadSettings().thinking).toBe("show")
+
+    out.length = 0
+    await session.handleLine("다시 점검해")
+    text = session.transcript().join("\n")
+    expect(text).toContain("(사고: PR 흐름 점검)")
+    expect(text).toContain("비밀 본문")
+  })
+})
+
+describe("tui status", () => {
+  test("세션 정보와 thinking/agent 변경을 사이드바 상태에 싣는다", async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const session = await startSession({
+      name: "sidebar",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    const first = statuses[statuses.length - 1]!
+    expect(first.sessionId).toBe(session.id)
+    expect(first.agent).toBe("orchestrator")
+    expect(first.cwd).toBe(root)
+    expect(first.thinking).toBe("hide")
+    expect(first.todos).toEqual({ total: 0, done: 0, active: 0 })
+    expect(first.todoItems).toEqual([])
+
+    await session.handleLine("/thinking")
+    expect(statuses[statuses.length - 1]!.thinking).toBe("show")
+
+    await session.handleLine("/agents planner")
+    expect(statuses[statuses.length - 1]!.agent).toBe("planner")
+  })
+
+  test("마지막 턴 토큰 사용량과 맥락 한도를 상태에 싣는다", async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const events = [
+      { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+      {
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: 1200,
+          completion_tokens: 300,
+          prompt_tokens_details: { cached_tokens: 200 },
+          completion_tokens_details: { reasoning_tokens: 100 },
+        },
+      },
+    ]
+    const gate = withModelList(scriptGate([], () => events), [
+      {
+        id: "croak",
+        display: "Croak",
+        levels: ["low"],
+        default: "low",
+        limits: { context: 20_000, output: 4096 },
+        cost: { input: 3, output: 15, cache: { read: 0.3, write: 0.6 } },
+      },
+    ])
+    const session = await startSession({
+      name: "sidebar-usage",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    await session.handleLine("/model")
+    await session.handleLine("안녕")
+
+    const last = statuses[statuses.length - 1]!
+    expect(last.usage).toEqual({ input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 0 } })
+    expect(last.contextLimit).toBe(20_000)
+    expect(last.cost as number).toBeCloseTo(0.00756, 8)
+  })
+
+  test("설정 contextLimit 이 모델 메타데이터의 맥락 한도보다 우선한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ contextLimit: "1M" }))
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const gate = withModelList(textGate("응답"), [
+      {
+        id: "croak",
+        display: "Croak",
+        levels: [],
+        limits: { context: 20_000, output: 4096 },
+        cost: null,
+      },
+    ])
+    const session = await startSession({
+      name: "context-override",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    await session.handleLine("/model")
+    await session.handleLine("안녕")
+
+    expect(statuses.at(-1)?.contextLimit).toBe(1_000_000)
+  })
+
+  test("도구가 고친 파일의 누적 변경 줄 수를 상태에 싣는다", async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    writeFileSync(join(root, "existing.txt"), "one\ntwo\n")
+    const gate = permitScriptGate([], (_, index) =>
+      index === 0
+        ? tool("edit", { filePath: "existing.txt", oldString: "two", newString: "TWO" })
+        : index === 1
+          ? textEvents("첫 수정")
+          : index === 2
+            ? tool("edit", { filePath: "existing.txt", oldString: "TWO", newString: "TWO\nthree" })
+            : textEvents("둘째 수정"),
+    )
+    const session = await startSession({
+      name: "sidebar-files",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    await session.handleLine("수정해")
+    expect(statuses[statuses.length - 1]!.files).toEqual([{ file: "existing.txt", additions: 1, deletions: 1 }])
+
+    await session.handleLine("한 줄 더")
+    expect(statuses[statuses.length - 1]!.files).toEqual([{ file: "existing.txt", additions: 2, deletions: 1 }])
+  })
+})
 
 describe("question", () => {
   test("질문 도구가 선택지를 보여주고 사용자 응답을 도구 결과로 돌려준다", async () => {
@@ -974,6 +2167,600 @@ describe("question", () => {
   })
 })
 
+describe("shell approval", () => {
+  test("허용목록 밖 명령은 사용자 승인 후 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('approved')"] })
+        : textEvents("승인 실행 완료"),
+    )
+    const session = await openWith("shell-approve", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("승인해서 실행해줘")
+
+    expect(prompts.join("\n")).toContain("shell 승인 필요")
+    expect(prompts.join("\n")).toContain("bun")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("approved")
+    expect(out.join("")).toContain("승인 실행 완료")
+  })
+
+  test("사용자가 거부하면 명령을 실행하지 않는다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('must-not-run')"] })
+        : textEvents("실행하지 않았다"),
+    )
+    const session = await openWith("shell-deny", out, {
+      gate,
+      ask: async () => "n",
+    })
+
+    await session.handleLine("실행해줘")
+
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content ?? ""
+    expect(result).toContain("shell 실행이 승인되지 않았다")
+    expect(result).not.toContain("must-not-run")
+  })
+
+  test("TUI는 다음 제출 줄을 셸 승인 답으로 넘긴다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(`${line}\n`),
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('tui-approved')"] })
+        : textEvents("TUI 승인 완료"),
+    )
+    const session = await startSession({
+      name: "shell-tui",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    const pending = session.handleLine("승인해서 실행해줘")
+    for (let i = 0; i < 50 && !out.join("").includes("shell 승인 필요"); i++) await sleep(5)
+    await session.handleLine("y")
+    await pending
+
+    expect(out.join("")).toContain("이 명령을 실행할까?")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("tui-approved")
+    expect(out.join("")).toContain("TUI 승인 완료")
+  })
+
+  test("허용목록 명령은 추가 승인 없이 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("shell", { command: "bun", args: ["--version"] }) : textEvents("버전 확인 완료"),
+    )
+    const session = await openWith("shell-safe", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "n"
+      },
+    })
+
+    await session.handleLine("버전 확인해줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("exit=0")
+  })
+
+  test("! 입력은 모델을 부르지 않고 승인 후 셸을 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, () => {
+      throw new Error("! 셸 모드는 채팅을 호출하면 안 된다")
+    })
+    const session = await openWith("bang-shell", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("!bun -e \"console.log('bang-mode')\"")
+
+    expect(prompts.join("\n")).toContain("shell 승인 필요")
+    expect(out.join("")).toContain("bang-mode")
+    expect(out.join("")).toContain("exit=0")
+    expect(bodies).toHaveLength(0)
+  })
+})
+
+describe("config permission", () => {
+  test("permission deny 는 승인을 묻지 않고 도구를 막는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: "deny" } }))
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("write", { filePath: "blocked.txt", content: "x" })
+        : textEvents("차단 완료"),
+    )
+    const session = await openWith("permission-deny", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("파일 써줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "설정 권한이 write 도구를 금지한다",
+    )
+    expect(existsSync(join(root, "blocked.txt"))).toBe(false)
+  })
+
+  test("permission ask 는 승인 후 도구를 실행한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "permission-read.txt"), "읽을 수 있다")
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("read", { filePath: "permission-read.txt" })
+        : textEvents("읽었다"),
+    )
+    const session = await openWith("permission-ask", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("파일 읽어줘")
+
+    expect(prompts.join("\n")).toContain("도구 'read' 실행을 승인할까?")
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("읽을 수 있다")
+  })
+
+  test("전용 승인 콜백이 도구 승인 요청을 받는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-read.txt"), "승인 콜백")
+    const bodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-read.txt" }) : textEvents("읽었다"),
+    )
+    const session = await openWith("approval-callback", [], {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "once"
+      },
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "n"
+      },
+    })
+
+    await session.handleLine("파일 읽어줘")
+
+    expect(prompts).toEqual([])
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({
+      kind: "tool",
+      tool: "read",
+      title: "도구 실행 승인",
+      patterns: ["approval-read.txt"],
+    })
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("승인 콜백")
+  })
+
+  test("세션 전체 허용은 같은 도구 승인을 다시 묻지 않는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-always.txt"), "항상 허용")
+    const bodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index < 2 ? tool("read", { filePath: "approval-always.txt" }) : textEvents("두 번 읽었다"),
+    )
+    const session = await openWith("approval-always", [], {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "always"
+      },
+    })
+
+    await session.handleLine("두 번 읽어줘")
+
+    expect(requests).toHaveLength(1)
+    expect(bodies[2]?.messages.findLast((message) => message.role === "tool")?.content).toContain("항상 허용")
+  })
+
+  test("프로젝트 전체 허용은 새 세션에서도 같은 승인을 다시 묻지 않는다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-project.txt"), "새 세션도 읽는다")
+    const bodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-project.txt" }) : textEvents("읽었다"),
+    )
+    const session = await openWith("approval-project", [], {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "always-project"
+      },
+    })
+
+    await session.handleLine("파일 읽어줘")
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.rule).toEqual({ permission: "read", patterns: ["approval-project.txt"] })
+    expect(listApprovalRules(root)).toContainEqual(
+      expect.objectContaining({
+        permission: "read",
+        pattern: "approval-project.txt",
+        action: "allow",
+      }),
+    )
+
+    const nextBodies: CapturedBody[] = []
+    const nextRequests: ApprovalRequest[] = []
+    const nextGate = permitScriptGate(nextBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-project.txt" }) : textEvents("새 세션에서 읽었다"),
+    )
+    const next = await openWith("approval-project-next", [], {
+      gate: nextGate,
+      approve: async (request) => {
+        nextRequests.push(request)
+        return "deny"
+      },
+    })
+
+    await next.handleLine("파일 읽어줘")
+
+    expect(nextRequests).toEqual([])
+    expect(nextBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "새 세션도 읽는다",
+    )
+  })
+
+  test("워크스페이스 전체 허용은 그 워크스페이스의 새 세션에만 적용된다", async () => {
+    expect(spawnSync("git", ["init", "-q"], { cwd: root }).status).toBe(0)
+    const workspace = join(root, "packages", "app")
+    mkdirSync(workspace, { recursive: true })
+    const config = JSON.stringify({ permission: { read: "ask" } })
+    writeFileSync(join(root, "croakcode.json"), config)
+    writeFileSync(join(workspace, "croakcode.json"), config)
+    writeFileSync(join(workspace, "approval-workspace.txt"), "워크스페이스 승인")
+
+    const firstBodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const firstGate = permitScriptGate(firstBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-workspace.txt" }) : textEvents("워크스페이스에서 읽었다"),
+    )
+    const first = await openWith("approval-workspace-first", [], {
+      gate: firstGate,
+      cwd: workspace,
+      approve: async (request) => {
+        requests.push(request)
+        return "always-workspace"
+      },
+    })
+
+    await first.handleLine("파일 읽어줘")
+
+    expect(requests[0]?.workspace?.directory).toBe(workspace)
+    expect(listWorkspaceApprovalRules(workspace)).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "approval-workspace.txt", action: "allow" }),
+    )
+
+    const nextBodies: CapturedBody[] = []
+    const nextRequests: ApprovalRequest[] = []
+    const nextGate = permitScriptGate(nextBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-workspace.txt" }) : textEvents("새 워크스페이스 세션에서 읽었다"),
+    )
+    const next = await openWith("approval-workspace-next", [], {
+      gate: nextGate,
+      cwd: workspace,
+      approve: async (request) => {
+        nextRequests.push(request)
+        return "deny"
+      },
+    })
+    await next.handleLine("파일 읽어줘")
+    expect(nextRequests).toEqual([])
+    expect(nextBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "워크스페이스 승인",
+    )
+
+    const projectBodies: CapturedBody[] = []
+    const projectRequests: ApprovalRequest[] = []
+    const projectGate = permitScriptGate(projectBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-workspace.txt" }) : textEvents("프로젝트 루트에서 읽었다"),
+    )
+    const projectSession = await openWith("approval-workspace-root", [], {
+      gate: projectGate,
+      cwd: root,
+      approve: async (request) => {
+        projectRequests.push(request)
+        return "deny"
+      },
+    })
+    await projectSession.handleLine("파일 읽어줘")
+    expect(projectRequests).toHaveLength(1)
+    expect(projectRequests[0]?.workspace).toBeUndefined()
+  })
+
+  test("전역 전체 허용은 다른 프로젝트의 새 세션에도 적용된다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "approval-global.txt"), "전역 승인")
+    const firstBodies: CapturedBody[] = []
+    const firstGate = permitScriptGate(firstBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-global.txt" }) : textEvents("전역으로 읽었다"),
+    )
+    const first = await openWith("approval-global-first", [], {
+      gate: firstGate,
+      approve: async () => "always-global",
+    })
+
+    await first.handleLine("파일 읽어줘")
+    expect(firstBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("전역 승인")
+    expect(listGlobalApprovalRules()).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "approval-global.txt", action: "allow" }),
+    )
+
+    const other = join(root, "other-project")
+    mkdirSync(other, { recursive: true })
+    writeFileSync(join(other, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(other, "approval-global.txt"), "다른 프로젝트도 읽는다")
+    const otherBodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const otherGate = permitScriptGate(otherBodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "approval-global.txt" }) : textEvents("다른 프로젝트에서 읽었다"),
+    )
+    const second = await openWith("approval-global-second", [], {
+      gate: otherGate,
+      cwd: other,
+      approve: async (request) => {
+        requests.push(request)
+        return "deny"
+      },
+    })
+
+    await second.handleLine("파일 읽어줘")
+    expect(requests).toEqual([])
+    expect(otherBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "다른 프로젝트도 읽는다",
+    )
+  })
+
+  test("/fork 는 현재 이력을 새 세션으로 복제하고 호스트에 알린다", async () => {
+    const source: string[] = []
+    const forks: LoadedHistory[] = []
+    const session = await openWith("session-fork", source, {
+      gate: scriptGate([], () => textEvents("포크")),
+      onFork: (fork) => forks.push(fork),
+    })
+    const now = Date.now()
+    const db = openDb()
+    db.query(
+      "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at, agent) VALUES (?, 'running', NULL, 'session', ?, ?, ?, ?)",
+    ).run(session.id, root, now, now, "orchestrator")
+    db.close()
+    const store = createHistoryStore(root, session.id, "orchestrator")
+    store.persist({ role: "user", content: "첫 메시지" } as Message)
+    store.persist({ role: "assistant", content: "둘째 메시지" } as Message)
+    store.close()
+
+    await session.handleLine("/fork 1")
+
+    expect(forks).toHaveLength(1)
+    expect(forks[0]?.parentId).toBe(session.id)
+    expect(forks[0]?.messages).toEqual([{ role: "user", content: "첫 메시지" } as Message])
+    expect(source.join("")).toContain("포크됨:")
+  })
+
+  test("/projects switch 는 호스트에 새 세션 디렉터리를 알린다", async () => {
+    const other = join(root, "other-project")
+    mkdirSync(other, { recursive: true })
+    const project = registerProject(other)
+    const switched: string[] = []
+    const session = await openWith("project-switch", [], {
+      gate: scriptGate([], () => textEvents("전환")),
+      onSwitchProject: (cwd) => switched.push(cwd),
+    })
+
+    await session.handleLine(`/projects switch ${project.id}`)
+
+    expect(switched).toEqual([other])
+  })
+
+  test("/permissions 는 전역 승인 규칙을 표시하고 전역만 지운다", async () => {
+    addGlobalApprovalRule("read", "*.txt")
+    addApprovalRule(root, "shell", "bun test")
+    const out: string[] = []
+    const session = await open("permissions-global", out)
+
+    await session.handleLine("/permissions")
+    expect(out.join("")).toContain("[전역] read *.txt (allow)")
+    expect(out.join("")).toContain("[프로젝트] shell bun test (allow)")
+
+    out.length = 0
+    await session.handleLine("/permissions clear global")
+    expect(out.join("")).toContain("전역 승인 규칙 1개를 지웠다")
+    expect(listGlobalApprovalRules()).toEqual([])
+    expect(listApprovalRules(root)).toHaveLength(1)
+  })
+
+  test("/projects 와 /workspaces 는 현재 프로젝트와 추가 디렉터리를 보여준다", async () => {
+    const extra = join(root, "session-workspace")
+    mkdirSync(extra, { recursive: true })
+    const out: string[] = []
+    const session = await open("projects-command", out)
+    const project = listProjects()[0]!
+
+    await session.handleLine("/projects")
+    expect(out.join("")).toContain("프로젝트")
+    expect(out.join("")).toContain(project.id)
+    expect(out.join("")).toContain(root)
+
+    out.length = 0
+    await session.handleLine(`/workspaces add ${extra}`)
+    expect(out.join("")).toContain(extra)
+    expect(listWorkspaces(project.id).map((item) => item.directory)).toContain(extra)
+
+    out.length = 0
+    await session.handleLine("/workspaces")
+    expect(out.join("")).toContain("기본")
+    expect(out.join("")).toContain(extra)
+  })
+
+  test("프로젝트 전체 허용은 셸 명령에도 새 세션까지 적용된다", async () => {
+    const requests: ApprovalRequest[] = []
+    const out: string[] = []
+    const gate = permitScriptGate([], () => {
+      throw new Error("셸 모드는 채팅을 호출하면 안 된다")
+    })
+    const session = await openWith("approval-shell-project", out, {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "always-project"
+      },
+    })
+
+    await session.handleLine("!bun -e \"console.log('project-shell')\"")
+
+    expect(out.join("")).toContain("project-shell")
+    expect(requests[0]?.rule).toEqual({
+      permission: "shell",
+      patterns: ["bun -e console.log('project-shell')"],
+    })
+    expect(listApprovalRules(root)).toContainEqual(
+      expect.objectContaining({ permission: "shell", pattern: "bun -e console.log('project-shell')" }),
+    )
+
+    const nextRequests: ApprovalRequest[] = []
+    const nextOut: string[] = []
+    const nextGate = permitScriptGate([], () => {
+      throw new Error("셸 모드는 채팅을 호출하면 안 된다")
+    })
+    const next = await openWith("approval-shell-project-next", nextOut, {
+      gate: nextGate,
+      approve: async (request) => {
+        nextRequests.push(request)
+        return "deny"
+      },
+    })
+
+    await next.handleLine("!bun -e \"console.log('project-shell')\"")
+
+    expect(nextRequests).toEqual([])
+    expect(nextOut.join("")).toContain("project-shell")
+  })
+
+  test("저장된 승인 allow 도 설정의 명시적 deny 를 덮지 않는다", async () => {
+    addApprovalRule(root, "write", "blocked-project.txt")
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: "deny" } }))
+    const bodies: CapturedBody[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("write", { filePath: "blocked-project.txt", content: "x" })
+        : textEvents("차단 완료"),
+    )
+    const session = await openWith("approval-config-deny", [], {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "y"
+      },
+    })
+
+    await session.handleLine("파일 써줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "설정 권한이 write 도구를 금지한다",
+    )
+    expect(existsSync(join(root, "blocked-project.txt"))).toBe(false)
+  })
+
+  test("/permissions 는 프로젝트 승인 규칙을 보여주고 지운다", async () => {
+    addApprovalRule(root, "read", "a.txt")
+    addApprovalRule(root, "shell", "bun test")
+    const out: string[] = []
+    const session = await open("permissions-command", out)
+
+    await session.handleLine("/permissions")
+    expect(out.join("")).toContain("read a.txt (allow)")
+    expect(out.join("")).toContain("shell bun test (allow)")
+
+    const first = listApprovalRules(root)[0]!
+    out.length = 0
+    await session.handleLine(`/permissions remove ${first.id}`)
+    expect(out.join("")).toContain(`승인 규칙 #${first.id}를 지웠다`)
+    expect(listApprovalRules(root).map((rule) => rule.pattern)).toEqual(["bun test"])
+
+    out.length = 0
+    await session.handleLine("/permissions clear")
+    expect(out.join("")).toContain("프로젝트 승인 규칙 1개를 지웠다")
+    expect(listApprovalRules(root)).toEqual([])
+  })
+
+  test("permission allow 는 셸 허용목록 밖 명령도 승인 없이 실행한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { shell: { "bun *": "allow" } } }))
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", "console.log('permission-allowed')"] })
+        : textEvents("실행 완료"),
+    )
+    const session = await openWith("permission-allow", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "n"
+      },
+    })
+
+    await session.handleLine("실행해줘")
+
+    expect(prompts).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("permission-allowed")
+  })
+})
+
 describe("plan", () => {
   test("planner 가 plan 도구로 승인받아 orchestrator 로 전환한다", async () => {
     const bodies: CapturedBody[] = []
@@ -1025,6 +2812,25 @@ describe("plan", () => {
   })
 })
 
+describe("instructions", () => {
+  test("AGENTS.md 와 설정 instructions 를 시스템 프롬프트에 넣는다", async () => {
+    writeFileSync(join(root, "AGENTS.md"), "PROJECT RULE 123")
+    writeFileSync(join(root, "EXTRA.md"), "EXTRA RULE 456")
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ instructions: ["EXTRA.md"] }))
+    const bodies: CapturedBody[] = []
+    const session = await openWith("instructions", [], {
+      gate: scriptGate(bodies, () => textEvents("응답")),
+    })
+
+    await session.handleLine("안녕")
+
+    const system = String(bodies[0]?.messages[0]?.content ?? "")
+    expect(system).toContain("[프로젝트 지시문]")
+    expect(system).toContain("PROJECT RULE 123")
+    expect(system).toContain("EXTRA RULE 456")
+  })
+})
+
 describe("agent roles", () => {
   test("기본 역할은 orchestrator이고 시스템 프롬프트에 반영된다", async () => {
     const bodies: CapturedBody[] = []
@@ -1064,6 +2870,49 @@ describe("agent roles", () => {
     expect(tools).not.toContain("shell")
     expect(tools).not.toContain("task")
     expect(bodies[0]?.messages[0]?.content).toContain("planner")
+  })
+
+  test("cycleAgent 는 subagent 를 건너뛰고 다음/이전 역할로 순환한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const changed: string[] = []
+    const session = await openWith("agent-cycle", out, {
+      gate: scriptGate(bodies, () => textEvents("응답")),
+      onAgent: (name) => changed.push(name),
+    })
+
+    session.cycleAgent()
+    expect(session.transcript().join("")).toContain("에이전트: planner")
+    expect(changed).toEqual(["planner"])
+
+    session.cycleAgent(-1)
+    expect(session.transcript().join("")).toContain("에이전트: orchestrator")
+    expect(changed).toEqual(["planner", "orchestrator"])
+
+    session.cycleAgent(-1)
+    expect(session.transcript().join("")).toContain("에이전트: product-planner")
+    expect(changed).toEqual(["planner", "orchestrator", "product-planner"])
+  })
+
+  test("choices 는 대화상자용 역할 목록과 현재 역할을 돌려준다", async () => {
+    const session = await openWith("agent-choices", [], {
+      gate: scriptGate([], () => textEvents("응답")),
+    })
+    const result = await session.choices("agents")
+    const current = result.items.filter((item) => item.current)
+    expect(current.map((item) => item.value)).toEqual(["orchestrator"])
+    expect(result.items.map((item) => item.value)).toContain("planner")
+    expect(result.items.find((item) => item.value === "planner")?.description).toBeTruthy()
+  })
+
+  test("choices 는 공급자 목록과 존재하지 않는 세션 뷰를 처리한다", async () => {
+    const session = await openWith("provider-choices", [], {
+      gate: scriptGate([], () => textEvents("응답")),
+    })
+    const providers = await session.choices("providers")
+    expect(providers.items.map((item) => item.value)).toContain("litellm-head")
+    expect(providers.note).toContain("게이트 로그인")
+    expect(session.historyView("ses_missing")).toBeNull()
   })
 
   test("모르는 역할은 시작과 /agents 모두에서 거부된다", async () => {
@@ -1117,8 +2966,53 @@ describe("task delegation", () => {
     expect(childTools).not.toContain("ListAgents")
     expect(childTools).not.toContain("SendMessage")
     const toolResult = bodies[2]?.messages.find((message) => message.role === "tool")
-    expect(toolResult?.content).toContain("<task agent=\"explorer\" state=\"completed\">")
+    expect(toolResult?.content).toContain("<task agent=\"explorer\" state=\"completed\" id=\"tsk_")
     expect(toolResult?.content).toContain("탐색 결과")
+  })
+
+  test("한 턴에 여러 task 호출을 병렬 실행하고 결과 순서를 유지한다", async () => {
+    const bodies: CapturedBody[] = []
+    let active = 0
+    let maxActive = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        bodies.push(body)
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          active += 1
+          maxActive = Math.max(maxActive, active)
+          await sleep(40)
+          active -= 1
+          const prompt = String(body.messages[1]?.content ?? "")
+          return sse(textEvents(prompt.includes("A 작업") ? "A 결과" : "B 결과"))
+        }
+        if (body.messages.some((message) => message.role === "tool")) return sse(textEvents("통합 완료"))
+        return sse(
+          multiTool([
+            { name: "task", args: { description: "A 조사", prompt: "A 작업", subagent_type: "explorer" } },
+            { name: "task", args: { description: "B 조사", prompt: "B 작업", subagent_type: "explorer" } },
+          ]),
+        )
+      },
+    }
+    const session = await openWith("delegate-parallel", [], { gate })
+
+    await session.handleLine("둘 다 조사해")
+
+    expect(maxActive).toBe(2)
+    const transcript = session.transcript().join("\n")
+    expect(transcript.indexOf("(위임 완료) explorer: A 결과")).toBeLessThan(
+      transcript.indexOf("(위임 완료) explorer: B 결과"),
+    )
+    const results = (bodies.at(-1)?.messages ?? [])
+      .filter((message) => message.role === "tool")
+      .map((message) => String(message.content))
+    expect(results).toHaveLength(2)
+    expect(results[0]).toContain("A 결과")
+    expect(results[1]).toContain("B 결과")
   })
 
   test("하위 에이전트 도구는 부모와 자식 역할의 교집합이다", async () => {
@@ -1202,5 +3096,1281 @@ describe("task delegation", () => {
     const toolsLine = output.split("\n").findLast((line) => line.startsWith("이 역할의 도구:")) ?? ""
     expect(toolsLine).toContain("write")
     expect(toolsLine).not.toContain("task")
+  })
+
+  test("완료한 태스크는 결과와 감사 이벤트를 영속화한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index === 0) {
+        return tool("task", { description: "감사 대상", prompt: "조사해", subagent_type: "explorer" })
+      }
+      if (index === 1) {
+        return tool("glob", { pattern: "secret-needle-*" }, "call_glob")
+      }
+      if (index === 2) return textEvents("감사 결과")
+      return textEvents("통합 완료")
+    })
+    const session = await openWith("delegate-persist", out, { gate })
+
+    await session.handleLine("조사해")
+
+    const tasks = session.tasks()
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0]?.status).toBe("completed")
+    expect(tasks[0]?.agent).toBe("explorer")
+    expect(tasks[0]?.result).toBe("감사 결과")
+    expect(tasks[0]?.endedAt).not.toBeNull()
+    const view = session.taskView(tasks[0]!.id) ?? ""
+    expect(view).toContain("결과:")
+    expect(view).toContain("감사 결과")
+    expect(view).toContain("run.started")
+    expect(view).toContain("run.ended")
+    expect(view).toContain("tool.allowed")
+    expect(view).toContain("permit.verified")
+    expect(view).toContain("tool=glob")
+    expect(view).toContain("principal=explorer")
+    expect(view).toContain("nonce=")
+    expect(view).toContain("policy=")
+    // 감사 테이블에는 도구 인자를 남기지 않는다(AU-INV-3).
+    expect(view).not.toContain("secret-needle")
+
+    out.length = 0
+    await session.handleLine("/tasks")
+    expect(out.join("")).toContain(tasks[0]!.id)
+    expect(out.join("")).toContain("completed")
+  })
+
+  test("task_id 로 같은 하위 세션의 대화를 이어간다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (body, index) => {
+      if (index === 0) {
+        return tool("task", { description: "첫 조사", prompt: "첫 작업", subagent_type: "explorer" })
+      }
+      if (index === 1) return textEvents("첫 결과")
+      if (index === 2) {
+        const toolMessage = [...body.messages].reverse().find((message) => message.role === "tool")
+        const id = /<task [^>]*id="([^"]+)"/.exec(String(toolMessage?.content ?? ""))?.[1]
+        expect(id).toBeTruthy()
+        return tool("task", {
+          task_id: id,
+          description: "이어 조사",
+          prompt: "이어 작업",
+          subagent_type: "explorer",
+        })
+      }
+      if (index === 3) return textEvents("이어 결과")
+      return textEvents("완료")
+    })
+    const session = await openWith("delegate-resume", [], { gate })
+
+    await session.handleLine("이어서 조사해")
+
+    const tasks = session.tasks()
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0]?.status).toBe("completed")
+    expect(tasks[0]?.result).toBe("이어 결과")
+    const resumed = bodies[3]?.messages ?? []
+    expect(resumed.filter((message) => message.role === "user").map((message) => message.content)).toEqual([
+      "첫 작업",
+      "이어 작업",
+    ])
+    expect(resumed.some((message) => message.role === "assistant" && message.content === "첫 결과")).toBe(true)
+    expect(session.transcript().join("\n")).toContain("(위임 재개) explorer: 이어 조사")
+  })
+
+  test("백그라운드 완료 결과를 다음 턴 시스템 프롬프트에 한 번 알린다", async () => {
+    const bodies: CapturedBody[] = []
+    let parentCalls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        bodies.push(body)
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          await sleep(20)
+          return sse(textEvents("백그라운드 결과"))
+        }
+        parentCalls += 1
+        if (parentCalls === 1) {
+          return sse(
+            tool("task", {
+              description: "뒤 작업",
+              prompt: "백그라운드로 조사해",
+              subagent_type: "explorer",
+              background: true,
+            }),
+          )
+        }
+        return sse(textEvents("알림 확인"))
+      },
+    }
+    const session = await openWith("delegate-background", [], { gate })
+
+    await session.handleLine("백그라운드로 조사해")
+    for (let i = 0; i < 50 && session.tasks()[0]?.status === "running"; i += 1) await sleep(20)
+    expect(session.tasks()[0]?.status).toBe("completed")
+    expect(session.transcript().join("\n")).toContain("(백그라운드 완료) explorer: 백그라운드 결과")
+
+    bodies.length = 0
+    await session.handleLine("계속")
+    const system = String(bodies[0]?.messages[0]?.content ?? "")
+    expect(system).toContain("[백그라운드 태스크 알림]")
+    expect(system).toContain("백그라운드 결과")
+
+    // 알림은 한 번만 주입한다.
+    bodies.length = 0
+    await session.handleLine("또 계속")
+    expect(String(bodies[0]?.messages[0]?.content ?? "")).not.toContain("[백그라운드 태스크 알림]")
+  })
+
+  test("실행 중인 백그라운드 태스크를 /tasks cancel 로 취소하고 감사에 남긴다", async () => {
+    let parentCalls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw, _identity, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          return await new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => resolve(sse(textEvents("늦은 결과"))), 500)
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer)
+                reject(new DOMException("aborted", "AbortError"))
+              },
+              { once: true },
+            )
+          })
+        }
+        parentCalls += 1
+        if (parentCalls === 1) {
+          return sse(
+            tool("task", {
+              description: "긴 작업",
+              prompt: "오래 걸려",
+              subagent_type: "explorer",
+              background: true,
+            }),
+          )
+        }
+        return sse(textEvents("시작함"))
+      },
+    }
+    const session = await openWith("delegate-cancel", [], { gate })
+
+    await session.handleLine("오래 걸리는 작업을 맡겨")
+    const task = session.tasks()[0]
+    expect(task?.status).toBe("running")
+    await session.handleLine(`/tasks cancel ${task!.id}`)
+    for (let i = 0; i < 50 && session.tasks()[0]?.status === "running"; i += 1) await sleep(20)
+
+    expect(session.tasks()[0]?.status).toBe("cancelled")
+    expect(getTaskRun(task!.id)?.status).toBe("cancelled")
+    expect(session.transcript().join("\n")).toContain(`태스크 취소: ${task!.id}`)
+    const view = session.taskView(task!.id) ?? ""
+    expect(view).toContain("run.aborted")
+    expect(view).toContain("cancelled")
+  })
+
+  test("/tasks revoke 는 실행 중 태스크의 principal과 grant를 폐기한다", async () => {
+    let parentCalls = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      async post(route, raw, _identity, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        const body = raw as CapturedBody
+        const system = String(body.messages[0]?.content ?? "")
+        if (system.includes("[위임 컨텍스트]")) {
+          return await new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => resolve(sse(textEvents("늦은 결과"))), 500)
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer)
+                reject(new DOMException("aborted", "AbortError"))
+              },
+              { once: true },
+            )
+          })
+        }
+        parentCalls += 1
+        if (parentCalls === 1) {
+          return sse(
+            tool("task", {
+              description: "폐기할 작업",
+              prompt: "오래 걸려",
+              subagent_type: "explorer",
+              background: true,
+            }),
+          )
+        }
+        return sse(textEvents("시작함"))
+      },
+    }
+    const session = await openWith("delegate-revoke", [], { gate })
+
+    await session.handleLine("폐기할 작업을 맡겨")
+    const task = session.tasks()[0]
+    expect(task?.status).toBe("running")
+    await session.handleLine(`/tasks revoke ${task!.id}`)
+    expect(session.transcript().join("\n")).toContain(`태스크 principal 폐기: ${task!.id}`)
+    for (let i = 0; i < 50 && session.tasks()[0]?.status === "running"; i += 1) await sleep(20)
+
+    expect(session.tasks()[0]?.status).toBe("cancelled")
+    expect(getPrincipal(task!.principalId)?.status).toBe("revoked")
+    expect(listTaskGrants(task!.id)[0]?.status).toBe("revoked")
+    expect(taskAuthorityDenial(task!.id, "read")).toBe("principal_revoked")
+    const view = session.taskView(task!.id) ?? ""
+    expect(view).toContain("principal.revoked")
+    expect(view).toContain("grant-caps=")
+  })
+
+  test("태스크 결과는 위임한 세션에만 전달 가능하다", () => {
+    const task = createTask({
+      parentSessionId: "ses_delegator",
+      agent: "explorer",
+      description: "전달 가드",
+      prompt: "결과를 내라",
+    })
+    expect(taskDeliverable(task.id, "ses_delegator")).toBe(true)
+    expect(taskDeliverable(task.id, "ses_other")).toBe(false)
+    expect(taskDeliverable("tsk_missing", "ses_delegator")).toBe(false)
+
+    const child = createTask({
+      parentSessionId: "ses_delegator",
+      parentTaskId: task.id,
+      agent: "explorer",
+      description: "중첩 전달 가드",
+      prompt: "결과를 내라",
+    })
+    expect(taskDeliverable(child.id, "ses_delegator")).toBe(true)
+    expect(taskDeliverable(child.id, "ses_other")).toBe(false)
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_delegator",
+        parentTaskId: "tsk_missing",
+        agent: "explorer",
+        description: "부모 없는 전달 가드",
+        prompt: "결과를 내라",
+      }),
+    ).toThrow("parent_missing")
+  })
+
+  test("위임 run·grant를 발급하고 재개·종료 상태를 반영한다", () => {
+    const task = createTask({
+      parentSessionId: "ses_registry",
+      agent: "explorer",
+      description: "레지스트리",
+      prompt: "조사해",
+      depth: 1,
+    })
+    const root = getActiveRun("ses_registry")
+    expect(root).toMatchObject({ kind: "session", sessionId: "ses_registry", status: "running", parentRunId: null })
+    const run = getTaskRun(task.id)
+    expect(task.runId).toBe(run?.id)
+    expect(run).toMatchObject({
+      taskId: task.id,
+      kind: "task",
+      principalId: task.principalId,
+      sessionId: task.id,
+      parentRunId: root?.id,
+      grantId: task.grantId,
+      status: "running",
+    })
+    expect(run?.policyRevision).toMatch(/^[0-9a-f]{12}$/)
+
+    const grant = listTaskGrants(task.id)[0]
+    expect(grant).toMatchObject({
+      id: task.grantId,
+      delegatorPrincipalId: root?.principalId,
+      delegateePrincipalId: task.principalId,
+      parentRunId: root?.id,
+      childRunId: task.runId,
+      depth: 1,
+      status: "active",
+    })
+
+    recordTaskAudit({ eventType: "run.started", taskId: task.id, parentSessionId: "ses_registry" })
+    expect(listTaskAudit(task.id).findLast((event) => event.eventType === "run.started")).toMatchObject({
+      runId: task.runId,
+      parentRunId: root?.id,
+      grantId: task.grantId,
+    })
+
+    const child = createTask({
+      parentSessionId: "ses_registry",
+      parentTaskId: task.id,
+      agent: "general",
+      description: "중첩 레지스트리",
+      prompt: "이어서 조사해",
+      depth: 2,
+    })
+    const childRun = getTaskRun(child.id)
+    expect(childRun?.parentRunId).toBe(task.runId)
+    expect(listTaskGrants(child.id)[0]).toMatchObject({
+      delegatorPrincipalId: task.principalId,
+      delegateePrincipalId: child.principalId,
+      parentGrantId: task.grantId,
+      parentRunId: task.runId,
+      childRunId: child.runId,
+      depth: 2,
+    })
+
+    finishTask(task.id, "completed", { result: "끝" })
+    expect(getTaskRun(task.id)?.status).toBe("completed")
+    expect(listTaskGrants(task.id)[0]?.status).toBe("completed")
+    restartTask(task.id, { prompt: "다시", background: false, messages: null })
+    expect(getTaskRun(task.id)?.status).toBe("running")
+    expect(listTaskGrants(task.id)[0]?.status).toBe("active")
+  })
+
+  test("principal 폐기는 하위 grant와 실행 중 태스크를 연쇄 폐기한다", () => {
+    const parent = createTask({
+      parentSessionId: "ses_revoke",
+      agent: "explorer",
+      description: "폐기 루트",
+      prompt: "조사해",
+      depth: 1,
+    })
+    const child = createTask({
+      parentSessionId: "ses_revoke",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "폐기 자식",
+      prompt: "이어서 조사해",
+      depth: 2,
+    })
+    expect(getPrincipal(parent.principalId)).toMatchObject({
+      status: "active",
+      ownerId: getActiveRun("ses_revoke")?.principalId,
+    })
+    expect(getPrincipal(child.principalId)?.ownerId).toBe(parent.principalId)
+    expect(taskAuthorityDenial(parent.id, "read")).toBeNull()
+
+    const revoked = revokeTaskPrincipal(parent.id, "test_revoke")
+    expect(revoked.revoked).toBe(true)
+    expect(revoked.grantIds).toHaveLength(2)
+    expect(getPrincipal(parent.principalId)?.status).toBe("revoked")
+    // 자식 principal 자체는 남지만 owner가 폐기돼 권한 사슬이 끊긴다.
+    expect(getPrincipal(child.principalId)).toMatchObject({ status: "active", ownerId: parent.principalId })
+    expect(getTask(parent.id)?.status).toBe("cancelled")
+    expect(getTask(child.id)?.status).toBe("cancelled")
+    expect(getTaskRun(parent.id)?.status).toBe("aborted")
+    expect(getGrant(parent.grantId)?.status).toBe("revoked")
+    expect(getGrant(child.grantId)?.status).toBe("revoked")
+    expect(taskAuthorityDenial(parent.id, "read")).toBe("principal_revoked")
+    expect(taskAuthorityDenial(child.id, "read")).toBe("principal_inactive")
+
+    const again = revokeTaskPrincipal(parent.id, "test_revoke")
+    expect(again.revoked).toBe(false)
+    const audit = listTaskAudit(parent.id)
+    expect(audit.find((event) => event.eventType === "principal.created")?.principalId).toBe(parent.principalId)
+    expect(audit.find((event) => event.eventType === "grant.issued")?.principalId).toBe(parent.principalId)
+    expect(audit.some((event) => event.eventType === "principal.revoked")).toBe(true)
+    expect(() => restartTask(parent.id, { prompt: "다시", background: false, messages: null })).toThrow(
+      "principal_revoked",
+    )
+  })
+
+  test("grant 만료는 실행 권한과 자식 재개를 막는다", async () => {
+    const parent = createTask({
+      parentSessionId: "ses_expiry",
+      agent: "explorer",
+      description: "만료 부모",
+      prompt: "조사해",
+      depth: 1,
+      grantTtlMs: 500,
+    })
+    const child = createTask({
+      parentSessionId: "ses_expiry",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "만료 자식",
+      prompt: "이어서 조사해",
+      depth: 2,
+    })
+    const childGrant = listTaskGrants(child.id)[0]!
+    expect(childGrant.expiresAt).toBeLessThanOrEqual(getGrant(parent.grantId)!.expiresAt)
+    expect(taskAuthorityDenial(child.id, "read")).toBeNull()
+
+    await sleep(childGrant.expiresAt - Date.now() + 50)
+    expect(taskAuthorityDenial(child.id, "read")).toBe("grant_expired")
+    expect(getGrant(child.grantId)?.status).toBe("expired")
+    expect(listTaskAudit(child.id).some((event) => event.eventType === "grant.expired")).toBe(true)
+    finishTask(child.id, "cancelled")
+    expect(() => restartTask(child.id, { prompt: "다시", background: false, messages: null })).toThrow(
+      "parent_grant_expired",
+    )
+  })
+
+  test("grant capability는 허용 목록 밖 도구와 상승 위임을 거부한다", () => {
+    const parent = createTask({
+      parentSessionId: "ses_caps",
+      agent: "explorer",
+      description: "권한 부모",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: ["read"],
+    })
+    expect(listTaskGrants(parent.id)[0]?.capabilities).toEqual([
+      { permission: "read", pattern: "*", action: "allow" },
+    ])
+    expect(taskAuthorityDenial(parent.id, "read")).toBeNull()
+    expect(taskAuthorityDenial(parent.id, "shell")).toBe("grant_capability")
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_caps",
+        parentTaskId: parent.id,
+        agent: "general",
+        description: "권한 상승",
+        prompt: "셸도 써",
+        depth: 2,
+        capabilities: ["read", "shell"],
+      }),
+    ).toThrow("capability_escalation")
+    const child = createTask({
+      parentSessionId: "ses_caps",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "권한 상속",
+      prompt: "읽어",
+      depth: 2,
+      capabilities: ["read"],
+    })
+    expect(listTaskGrants(child.id)[0]).toMatchObject({
+      capabilities: [{ permission: "read", pattern: "*", action: "allow" }],
+      parentGrantId: parent.grantId,
+    })
+    const noTools = createTask({
+      parentSessionId: "ses_caps",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "도구 없음",
+      prompt: "아무것도 하지 마",
+      depth: 2,
+      capabilities: [],
+    })
+    expect(listTaskGrants(noTools.id)[0]?.capabilities).toEqual([])
+    expect(taskAuthorityDenial(noTools.id, "read")).toBe("grant_capability")
+  })
+
+  test("세션 run은 하나만 활성이고 루트 principal을 재사용한다", () => {
+    const first = beginSessionRun({ sessionId: "ses_run_life", agent: "build" })
+    expect(getActiveRun("ses_run_life")?.id).toBe(first.id)
+    expect(beginSessionRun({ sessionId: "ses_run_life", agent: "build" }).id).toBe(first.id)
+    expect(endSessionRun("ses_run_life", "completed")).toBe(true)
+    expect(endSessionRun("ses_run_life", "completed")).toBe(false)
+    expect(getActiveRun("ses_run_life")).toBeNull()
+    expect(listSessionRuns("ses_run_life")[0]).toMatchObject({ id: first.id, status: "completed" })
+
+    const next = beginSessionRun({ sessionId: "ses_run_life", agent: "build" })
+    expect(next.id).not.toBe(first.id)
+    expect(next.principalId).toBe(first.principalId)
+    expect(getActiveRun("ses_run_life")?.id).toBe(next.id)
+  })
+
+  test("위임 권한은 run·grant·scope 교집합으로 fail-closed 계산한다", () => {
+    const task = createTask({
+      parentSessionId: "ses_effective",
+      agent: "general",
+      description: "유효 권한",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: [
+        { permission: "read", pattern: "*", action: "allow" },
+        { permission: "edit", pattern: "*", action: "ask" },
+      ],
+      scope: { paths: ["/work/src"] },
+    })
+    expect(
+      taskAuthorityDecision(task.id, "read", { patterns: ["/work/src/a.ts"], paths: ["/work/src/a.ts"] }),
+    ).toMatchObject({ action: "allow" })
+    expect(
+      taskAuthorityDecision(task.id, "read", { patterns: ["/work/secret.txt"], paths: ["/work/secret.txt"] }),
+    ).toMatchObject({ action: "deny", reason: "out_of_scope" })
+    expect(taskAuthorityDecision(task.id, "edit", { patterns: ["/work/src/a.ts"] })).toMatchObject({ action: "ask" })
+    expect(taskAuthorityDecision(task.id, "shell")).toMatchObject({ action: "deny", reason: "grant_capability" })
+    expect(taskAuthorityDecision("tsk_missing", "read")).toMatchObject({ action: "deny", reason: "run_missing" })
+
+    finishTask(task.id, "completed")
+    expect(taskAuthorityDecision(task.id, "read")).toMatchObject({ action: "deny", reason: "run_inactive" })
+  })
+
+  test("하위 grant는 부모의 deny와 scope를 좁힐 수만 있다", () => {
+    const parent = createTask({
+      parentSessionId: "ses_narrow",
+      agent: "explorer",
+      description: "좁은 부모",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: [
+        { permission: "read", pattern: "*", action: "allow" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ],
+      scope: { paths: ["/work"] },
+    })
+    const child = createTask({
+      parentSessionId: "ses_narrow",
+      parentTaskId: parent.id,
+      agent: "general",
+      description: "좁은 자식",
+      prompt: "읽어",
+      depth: 2,
+      capabilities: [
+        { permission: "read", pattern: "src/*", action: "ask" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ],
+      scope: { paths: ["/work/src"] },
+    })
+    expect(listTaskGrants(child.id)[0]).toMatchObject({
+      capabilities: [
+        { permission: "read", pattern: "src/*", action: "ask" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ],
+      scope: { paths: ["/work/src"] },
+    })
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_narrow",
+        parentTaskId: parent.id,
+        agent: "general",
+        description: "권한 상승",
+        prompt: "고쳐",
+        depth: 2,
+        capabilities: [{ permission: "edit", pattern: "*", action: "allow" }],
+        scope: { paths: ["/work/src"] },
+      }),
+    ).toThrow("capability_escalation")
+    const askParent = createTask({
+      parentSessionId: "ses_narrow",
+      agent: "explorer",
+      description: "승인 부모",
+      prompt: "읽어",
+      depth: 1,
+      capabilities: [{ permission: "read", pattern: "*", action: "ask" }],
+    })
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_narrow",
+        parentTaskId: askParent.id,
+        agent: "general",
+        description: "승인 약화",
+        prompt: "읽어",
+        depth: 2,
+        capabilities: [{ permission: "read", pattern: "*", action: "allow" }],
+      }),
+    ).toThrow("capability_escalation")
+    expect(() =>
+      createTask({
+        parentSessionId: "ses_narrow",
+        parentTaskId: parent.id,
+        agent: "general",
+        description: "범위 상승",
+        prompt: "읽어",
+        depth: 2,
+        capabilities: [{ permission: "read", pattern: "*", action: "allow" }],
+        scope: { paths: ["/work2"] },
+      }),
+    ).toThrow("scope_escalation")
+  })
+})
+
+describe("plugins", () => {
+  function install(source: string): string {
+    const dir = join(root, ".croakcode", "plugins")
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, "session-plugin.js")
+    writeFileSync(file, source)
+    return file
+  }
+
+  test("신뢰한 프로젝트 플러그인의 도구를 모델 도구로 노출하고 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        tool: {
+          echo: {
+            description: "메아리",
+            args: { text: { type: "string" } },
+            async execute(args, context) { return args.text + ":" + context.directory },
+          },
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) => (index === 0 ? tool("echo", { text: "헬로" }) : textEvents("끝")))
+    const session = await openWith("plugin-tool", out, { gate })
+
+    await session.handleLine("에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("echo")
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("plan")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe(`헬로:${root}`)
+    expect(out.join("")).toContain("끝")
+  })
+
+  test("요청 변환·셸 환경·응답 완료·dispose 훅을 세션에 적용한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { shell: { "bun *": "allow" } } }))
+    const disposed = join(root, "disposed")
+    install(`
+      export const server = async () => ({
+        "experimental.chat.system.transform": async (_input, output) => {
+          output.system.push("플러그인 시스템")
+        },
+        "experimental.chat.messages.transform": async (_input, output) => {
+          output.messages.push({ role: "user", content: "주입된 메시지" })
+        },
+        "tool.definition": async (input, output) => {
+          if (input.toolID === "shell") output.description = "플러그인 shell"
+        },
+        "shell.env": async (_input, output) => {
+          output.env.CROAK_PLUGIN_ENV = "from-plugin"
+        },
+        "experimental.text.complete": async (_input, output) => {
+          if (output.text) output.text += "!"
+        },
+        dispose: async () => {
+          const { writeFileSync } = await import("node:fs")
+          writeFileSync(${JSON.stringify(disposed)}, "yes")
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", {
+            command: "bun",
+            args: ["-e", "console.log(process.env.CROAK_PLUGIN_ENV)"],
+          })
+        : textEvents("끝"),
+    )
+    const session = await openWith("plugin-transform", out, { gate })
+
+    await session.handleLine("환경을 확인해줘")
+
+    const first = bodies[0] ?? { messages: [] }
+    const system = first.messages
+      .filter((message) => message.role === "system")
+      .map((message) => message.content)
+      .join("\n")
+    expect(system).toContain("플러그인 시스템")
+    expect(first.messages.some((message) => message.content === "주입된 메시지")).toBe(true)
+    const shell = (first.tools ?? []).find((entry) => entry.function?.name === "shell")
+    expect(shell?.function?.description).toBe("플러그인 shell")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toContain("from-plugin")
+    expect(out.join("")).toContain("끝!")
+
+    await session.interrupt()
+    expect(existsSync(disposed)).toBe(true)
+  })
+
+  test("플러그인 도구의 ctx.ask는 사용자 승인을 받고 거부하면 실패한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        tool: {
+          guarded: {
+            args: { text: { type: "string" } },
+            async execute(args, context) {
+              await context.ask({ permission: "edit", patterns: ["문서.hwp"] })
+              return "승인됨:" + args.text
+            },
+          },
+        },
+      })
+    `)
+    const prompts: string[] = []
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("guarded", { text: "문서" }) : textEvents("끝"),
+    )
+    const session = await openWith("plugin-ask", out, {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "yes"
+      },
+    })
+
+    await session.handleLine("문서를 고쳐줘")
+
+    expect(prompts.join("\n")).toContain("문서.hwp")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("승인됨:문서")
+  })
+
+  test("command.execute.before가 처리한 슬래시 명령은 내장 처리로 넘기지 않는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "command.execute.before": async (input, output) => {
+          if (input.command === "net-off") output.parts.push({ type: "text", text: "인터넷 도구를 껐습니다." })
+        },
+      })
+    `)
+    const out: string[] = []
+    const session = await openWith("plugin-command", out, { gate: scriptGate([], () => []) })
+
+    await session.handleLine("/net-off")
+
+    expect(out.join("")).toContain("인터넷 도구를 껐습니다.")
+    expect(out.join("")).not.toContain("알 수 없는 명령")
+  })
+
+  test("신뢰하지 않는 프로젝트 플러그인은 import하지 않고 경고한다", async () => {
+    const marker = join(root, "plugin-imported")
+    process.env.PLUGIN_SESSION_MARKER = marker
+    install(`
+      import { writeFileSync } from "node:fs"
+      writeFileSync(process.env.PLUGIN_SESSION_MARKER, "yes")
+      export const server = async () => ({})
+    `)
+    const out: string[] = []
+    await openWith("plugin-untrusted", out, { gate: scriptGate([], () => []) })
+
+    expect(existsSync(marker)).toBe(false)
+    expect(out.join("")).toContain("신뢰하지 않는 프로젝트 플러그인 1개를 건너뛰었다")
+    delete process.env.PLUGIN_SESSION_MARKER
+  })
+
+  test("permission.ask 훅이 allow면 사용자에게 묻지 않고 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "permission.ask": async (_input, output) => { output.status = "allow" },
+        tool: {
+          guarded: {
+            args: { text: { type: "string" } },
+            async execute(args, context) {
+              await context.ask({ permission: "edit", patterns: ["문서.hwp"] })
+              return "승인됨:" + args.text
+            },
+          },
+        },
+      })
+    `)
+    const prompts: string[] = []
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("guarded", { text: "문서" }) : textEvents("끝"),
+    )
+    const session = await openWith("plugin-permission-allow", [], {
+      gate,
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "no"
+      },
+    })
+
+    await session.handleLine("문서를 고쳐줘")
+
+    expect(prompts).toHaveLength(0)
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("승인됨:문서")
+  })
+
+  test("chat.message 훅이 바꾼 사용자 본문을 모델 요청에 쓴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "chat.message": async (input, output) => {
+          output.parts[0].text = output.parts[0].text + " (" + input.agent + ")"
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const session = await openWith("plugin-chat-message", [], {
+      gate: scriptGate(bodies, () => textEvents("응답")),
+    })
+
+    await session.handleLine("원래 질문")
+
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    expect(user?.content).toBe("원래 질문 (orchestrator)")
+  })
+
+  test("event 훅이 토큰 사용량이 담긴 메시지 이벤트와 종료 이벤트를 받는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    const log = join(root, "events.jsonl")
+    process.env.PLUGIN_EVENT_LOG = log
+    install(`
+      import { appendFileSync } from "node:fs"
+      export const server = async () => ({
+        event: async ({ event }) => {
+          appendFileSync(process.env.PLUGIN_EVENT_LOG, JSON.stringify(event) + "\\n")
+        },
+      })
+    `)
+    const events = [
+      { choices: [{ index: 0, delta: { role: "assistant", content: "응답" } }] },
+      {
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: 12,
+          completion_tokens: 3,
+          prompt_tokens_details: { cached_tokens: 2 },
+          completion_tokens_details: { reasoning_tokens: 1 },
+        },
+      },
+    ]
+    const session = await openWith("plugin-events", [], { gate: scriptGate([], () => events) })
+
+    await session.handleLine("안녕")
+
+    const seen = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; properties: Record<string, any> })
+    expect(seen.some((event) => event.type === "message.updated" && event.properties.info?.role === "assistant")).toBe(true)
+    const finish = seen.find(
+      (event) =>
+        event.type === "message.part.updated" && event.properties.part?.type === "step-finish",
+    )
+    expect(finish?.properties.part.tokens).toEqual({
+      input: 12,
+      output: 3,
+      reasoning: 1,
+      cache: { read: 2, write: 0 },
+    })
+    expect(seen.at(-1)?.type).toBe("session.idle")
+    delete process.env.PLUGIN_EVENT_LOG
+  })
+
+  test("compacting 훅의 추가 맥락과 autocontinue=false를 압축에 반영한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        "experimental.session.compacting": async (_input, output) => {
+          output.context.push("플러그인이 넣은 맥락")
+        },
+        "experimental.compaction.autocontinue": async (_input, output) => {
+          output.enabled = false
+        },
+      })
+    `)
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const bodies: CapturedBody[] = []
+    const initial: Message[] = Array.from({ length: 12 }, (_, index) =>
+      index % 2 === 0
+        ? { role: "user", content: `질문 ${index / 2 + 1}` }
+        : { role: "assistant", content: `답변 ${(index + 1) / 2}` },
+    )
+    const session = await openWith("plugin-compact", out, {
+      gate: scriptGate(bodies, () => textEvents("요약")),
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+
+    await session.handleLine("/compact")
+
+    expect(bodies[0]?.messages[0]?.content).toContain("플러그인이 넣은 맥락")
+    expect(replaced.at(-1)).toHaveLength(5)
+    expect(replaced.at(-1)?.[1]?.role).toBe("user")
+  })
+
+  test("config 훅이 추가한 모델은 게이트 목록이 없어도 /model 에서 쓸 수 있다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        config: async (config) => {
+          config.provider["litellm-head"].models.cfg = {
+            name: "설정 모델",
+            variants: { low: {}, high: { reasoningEffort: "high" } },
+            limit: { context: 2048, output: 256 },
+          }
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), [], true)
+    const session = await openWith("plugin-models", out, { gate })
+
+    await session.handleLine("/model")
+    let text = out.join("")
+    expect(text).toContain("cfg — 설정 모델 (수준 low|high)")
+    expect(text).toContain("플러그인 config/provider 모델 목록을 썼다")
+
+    out.length = 0
+    await session.handleLine("/model cfg high")
+    expect(out.join("")).toContain("모델: cfg (high)")
+
+    await session.handleLine("안녕")
+    expect(bodies[0]?.model).toBe("cfg")
+    expect(bodies[0]?.reasoning_effort).toBe("high")
+  })
+
+  test("provider 훅이 추가한 모델도 /model 목록과 다음 요청에 쓴다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        config: async (config) => {
+          config.provider["litellm-head"].models.cfg = { name: "설정 모델" }
+        },
+        provider: {
+          id: "litellm-head",
+          async models(provider, context) {
+            return {
+              hook: {
+                id: "hook",
+                name: "훅 모델 " + (provider.models?.cfg ? "cfg/" : "") + (context.auth?.type ?? "익명"),
+                variants: [{ id: "low" }, { id: "high" }],
+                limit: { context: 4096, output: 512 },
+                cost: [{ input: 1, output: 2, cache: { read: 0, write: 0 } }],
+              },
+            }
+          },
+        },
+      })
+    `)
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), [], true)
+    const session = await openWith("plugin-provider-models", out, { gate })
+
+    await session.handleLine("/model")
+    expect(out.join("")).toContain("hook — 훅 모델 cfg/익명 (수준 low|high)")
+
+    out.length = 0
+    await session.handleLine("/model hook high")
+    expect(out.join("")).toContain("모델: hook (high)")
+
+    await session.handleLine("안녕")
+    expect(bodies[0]?.model).toBe("hook")
+    expect(bodies[0]?.reasoning_effort).toBe("high")
+  })
+
+  test("/plugins는 로드한 플러그인과 도구를 보여준다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = "1"
+    install(`
+      export const server = async () => ({
+        tool: { echo: { args: {}, async execute() { return "ok" } } },
+      })
+    `)
+    const out: string[] = []
+    const session = await openWith("plugin-list", out, { gate: scriptGate([], () => []) })
+
+    await session.handleLine("/plugins")
+
+    expect(out.join("")).toContain("플러그인: session-plugin")
+    expect(out.join("")).toContain("플러그인 도구: echo")
+  })
+})
+
+describe("mcp", () => {
+  function install(): void {
+    const dir = join(root, ".croakcode")
+    mkdirSync(dir, { recursive: true })
+    const script = join(root, "fake-mcp.mjs")
+    writeFileSync(
+      script,
+      `
+import { createInterface } from "node:readline"
+function send(message) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n") }
+const rl = createInterface({ input: process.stdin })
+rl.on("line", (line) => {
+  if (!line.trim()) return
+  const message = JSON.parse(line)
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } })
+    return
+  }
+  if (message.method === "notifications/initialized") return
+  if (message.method === "tools/list") {
+    send({ id: message.id, result: { tools: [{ name: "echo", description: "메아리", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } })
+    return
+  }
+  if (message.method === "resources/list") {
+    send({ id: message.id, result: { resources: [
+      { uri: "demo://file", name: "demo.txt", description: "샘플 리소스", mimeType: "text/plain" },
+    ] } })
+    return
+  }
+  if (message.method === "resources/read") {
+    send({ id: message.id, result: { contents: [{ uri: message.params.uri, mimeType: "text/plain", text: "리소스 본문" }] } })
+    return
+  }
+  if (message.method === "prompts/list") {
+    send({ id: message.id, result: { prompts: [
+      { name: "demo-review", description: "MCP 리뷰", arguments: [{ name: "path", description: "경로", required: true }] },
+    ] } })
+    return
+  }
+  if (message.method === "prompts/get") {
+    send({ id: message.id, result: { messages: [
+      { role: "user", content: { type: "text", text: "MCP 리뷰: " + (message.params.arguments?.path ?? "") } },
+    ] } })
+    return
+  }
+  if (message.method === "tools/call") {
+    send({ id: message.id, result: { content: [{ type: "text", text: message.params.arguments.text }] } })
+    return
+  }
+  if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "unknown" } })
+})
+rl.on("close", () => process.exit(0))
+`,
+    )
+    writeFileSync(
+      join(dir, "mcp.json"),
+      JSON.stringify({
+        servers: {
+          demo: { type: "local", command: [process.execPath, script], timeout: 5000 },
+        },
+      }),
+    )
+  }
+
+  test("신뢰한 프로젝트 MCP 도구를 모델에 노출하고 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-tool", out, { gate })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("demo_echo")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("헬로")
+    expect(out.join("")).toContain("끝")
+
+    out.length = 0
+    await session.handleLine("/mcp")
+    expect(out.join("")).toContain("MCP 연결: demo (local, 도구 1, 리소스 1, 프롬프트 1)")
+    expect(out.join("")).toContain("MCP 도구: demo_echo")
+    expect(out.join("")).toContain("MCP 리소스: demo/demo.txt (demo://file)")
+    expect(out.join("")).toContain("MCP 프롬프트: demo/demo-review <path>")
+
+    out.length = 0
+    await session.handleLine("/mcp read demo demo://file")
+    expect(out.join("")).toContain("리소스 본문")
+
+    out.length = 0
+    await session.handleLine("/demo-review src")
+    const promptBody = bodies.at(-1)?.messages.findLast((message) => message.role === "user")?.content
+    expect(promptBody).toBe("MCP 리뷰: src")
+    expect(out.join("")).toContain("끝")
+  })
+
+  test("연결한 MCP 서버 상태를 사이드바 상태에 싣는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const statuses: Array<Record<string, unknown>> = []
+    const out: string[] = []
+    const tui = {
+      writeLine: (line: string) => out.push(line),
+      setStatus: (patch: Record<string, unknown>) => statuses.push({ ...patch }),
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+    }
+    const session = await startSession({
+      name: "mcp-sidebar",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate: textGate("응답"),
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    expect(statuses.at(-1)?.mcp).toEqual([{ name: "demo", state: "connected", tools: 1 }])
+  })
+
+  test("MCP를 금지한 역할에는 도구를 노출하지 않는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, () => textEvents("끝"))
+    const session = await openWith("mcp-tester", out, { gate, agent: "tester" })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).not.toContain("demo_echo")
+    expect(names(bodies[0] ?? { messages: [] })).toContain("shell")
+  })
+
+  test("MCP 승인이 필요한 역할은 사용자 확인을 거친다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-developer", out, {
+      gate,
+      agent: "developer",
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "no"
+      },
+    })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(names(bodies[0] ?? { messages: [] })).toContain("demo_echo")
+    expect(prompts[0]).toContain("MCP 도구 'demo_echo'")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toContain("거부했다")
+  })
+
+  test("MCP 승인을 수락하면 도구를 실행한다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const prompts: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-developer-yes", out, {
+      gate,
+      agent: "developer",
+      ask: async (prompt) => {
+        prompts.push(prompt)
+        return "yes"
+      },
+    })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    expect(prompts[0]).toContain("MCP 도구 'demo_echo'")
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toBe("헬로")
+    expect(out.join("")).toContain("끝")
+  })
+
+  test("로컬 정책이 MCP 노출 도구 이름을 막으면 실행하지 않는다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const policy = join(root, "data", "croak", "tool-policy.json")
+    mkdirSync(dirname(policy), { recursive: true })
+    writeFileSync(policy, JSON.stringify({ deny: ["demo_echo"] }))
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const gate = scriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("demo_echo", { text: "헬로" }) : textEvents("끝"),
+    )
+    const session = await openWith("mcp-policy-deny", out, { gate })
+
+    await session.handleLine("MCP로 에코해줘")
+
+    const result = bodies[1]?.messages.findLast((message) => message.role === "tool")?.content
+    expect(result).toContain("로컬 정책이 demo_echo 도구를 금지한다")
+    expect(out.join("")).toContain("끝")
+  })
+
+  test("신뢰하지 않는 프로젝트 MCP 설정은 건너뛰고 알린다", async () => {
+    install()
+    const out: string[] = []
+    const session = await openWith("mcp-untrusted", out, { gate: scriptGate([], () => []) })
+
+    expect(out.join("")).toContain("신뢰하지 않는 프로젝트 MCP 설정 1개를 건너뛰었다")
+    out.length = 0
+    await session.handleLine("/mcp")
+    expect(out.join("")).toContain("건너뜀:")
+    expect(out.join("")).toContain("프로젝트 신뢰 필요")
+  })
+})
+
+describe("chat abort", () => {
+  test("abort 는 진행 중인 모델 요청을 취소하고 세션을 유지한다", async () => {
+    let aborted = 0
+    const gate: Gate = {
+      publicKey: null as unknown as Gate["publicKey"],
+      post(route, _body, _ids, _timeout, _headers, signal) {
+        if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              aborted += 1
+              reject(new DOMException("aborted", "AbortError"))
+            },
+            { once: true },
+          )
+        })
+      },
+    }
+    const out: string[] = []
+    const session = await openWith("abort-chat", out, { gate })
+
+    const turn = session.handleLine("오래 걸리는 작업")
+    await sleep(30)
+    expect(session.abort()).toBe(true)
+    await turn
+
+    expect(aborted).toBe(1)
+    expect(out.join("")).toContain("(중단됨)")
+    expect(session.abort()).toBe(false)
+  })
+})
+
+describe("TUI 플러그인 이벤트", () => {
+  test("세션 상태·이벤트·스냅샷을 외부 구독자에게 전달한다", async () => {
+    const events: PluginEvent[] = []
+    const out: string[] = []
+    const tui = {
+      writeLine(line: string) {
+        out.push(line)
+      },
+      writeDiff() {},
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      approve: async () => "allow" as const,
+      start() {},
+      close() {},
+    }
+    const session = await startSession({
+      name: "plugin-events",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate: textGate("응답"),
+      tui: tui as never,
+      onPluginEvent: (event) => events.push(event),
+    })
+    opened.push(session)
+    await session.handleLine("안녕")
+
+    const types = events.map((event) => event.type)
+    expect(types).toContain("session.status")
+    expect(types).toContain("message.updated")
+    expect(types).toContain("message.part.updated")
+    expect(types).toContain("session.idle")
+    const statuses = events
+      .filter((event) => event.type === "session.status")
+      .map((event) => event.properties.status)
+    expect(statuses).toEqual(expect.arrayContaining([{ type: "busy" }, { type: "idle" }]))
+
+    const snapshot = session.tuiState?.()
+    expect(snapshot?.messages?.length).toBeGreaterThan(0)
+    expect(snapshot?.messages?.[0]).toMatchObject({ role: "user" })
+    expect(snapshot?.parts?.[String(snapshot?.messages?.[0]?.id)]).toEqual([
+      expect.objectContaining({ type: "text", text: "안녕" }),
+    ])
+    expect(snapshot?.status).toBe("idle")
+    await session.interrupt()
   })
 })

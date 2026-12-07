@@ -7,7 +7,7 @@
  * - 셸을 거치지 않고 git 인자를 배열로 넘기며, 프롬프트/시스템 설정을 막는다.
  */
 import { spawn } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { lookup } from "node:dns/promises"
 import {
   existsSync,
@@ -20,9 +20,10 @@ import {
   writeFileSync,
 } from "node:fs"
 import { isIP } from "node:net"
+import { hostname } from "node:os"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { privateHost } from "./webfetch"
-import { ensurePrivateDir, repoCacheDir } from "./paths"
+import { dataDir, ensurePrivateDir, repoCacheDir } from "./paths"
 
 const TIMEOUT_MS = 120_000
 const MAX_GIT_OUTPUT = 1024 * 1024
@@ -353,104 +354,198 @@ async function defaultRunGit(
   })
 }
 
-const LOCK_STALE_MS = 5 * 60_000
-const LOCK_WAIT_MS = LOCK_STALE_MS + 60_000
+const LOCK_STALE_MS = 60_000
+const LOCK_WAIT_MS = 5 * 60_000
 const LOCK_RETRY_MS = 100
-const LOCK_HEARTBEAT_MS = 30_000
-const locks = new Map<string, Promise<void>>()
+const LOCK_MAX_RETRY_MS = 2_000
+
+export type LockOptions = {
+  dir?: string
+  staleMs?: number
+  timeoutMs?: number
+  baseDelayMs?: number
+  maxDelayMs?: number
+  heartbeatMs?: number
+}
+
+type ResolvedLockOptions = Required<Omit<LockOptions, "dir">> & { dir: string }
+
+function resolveLockOptions(input: LockOptions = {}): ResolvedLockOptions {
+  const staleMs = input.staleMs ?? LOCK_STALE_MS
+  return {
+    dir: input.dir ?? join(dataDir(), "locks"),
+    staleMs,
+    timeoutMs: input.timeoutMs ?? LOCK_WAIT_MS,
+    baseDelayMs: input.baseDelayMs ?? LOCK_RETRY_MS,
+    maxDelayMs: input.maxDelayMs ?? LOCK_MAX_RETRY_MS,
+    heartbeatMs: input.heartbeatMs ?? Math.max(100, Math.floor(staleMs / 3)),
+  }
+}
+
+/** 업스트림과 같은 `repo-clone:<localPath>` 키를 해시해 전역 잠금 디렉터리에 둔다. */
+export function repoLockPath(localPath: string, dir = join(dataDir(), "locks")): string {
+  const key = `repo-clone:${localPath}`
+  return join(dir, `${createHash("sha1").update(key).digest("hex")}.lock`)
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const previous = locks.get(key) ?? Promise.resolve()
-  let release!: () => void
-  const gate = new Promise<void>((resolve) => (release = resolve))
-  const next = previous.then(() => gate)
-  locks.set(key, next)
-  await previous
+function lockStat(target: string) {
   try {
-    return await fn()
-  } finally {
-    release()
-    if (locks.get(key) === next) locks.delete(key)
+    return lstatSync(target)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined
+    throw error
   }
 }
 
-/**
- * 같은 캐시 경로를 여러 croakcode 프로세스가 동시에 갱신하지 못하게 디렉터리 잠금을 잡는다.
- * 잠금 디렉터리 생성은 원자적이며, 소유자 토큰으로 자기 잠금만 해제한다.
- */
-async function withFileLock<T>(target: string, fn: () => Promise<T>): Promise<T> {
-  const lockDir = `${target}.lock`
-  const ownerFile = join(lockDir, "owner")
-  const token = randomUUID()
-  const started = Date.now()
-  for (;;) {
-    let created = false
+function lockIsStale(lockDir: string, heartbeatPath: string, metaPath: string, staleMs: number): boolean {
+  // heartbeat → meta → 잠금 디렉터리 순으로 최신 흔적을 본다. 활성 소유자는 heartbeat를 갱신한다.
+  const now = Date.now()
+  const heartbeat = lockStat(heartbeatPath)
+  if (heartbeat) return now - heartbeat.mtimeMs > staleMs
+  const meta = lockStat(metaPath)
+  if (meta) return now - meta.mtimeMs > staleMs
+  const dir = lockStat(lockDir)
+  if (!dir) return false
+  return now - dir.mtimeMs > staleMs
+}
+
+type LockLease = { release: () => void }
+
+function tryAcquireRepoLock(lockDir: string, options: ResolvedLockOptions): LockLease | undefined {
+  const metaPath = join(lockDir, "meta.json")
+  const heartbeatPath = join(lockDir, "heartbeat")
+  const breakerPath = `${lockDir}.breaker`
+
+  try {
+    mkdirSync(lockDir, { mode: 0o700 })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== "EEXIST") fail("cache_lock_failed", `캐시 잠금을 만들 수 없다: ${(error as Error).message}`)
+
+    let dirStat
     try {
-      mkdirSync(lockDir, { mode: 0o700 })
-      created = true
-      writeFileSync(ownerFile, token, { mode: 0o600, flag: "wx" })
-      break
-    } catch (error) {
-      if (created) {
-        rmSync(lockDir, { recursive: true, force: true })
-        fail("cache_lock_failed", `캐시 잠금 소유자 파일을 만들 수 없다: ${(error as Error).message}`)
+      dirStat = lstatSync(lockDir)
+    } catch (statError) {
+      const statCode = (statError as NodeJS.ErrnoException).code
+      if (statCode === "ENOENT" || statCode === "ENOTDIR") return undefined
+      fail("cache_lock_failed", `캐시 잠금을 확인할 수 없다: ${(statError as Error).message}`)
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      fail("cache_invalid", "캐시 잠금 경로가 올바르지 않다")
+    }
+    if (!lockIsStale(lockDir, heartbeatPath, metaPath, options.staleMs)) return undefined
+
+    // breaker를 먼저 잡아 오래된 잠금 회수자가 하나만 되게 한다.
+    try {
+      mkdirSync(breakerPath, { mode: 0o700 })
+    } catch (claimError) {
+      const claimCode = (claimError as NodeJS.ErrnoException).code
+      if (claimCode === "EEXIST") {
+        const breaker = lockStat(breakerPath)
+        if (breaker && Date.now() - breaker.mtimeMs > options.staleMs) {
+          rmSync(breakerPath, { recursive: true, force: true })
+        }
+        return undefined
       }
-      const code = (error as NodeJS.ErrnoException).code
-      if (code !== "EEXIST") fail("cache_lock_failed", `캐시 잠금을 만들 수 없다: ${(error as Error).message}`)
+      if (claimCode === "ENOENT" || claimCode === "ENOTDIR") return undefined
+      fail("cache_lock_failed", `오래된 캐시 잠금을 회수할 수 없다: ${(claimError as Error).message}`)
+    }
+
+    try {
+      // breaker를 잡은 뒤에도 다른 프로세스가 잠금을 갱신했을 수 있으므로 stale을 다시 확인한다.
+      if (!lockIsStale(lockDir, heartbeatPath, metaPath, options.staleMs)) return undefined
+      rmSync(lockDir, { recursive: true, force: true })
       try {
-        const stat = lstatSync(lockDir)
-        if (stat.isSymbolicLink() || !stat.isDirectory()) {
-          fail("cache_invalid", "캐시 잠금 경로가 올바르지 않다")
-        }
-        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
-          // rename으로 잠금 회수를 원자적으로 선점한다. 여러 프로세스가 동시에 오래된 잠금을
-          // 지우다가 새 소유자의 잠금을 지우는 경합을 막는다.
-          const stale = `${lockDir}.stale-${token}`
-          try {
-            renameSync(lockDir, stale)
-            rmSync(stale, { recursive: true, force: true })
-          } catch (renameError) {
-            const renameCode = (renameError as NodeJS.ErrnoException).code
-            if (renameCode !== "ENOENT" && renameCode !== "EEXIST") {
-              fail("cache_lock_failed", `오래된 캐시 잠금을 회수할 수 없다: ${(renameError as Error).message}`)
-            }
-          }
-          continue
-        }
-      } catch (statError) {
-        if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue
-        if (statError instanceof RepoCloneError) throw statError
-        fail("cache_lock_failed", `캐시 잠금을 확인할 수 없다: ${(statError as Error).message}`)
+        mkdirSync(lockDir, { mode: 0o700 })
+      } catch (retryError) {
+        const retryCode = (retryError as NodeJS.ErrnoException).code
+        if (retryCode === "EEXIST" || retryCode === "ENOTEMPTY") return undefined
+        fail("cache_lock_failed", `오래된 캐시 잠금을 회수할 수 없다: ${(retryError as Error).message}`)
       }
-      if (Date.now() - started >= LOCK_WAIT_MS) {
-        fail("cache_lock_timeout", "다른 프로세스가 캐시를 갱신 중이다. 잠시 후 다시 시도한다")
-      }
-      await sleep(LOCK_RETRY_MS)
+    } finally {
+      rmSync(breakerPath, { recursive: true, force: true })
     }
   }
-  // 오래 걸리는 clone/fetch 중에도 잠금이 살아 있음을 알려, 다른 프로세스가 활성 잠금을 회수하지 않게 한다.
+
+  const token = randomUUID()
+  try {
+    writeFileSync(heartbeatPath, "", { mode: 0o600, flag: "wx" })
+    writeFileSync(
+      metaPath,
+      JSON.stringify({ token, pid: process.pid, hostname: hostname(), createdAt: new Date().toISOString() }, null, 2),
+      { mode: 0o600, flag: "wx" },
+    )
+  } catch (error) {
+    rmSync(lockDir, { recursive: true, force: true })
+    fail("cache_lock_failed", `캐시 잠금 정보를 만들 수 없다: ${(error as Error).message}`)
+  }
+
   const heartbeat = setInterval(() => {
     try {
       const now = new Date()
-      utimesSync(lockDir, now, now)
+      utimesSync(heartbeatPath, now, now)
     } catch {
       // 잠금이 이미 회수됐으면 다음 정리에서 확인한다.
     }
-  }, LOCK_HEARTBEAT_MS)
+  }, options.heartbeatMs)
   heartbeat.unref()
+
+  return {
+    release: () => {
+      clearInterval(heartbeat)
+      let tokenValue: unknown
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(metaPath, "utf8"))
+        tokenValue =
+          parsed && typeof parsed === "object" && "token" in parsed ? (parsed as { token?: unknown }).token : undefined
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          throw new Error("잠금 메타데이터가 없어 해제하지 않는다")
+        }
+        throw new Error(`잠금 메타데이터를 읽을 수 없어 해제하지 않는다: ${(error as Error).message}`)
+      }
+      if (tokenValue !== token) throw new Error("잠금 소유자 토큰이 달라 해제하지 않는다")
+      rmSync(lockDir, { recursive: true, force: true })
+    },
+  }
+}
+
+async function withRepoLock<T>(localPath: string, input: LockOptions | undefined, fn: () => Promise<T>): Promise<T> {
+  const options = resolveLockOptions(input)
   try {
-    return await fn()
-  } finally {
-    clearInterval(heartbeat)
-    try {
-      if (readFileSync(ownerFile, "utf8") === token) rmSync(lockDir, { recursive: true, force: true })
-    } catch {
-      // 이미 사라졌거나 다른 프로세스가 정리했으면 무시한다.
+    ensurePrivateDir(options.dir)
+  } catch (error) {
+    fail("cache_lock_failed", `잠금 디렉터리를 준비할 수 없다: ${(error as Error).message}`)
+  }
+  const lockDir = repoLockPath(localPath, options.dir)
+  const stop = Date.now() + options.timeoutMs
+  let delay = options.baseDelayMs
+  for (;;) {
+    const lease = tryAcquireRepoLock(lockDir, options)
+    if (lease) {
+      try {
+        return await fn()
+      } finally {
+        try {
+          lease.release()
+        } catch {
+          // 업스트림 repository-cache와 같이 해제 실패는 무시한다. 이후 stale 회수 대상이 된다.
+        }
+      }
     }
+    if (Date.now() > stop) {
+      fail("cache_lock_timeout", "다른 프로세스가 캐시를 갱신 중이다. 잠시 후 다시 시도한다")
+    }
+    const jitter = Math.floor(delay * 0.3)
+    const wait = Math.max(0, delay - jitter + Math.floor(Math.random() * (2 * jitter + 1)))
+    await sleep(wait)
+    delay = Math.min(options.maxDelayMs, Math.floor(delay * 1.7))
   }
 }
 
@@ -469,6 +564,14 @@ async function status(localPath: string, run: GitRunner): Promise<{ head?: strin
     head: head.code === 0 ? head.stdout.trim() : undefined,
     branch: branch.code === 0 ? branch.stdout.trim() : undefined,
   }
+}
+
+function resetTarget(requestedBranch: string | undefined, remoteHead: string | undefined, localBranch: string | undefined) {
+  // 업스트림과 같이 원격 기본 브랜치(origin/HEAD)를 로컬 현재 브랜치보다 먼저 신뢰한다.
+  if (requestedBranch) return `origin/${requestedBranch}`
+  if (remoteHead) return remoteHead.replace(/^refs\/remotes\//, "")
+  if (localBranch) return `origin/${localBranch}`
+  return "HEAD"
 }
 
 async function ensureRepository(
@@ -520,12 +623,14 @@ async function ensureRepository(
         const checkout = await run(["checkout", "-B", branch, `origin/${branch}`], localPath, TIMEOUT_MS)
         if (checkout.code !== 0) gitFailure("checkout", checkout)
       }
-      let target = branch ? `origin/${branch}` : current.branch ? `origin/${current.branch}` : "HEAD"
-      if (!branch && !current.branch) {
+      let target = branch ? `origin/${branch}` : "HEAD"
+      if (!branch) {
         const remoteHead = await run(["symbolic-ref", "refs/remotes/origin/HEAD"], localPath, TIMEOUT_MS)
-        if (remoteHead.code === 0 && remoteHead.stdout.trim()) {
-          target = remoteHead.stdout.trim().replace(/^refs\/remotes\//, "")
-        }
+        target = resetTarget(
+          undefined,
+          remoteHead.code === 0 ? remoteHead.stdout.trim() : undefined,
+          current.branch,
+        )
       }
       const reset = await run(["reset", "--hard", target], localPath, TIMEOUT_MS)
       if (reset.code !== 0) gitFailure("reset", reset)
@@ -571,7 +676,12 @@ function ensureCacheParents(cacheDir: string, localPath: string): void {
 /** 관리 캐시에 저장소를 준비하고 결과를 모델용 텍스트로 만든다. */
 export async function repoClone(
   args: RepoCloneArgs,
-  options: { cacheDir?: string; run?: GitRunner; resolveHost?: (host: string) => Promise<string[]> } = {},
+  options: {
+    cacheDir?: string
+    run?: GitRunner
+    resolveHost?: (host: string) => Promise<string[]>
+    lock?: LockOptions
+  } = {},
 ): Promise<string> {
   const reference = parseRemoteRepository(args.repository)
   const cacheDir = options.cacheDir ?? repoCacheDir()
@@ -583,9 +693,9 @@ export async function repoClone(
     addresses = await assertPublicHost(reference, options.resolveHost)
   }
   const run = options.run ?? (addresses ? pinnedRunGit(reference, addresses) : defaultRunGit)
-  const result = await withLock(localPath, () =>
-    withFileLock(localPath, () => ensureRepository(args, reference, localPath, run)),
-  )
+  // 기본은 전역 잠금 디렉터리를 쓰고, cacheDir를 바꾼 호출은 그 캐시 옆에서 격리한다.
+  const lock = options.lock ?? (options.cacheDir ? { dir: join(cacheDir, ".locks") } : undefined)
+  const result = await withRepoLock(localPath, lock, () => ensureRepository(args, reference, localPath, run))
   ensureCacheDir(localPath)
   return [
     `Repository ready: ${result.repository}`,

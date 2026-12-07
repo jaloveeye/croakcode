@@ -31,12 +31,18 @@ export type PeerInfo = {
   status: "idle" | "busy"
 }
 
+export type InboundKind = "message" | "croak.request" | "croak.reply"
+
 export type InboundMessage = {
   id: string
   from: string
   fromName: string
   text: string
   ts: number
+  /** 일반 메시지가 아닌 croak 요청/응답임을 표시한다. */
+  kind?: InboundKind
+  /** croak 요청과 응답을 연결하는 식별자. */
+  requestID?: string
 }
 
 type WireMessage = InboundMessage & { type: "message" }
@@ -297,6 +303,8 @@ export type SendInput = {
   token: string
   to: PeerInfo
   text: string
+  kind?: InboundKind
+  requestID?: string
 }
 
 /** 대상 세션의 받은편지함 소켓으로 한 메시지를 전달한다. */
@@ -312,6 +320,8 @@ export async function sendMessage(input: SendInput): Promise<void> {
     fromName: input.from.name,
     text: input.text,
     ts: Date.now(),
+    ...(input.kind && input.kind !== "message" ? { kind: input.kind } : {}),
+    ...(input.requestID ? { requestID: input.requestID } : {}),
   }
   await new Promise<void>((resolve, reject) => {
     const socket = connect(input.to.socket)
@@ -343,5 +353,16 @@ function sanitize(wire: WireMessage): InboundMessage | null {
   if (text.length > MAX_MESSAGE_CHARS) return null
   const messageID = typeof id === "string" && id.length > 0 ? id : `msg_${randomUUID()}`
   const when = typeof ts === "number" && Number.isFinite(ts) ? ts : Date.now()
-  return { id: messageID, from, fromName, text, ts: when }
+  const kind = wire.kind === "croak.request" || wire.kind === "croak.reply" ? wire.kind : "message"
+  const requestID = typeof wire.requestID === "string" && wire.requestID.length > 0 ? wire.requestID : undefined
+  if (kind !== "message" && !requestID) return null
+  return {
+    id: messageID,
+    from,
+    fromName,
+    text,
+    ts: when,
+    ...(kind !== "message" ? { kind } : {}),
+    ...(requestID ? { requestID } : {}),
+  }
 }

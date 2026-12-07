@@ -5,6 +5,7 @@
 //   2) `sessions["*"]`        — 모든 세션에 적용(전역과 같은 뜻)
 //   3) `sessions[<세션 id>]`  — 그 세션에만 적용
 // 패턴은 정확 일치, `*`(전부), `prefix*`(접두사)를 지원한다.
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -76,6 +77,11 @@ export function globalDenied(policy: Policy, tool: string): boolean {
 export function sessionDenied(policy: Policy, sessionID: string, tool: string): boolean {
   const normalized = normalizePolicy(policy)
   return (normalized.sessions[sessionID] ?? []).some((pattern) => matches(pattern, tool))
+}
+
+/** 감사 행에 남길 정책 리비전. 정규화된 정책 내용의 짧은 해시다. */
+export function policyRevision(file = policyFile()): string {
+  return createHash("sha256").update(JSON.stringify(readPolicy(file))).digest("hex").slice(0, 12)
 }
 
 export function readPolicy(file = policyFile()): Policy {
