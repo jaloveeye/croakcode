@@ -453,6 +453,27 @@ export function createTui(
 
   const isSpacious = () => state.width >= 80 && state.height >= 24
 
+  // 입력 줄만 바뀌었는지 판단할 때 쓰는 레이아웃 지문. 입력 텍스트·커서를 뺀
+  // 모든 화면 요소(로그·홈·메뉴·뷰어·대화상자·상태·크기·사이드바)가 같아야
+  // 입력 전용 재그리기가 안전하다.
+  const layoutSignature = (): string =>
+    JSON.stringify([
+      state.width,
+      state.height,
+      state.log.length,
+      state.home,
+      state.slash ? [state.slash.query, state.slash.items.length, state.slash.selected] : null,
+      state.mention ? [state.mention.start, state.mention.query, state.mention.items.length, state.mention.selected] : null,
+      state.whichKey ? 1 : 0,
+      state.viewer ? 1 : 0,
+      state.dialog ? 1 : 0,
+      state.status.activity,
+      state.status.phase,
+      state.sidebar,
+      state.recent.length,
+      state.logScroll,
+    ])
+
   const paint = (fg: number | undefined, text: string, extra = "") =>
     state.color && fg !== undefined ? `${extra}${FG(fg)}${text}${RESET}` : text
   const launchpadLines = (width: number): string[] => {
@@ -516,6 +537,65 @@ export function createTui(
     }
   }
 
+  /**
+   * 입력 한 줄(여유 레이아웃은 박스 안쪽 줄)만 만든다. 입력 전용 재그리기에서 쓴다.
+   * 한글 IME 조합 중에는 커서가 머무는 이 줄만 다시 그려, 전체 화면을 1;1에서
+   * 다시 칠하는 동안 조합 글자가 윗줄(상태줄)에 잠깐 비치던 문제를 없앤다.
+   * 반환: [입력 줄 행 번호(1-based, full-frame 커서와 동일), 줄 내용, 커서 열(1-based)].
+   */
+  const inputLine = (): { row: number; content: string; col: number } => {
+    const { width, height } = state
+    const sideWidth = state.sidebar ? sidebarColumns(width, isSpacious()) : 0
+    const mainWidth = Math.max(1, width - sideWidth)
+    const s = state.status
+    // `row`는 full-frame 커서와 같은 1-based 화면 행 번호다(입력 내용 줄).
+    let row: number
+    let content: string
+    let col: number
+    if (isSpacious()) {
+      row = height - 2
+      const border = state.color ? DIM : ""
+      const off = state.color ? RESET : ""
+      const boxWidth = Math.max(4, mainWidth - 2)
+      const empty = state.input === ""
+      const inner = truncate(state.input, Math.max(0, boxWidth - 3))
+      const filler = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(inner)))
+      if (empty) {
+        const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
+        const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
+        const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
+        const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(hintText)))
+        const hint = state.color ? `${DIM}${hintText}${RESET}` : hintText
+        content = `${border}│${off} ${hint}${hintPad}${border}│${off}`
+        col = 3 + 1
+      } else {
+        content = `${border}│${off} ${inner}${filler}${border}│${off}`
+        col = 3 + displayWidth(state.input.slice(0, state.cursor)) + 1
+      }
+      if (state.sidebar) {
+        const lines = sidebarLines()
+        const index = row - 1
+        const side = lines[state.sidebarScroll + index]
+        content = composeSidebar(side, content, sideWidth)
+      }
+      return { row, content, col: Math.min(width, sideWidth + col) }
+    }
+    row = height - 1
+    const promptText = "> "
+    const room = Math.max(0, mainWidth - displayWidth(promptText))
+    const input = truncate(state.input, room)
+    const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
+    content = `${prompt}${input}`
+    col = displayWidth("> ") + displayWidth(state.input.slice(0, state.cursor)) + 1
+    if (state.sidebar) {
+      const lines = sidebarLines()
+      const index = row - 1
+      const side = lines[state.sidebarScroll + index]
+      content = composeSidebar(side, content, sideWidth)
+    }
+    return { row, content, col: Math.min(width, sideWidth + col) }
+  }
+
   const draw = (options: { statusOnly?: boolean } = {}) => {
     if (state.closed || state.suspended) return
     const { width, height } = state
@@ -552,6 +632,13 @@ export function createTui(
       const base = isSpacious() ? 3 : displayWidth("> ")
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
       write(`${HOME}${CLEAR_LINE}${rows[0]}${ESC}${inputRow};${col}H`)
+      return
+    }
+    if (options.inputOnly) {
+      // 커서를 1;1로 옮기지 않고 입력 줄만 다시 그린다. 한글 IME 조합 글자가
+      // 상태줄에 잠깐 나타나던 현상을 막는다.
+      const line = inputLine()
+      write(`${ESC}${line.row};1H${CLEAR_LINE}${line.content}${ESC}${line.row};${line.col}H`)
       return
     }
 
@@ -757,17 +844,31 @@ export function createTui(
   }
 
   let frame: ReturnType<typeof setTimeout> | null = null
-  // 다음 프레임 예약. 상태줄만 바뀐 경우(statusOnly)에는 한 줄만 다시 그린다.
+  // 다음 프레임 예약. 상태줄만 바뀌면(statusOnly) 그 줄만, 입력만 바뀌면(inputOnly)
+  // 입력 줄만 다시 그린다. 부분 재그리기와 전체 재그리기가 함께 예약되면
+  // **전체 재그리기가 이긴다**(대화상자가 열리는 등 레이아웃이 바뀐 경우를 놓치지 않는다).
   let pendingStatusOnly = false
-  const schedule = (options: { statusOnly?: boolean } = {}) => {
+  let pendingInputOnly = false
+  let pendingFull = false
+  const schedule = (options: { statusOnly?: boolean; inputOnly?: boolean } = {}) => {
     if (state.suspended) return
-    pendingStatusOnly = pendingStatusOnly || options.statusOnly === true
+    if (options.statusOnly === true) pendingStatusOnly = true
+    else if (options.inputOnly === true) pendingInputOnly = true
+    else pendingFull = true
     if (frame) return
     frame = setTimeout(() => {
       frame = null
       const statusOnly = pendingStatusOnly
+      const inputOnly = pendingInputOnly
+      const full = pendingFull
       pendingStatusOnly = false
-      draw({ statusOnly })
+      pendingInputOnly = false
+      pendingFull = false
+      if (full) draw()
+      else if (statusOnly && inputOnly) draw()
+      else if (statusOnly) draw({ statusOnly: true })
+      else if (inputOnly) draw({ inputOnly: true })
+      else draw()
     }, 16)
   }
 
@@ -1995,6 +2096,8 @@ export function createTui(
       clearTimeout(pendingFlush)
       pendingFlush = null
     }
+    // 이 입력으로 입력 줄만 바뀌었는지 판단할 기준값을 잡아 둔다.
+    const signatureBefore = layoutSignature()
     let text = pending + chunk.toString("utf8")
     pending = ""
     if (state.dialog) {
@@ -2082,7 +2185,11 @@ export function createTui(
       }
       if (ch >= " " || ch === "\t") insert(ch)
     }
-    schedule()
+    // 입력 텍스트·커서만 바뀌고 레이아웃 지문이 그대로면 입력 줄만 다시 그린다.
+    // 한글 IME 조합 글자가 전체 화면 재그리기 사이에 윗줄(상태줄)에 잠깐 비치는
+    // 현상을 막는다. 메뉴가 닫히거나 로그·홈이 바뀌면 full-frame 으로 그린다.
+    const inputOnly = state.home === false && layoutSignature() === signatureBefore
+    schedule(inputOnly ? { inputOnly: true } : {})
   }
 
   const onResize = () => {
@@ -2176,8 +2283,15 @@ export function createTui(
       // 피어 수 등 외부 상태를 주기적으로 새로고침한다(로그는 건드리지 않음).
       refresh = setInterval(() => {
         if (state.closed || !state.statusProvider) return
-        Object.assign(state.status, state.statusProvider())
-        schedule()
+        const patch = state.statusProvider()
+        // 실제로 바뀐 값이 없으면 다시 그리지 않는다. 한글 IME 조합 중에 주기적
+        // 전체 재그리기가 끼어들어 조합 글자가 윗줄에 비치던 현상을 막는다.
+        const keys = Object.keys(patch) as Array<keyof typeof patch>
+        const changed = keys.some((key) => state.status[key] !== patch[key])
+        if (!changed) return
+        Object.assign(state.status, patch)
+        const footerKeys = new Set(["name", "activity", "phase", "peers", "inbound", "todos", "cwd", "model"])
+        schedule({ statusOnly: keys.every((key) => footerKeys.has(key)) })
       }, 2000)
       if (refresh.unref) refresh.unref()
       if (state.home && typeof session.choices === "function") {

@@ -94,12 +94,106 @@ function fakeSession(): FakeSession {
   return s
 }
 
+// ANSI 출력 스트림을 격자로 재구성한다. 전체 프레임([H[2J)와 부분
+// 재그리기(상태줄/입력 줄, 절대 커서 이동 + 줄 지우기)를 모두 반영해 최종 화면을
+// 돌려준다. CJK·전각 문자는 두 칸을 차지한다고 본다.
+function charWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0
+  if (code < 0x20) return 0
+  if (
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe4f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6)
+  ) {
+    return 2
+  }
+  return 1
+}
+
+function renderScreen(stream: string, width: number, height: number): string {
+  const grid: string[][] = Array.from({ length: height }, () => Array.from({ length: width }, () => " "))
+  let row = 0
+  let col = 0
+  const clearLine = () => {
+    if (row >= 0 && row < height) grid[row] = Array.from({ length: width }, () => " ")
+  }
+  const clearScreen = () => {
+    for (let r = 0; r < height; r++) grid[r] = Array.from({ length: width }, () => " ")
+  }
+  let i = 0
+  while (i < stream.length) {
+    const ch = stream[i] as string
+    if (ch === "\x1b") {
+      const rest = stream.slice(i)
+      const csi = /^\x1b\[([0-9;?]*)([A-Za-z])/.exec(rest)
+      if (csi) {
+        const params = csi[1] as string
+        const cmd = csi[2] as string
+        i += csi[0].length
+        if (cmd === "H" || cmd === "f") {
+          const parts = params.split(";")
+          const r = parts[0] ? Number.parseInt(parts[0], 10) : 1
+          const c = parts[1] ? Number.parseInt(parts[1], 10) : 1
+          row = Math.max(0, Math.min(height - 1, (Number.isFinite(r) ? r : 1) - 1))
+          col = Math.max(0, Math.min(width - 1, (Number.isFinite(c) ? c : 1) - 1))
+        } else if (cmd === "J") {
+          if (params === "2" || params === "") clearScreen()
+          row = 0
+          col = 0
+        } else if (cmd === "K") {
+          if (params === "2" || params === "") clearLine()
+        } else if (cmd === "A") {
+          row = Math.max(0, row - (params ? Number.parseInt(params, 10) : 1))
+        } else if (cmd === "B") {
+          row = Math.min(height - 1, row + (params ? Number.parseInt(params, 10) : 1))
+        } else if (cmd === "C") {
+          col = Math.min(width - 1, col + (params ? Number.parseInt(params, 10) : 1))
+        } else if (cmd === "D") {
+          col = Math.max(0, col - (params ? Number.parseInt(params, 10) : 1))
+        }
+        // SGR(m)·커서 숨김/표시(l/h·?25l 등) 등은 무시한다.
+        continue
+      }
+      i += 1
+      continue
+    }
+    if (ch === "\r") {
+      col = 0
+      i += 1
+      continue
+    }
+    if (ch === "\n") {
+      row = Math.min(height - 1, row + 1)
+      i += 1
+      continue
+    }
+    if (ch === "\b") {
+      col = Math.max(0, col - 1)
+      i += 1
+      continue
+    }
+    const w = charWidth(ch)
+    if (w > 0 && row >= 0 && row < height && col < width) {
+      grid[row][col] = ch
+      if (w === 2 && col + 1 < width) grid[row][col + 1] = ""
+    }
+    col += w
+    i += 1
+  }
+  return grid.map((cells) => cells.join("")).join("\n")
+}
+
 type Harness = {
   tui: ReturnType<typeof createTui>
   session: FakeSession
   send: (data: string) => void
   screen: () => string
   frame: () => string
+  raw: () => string
   dispose: () => void
 }
 
@@ -172,7 +266,15 @@ function harness(
     frame: () => {
       const all = chunks.join("")
       const from = all.lastIndexOf("\x1b[H\x1b[2J")
-      return all.slice(from).replace(/\x1b\[2K/g, "")
+      const tail = from >= 0 ? all.slice(from) : all
+      return renderScreen(tail, options.width ?? 40, options.height ?? 10)
+    },
+    // 마지막 전체 프레임부터의 날것 출력(색·반전·커서 이동 등 이스케이프 포함).
+    // 이스케이프 시퀀스 자체를 검사할 때 쓴다. 줄 지우기([2K)는 떼어 낸다.
+    raw: () => {
+      const all = chunks.join("")
+      const from = all.lastIndexOf("\x1b[H\x1b[2J")
+      return (from >= 0 ? all.slice(from) : all).replace(/\x1b\[2K/g, "")
     },
     dispose: () => {
       tui.close()
@@ -330,6 +432,25 @@ describe("tui 입력 편집", () => {
     expect(open.session.lines).toEqual(["abcd"])
   })
 
+  test("입력만 바뀌면 입력 줄만 다시 그려 커서가 위로 점프하지 않는다(한글 IME)", async () => {
+    open = harness({ width: 80, height: 24 })
+    await sleep(40)
+    // 첫 글자는 홈을 닫아 전체 재그리기가 일어난다.
+    open.send("가")
+    await sleep(40)
+    const before = open.raw()
+    // 두 번째 글자부터는 입력 줄 전용 재그리기여야 한다: 전체 화면 지우기 없이,
+    // 커서를 1;1(좌상단)로 옮기지 않는다.
+    open.send("나")
+    await sleep(40)
+    const all = open.screen()
+    const delta = all.slice(all.lastIndexOf(before) + before.length)
+    expect(delta).not.toContain("\x1b[H") // 홈으로 커서를 옮기지 않는다
+    expect(delta).not.toContain("\x1b[2J") // 전체 화면을 지우지 않는다
+    expect(delta).toMatch(/\x1b\[22;1H/) // 입력 줄(24행 중 22행)을 다시 그린다
+    expect(open.frame()).toContain("│ 가나")
+  })
+
   test("위/아래 화살표로 히스토리 탐색", async () => {
     open = harness()
     open.send("first\r")
@@ -407,7 +528,7 @@ describe("tui markdown", () => {
     open = harness({ color: true, width: 60 })
     open.tui.writeLine("| 이름 | 값 |\n| --- | --- |\n| 알파 | **베타** |")
     await sleep(30)
-    const frame = open.frame()
+    const frame = open.raw()
     expect(frame).toContain("이름 │ 값")
     expect(frame).toContain("알파 │")
     expect(frame).toContain("베타")
@@ -421,7 +542,7 @@ describe("tui markdown", () => {
     open.tui.writeLine('const s = "hi" // c')
     open.tui.writeLine("```")
     await sleep(30)
-    const frame = open.frame()
+    const frame = open.raw()
     expect(frame).toContain("\x1b[38;5;81mconst")
     expect(frame).toContain('\x1b[38;5;114m"hi"')
     expect(frame).toContain("\x1b[38;5;244m// c")
@@ -967,12 +1088,12 @@ describe("tui 마우스/로그 스크롤", () => {
     open.send("\x1b[<0;1;2M") // 2행 1열에서 누름
     open.send("\x1b[<32;5;2M") // 5열까지 드래그
     await sleep(30)
-    expect(open.frame()).toContain("\x1b[7mhello\x1b[27m world")
+    expect(open.raw()).toContain("\x1b[7mhello\x1b[27m world")
 
     open.send("\x1b[<0;5;2m") // 놓기
     await sleep(30)
     expect(copied).toEqual(["hello"])
-    expect(open.frame()).not.toContain("\x1b[7mhello\x1b[27m world")
+    expect(open.raw()).not.toContain("\x1b[7mhello\x1b[27m world")
   })
 
   test("휠 업으로 로그를 위로 스크롤하고 새 로그가 와도 위치를 유지한다", async () => {
@@ -1607,14 +1728,14 @@ describe("tui P0 orientation", () => {
   test("여유 레이아웃의 입력·힌트·커서가 한 프레임 안에 들어간다", async () => {
     open = harness({ launchpad: true, width: 80, height: 24 })
     await sleep(40)
-    const frame = open.frame().slice(0, open.frame().lastIndexOf("\x1b["))
+    const frame = open.raw().slice(0, open.raw().lastIndexOf("\x1b["))
     const stripped = frame.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
     // 상단 테두리 · 입력 · 힌트 세 줄이 마지막 세 줄을 차지해야 한다.
     expect(stripped).toContain("╭─ 입력 ")
     expect(stripped).toContain("코드베이스의 TODO 하나를 고쳐 줘")
     expect(stripped).toContain("╰─ Enter 전송 · / 명령")
     // 커서는 입력 줄(위에서 두 번째)로 옮겨야 한다. 프레임 끝 커서 이동이 그 줄을 가리킨다.
-    expect(open.frame().trimEnd()).toMatch(/\x1b\[22;4H$/)
+    expect(open.raw().trimEnd()).toMatch(/\x1b\[22;4H$/)
   })
 
   test("이어지는 출력 줄에도 세로 표식을 유지한다", async () => {
