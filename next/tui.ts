@@ -442,6 +442,15 @@ export function createTui(
 
   // 넓고 높은 터미널에서만 여유 있는 레이아웃을 쓴다. 작은 터미널과
   // e2e(40x10)는 기존 밀도를 유지해 회귀를 막는다.
+  // 홈(런치패드)을 지우지 않는 시스템성 로그인지 확인한다. 사용자·모델·도구 대화는
+  // 즉시 홈을 닫지만, 세션 시작·플러그인 안내 같은 운영 로그는 홈 위에 남겨 둔다.
+  const isLaunchpadNeutral = (line: { text: string; role?: LogRole }): boolean => {
+    if (line.role === "user" || line.role === "assistant" || line.role === "tool" || line.role === "error") return false
+    const text = line.text.trim()
+    if (text.length === 0) return true
+    return text.startsWith("세션 시작:") || text.startsWith("(플러그인") || text.startsWith("플러그인 건너뜀")
+  }
+
   const isSpacious = () => state.width >= 80 && state.height >= 24
 
   const paint = (fg: number | undefined, text: string, extra = "") =>
@@ -596,8 +605,11 @@ export function createTui(
       // 여유 레이아웃은 입력 박스가 상단·입력·힌트 3줄이라 본문에 한 줄이 더 필요하다.
       const chrome = isSpacious() ? 4 : 3
       const bodyHeight = Math.max(0, height - chrome - mentionRows - slashRows)
+      // 세션 시작 안내는 대화가 시작되기 전에만 보인다. 세션 시작 로그와 플러그인
+      // 안내 같은 시스템성 로그는 있어도 홈을 유지한다(개구리 홈이 10ms 만에
+      // 경고 한 줄로 사라지던 문제).
       const homeLines =
-        state.home && state.log.every((line) => line.text.startsWith("세션 시작:"))
+        state.home && state.log.every((line) => isLaunchpadNeutral(line))
           ? launchpadLines(mainWidth)
           : []
       if (homeLines.length > 0) {

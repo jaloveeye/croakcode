@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { basename, dirname, extname, join, resolve } from "node:path"
 import { configPlugin, type ConfigPlugin } from "./config"
 import { dataDir, tuiFile } from "./paths"
@@ -209,19 +210,35 @@ function projectTrusted(): boolean {
   return process.env.CROAKCODE_TRUST_PROJECT_PLUGINS === "1"
 }
 
+/**
+ * 기존 croakcode(upstream)의 사용자 전역 TUI 설정 디렉터리(`~/.croakcode`).
+ * 여기 있는 `tui.json`은 설치본에서 늘 써 오던 전역 설정이라 프로젝트로 취급하지 않는다.
+ */
+function legacyGlobalTuiDir(): string {
+  return join(homedir(), ".croakcode")
+}
+
 function globalTuiFiles(): string[] {
   const explicit = process.env.CROAKCODE_TUI_CONFIG?.trim()
   if (explicit) return [resolve(explicit)]
   const dir = dirname(tuiFile())
-  return [join(dir, "tui.jsonc"), join(dir, "tui.json")]
+  const files = [join(dir, "tui.jsonc"), join(dir, "tui.json")]
+  // 데이터 디렉터리와 다른 위치에 있는 기존 전역 설정도 사용자 설정으로 읽는다.
+  const legacy = legacyGlobalTuiDir()
+  if (resolve(legacy) !== resolve(dir)) files.push(join(legacy, "tui.jsonc"), join(legacy, "tui.json"))
+  return files
 }
 
 function projectTuiFiles(cwd: string): string[] {
   const chain: string[] = []
+  // `~/.croakcode`는 전역 설정이다. 홈에서는 프로젝트 설정을 찾지 않는다.
+  const home = resolve(homedir())
   let dir = resolve(cwd)
   while (true) {
-    chain.push(join(dir, ".croakcode", "tui.jsonc"))
-    chain.push(join(dir, ".croakcode", "tui.json"))
+    if (dir !== home) {
+      chain.push(join(dir, ".croakcode", "tui.jsonc"))
+      chain.push(join(dir, ".croakcode", "tui.json"))
+    }
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
