@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto"
-import { authorizeRead, authorizeTool, type Gate, type PermitTool } from "./gate"
+import { authorizeRead, authorizeTool, GATE_CLIENT_VERSION, type Gate, type PermitTool } from "./gate"
+import { VERSION } from "./version"
 
 const ids = { sid: "sid-1", rid: "rid-1", pid: "pid-1" }
 const keys = generateKeyPairSync("ed25519")
@@ -187,5 +188,11 @@ describe("gate permit", () => {
     const gate = gateFor(() => permit("read", args))
     await authorizeRead(gate, ids, args, () => true)
     expect((gate.calls[0] as { body: { tool: string } }).body.tool).toBe("read")
+  })
+})
+
+describe("gate client version", () => {
+  test("게이트에는 배포 버전을 보낸다", () => {
+    expect(GATE_CLIENT_VERSION).toBe(VERSION)
   })
 })

@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-07 |
-| 기준 커밋 | `dcb8a5c` |
+| 기준 커밋 | `31d6222` (v0.7.1 게이트 버전·모델 접두사 수정은 working tree) |
 | 비교 대상 | `next/` (배포 소스, `package:release` → `dist/release/<version>`) vs `upstream/` (이전 `croakcode`) |
-| `next` 테스트 기록 | 773 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. ACP 구조화 승인·웹 승인 API·TUI `/revert`·`@` 파일 첨부/심볼릭 링크 차단·MCP roots/sampling(stdio/HTTP/SSE)·roots 변경 알림·워크스페이스 설정 상속·deny 규칙 편집·기존 `~/.croakcode` 전역 설정·에이전트 정의 로드 테스트 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행). 기존 `croakcode` 레이아웃 릴리스 패키징/설치 테스트 통과(`node --test tests/next-release.test.mjs`) |
+| `next` 테스트 기록 | 775 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. ACP 구조화 승인·웹 승인 API·TUI `/revert`·`@` 파일 첨부/심볼릭 링크 차단·MCP roots/sampling(stdio/HTTP/SSE)·roots 변경 알림·워크스페이스 설정 상속·deny 규칙 편집·기존 `~/.croakcode` 전역 설정·에이전트 정의 로드 테스트 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행). 기존 `croakcode` 레이아웃 릴리스 패키징/설치 테스트 통과(`node --test tests/next-release.test.mjs`) |
 | 루트 테스트 기록 | 181 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-07 재실행) |
 | 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했고, `v0.7.0`을 GitHub Release 최신 릴리스로 게시했다(CI run 47749994418). 별도 `croakcode-next` 채널도 유지한다 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
@@ -250,7 +250,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 테스트 | next 773 pass / 0 fail, 루트 181 pass / 0 fail, e2e TUI 통과 (2026-12-07, 릴리스 바이너리로 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
+| 테스트 | 루트 테스트 | next 775 pass / 0 fail, 루트 181 pass / 0 fail, e2e TUI 통과 (2026-12-07, 릴리스 바이너리로 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
 | 소스 결합 | — | 없음. `next/templates/`의 내장 명령 템플릿 사용 | 동등 | — |
 
 `next/`는 런타임과 소스 모두 독립적이다. `next/commands.ts`의 내장 `init`/`review` 템플릿은
@@ -348,6 +348,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-07 | v0.7.1 | 실제 게이트 실행을 막던 클라이언트 버전과 모델 이름을 고치고 패치 버전을 올린다. 게이트 헤더가 배포 `VERSION` 대신 하드코딩된 `0.1.0`을 보내 HTTP 426으로 거부되던 문제를 `GATE_CLIENT_VERSION=VERSION`으로 수정하고, 설정의 `litellm-head/croak`에서 공급자 접두사를 떼어 게이트에는 `croak`만 보낸다. HTTP 오류 응답 본문도 300자까지 표시하며 버전을 `0.7.1`로 올린다(`next/gate.ts`, `next/chat.ts`, `next/version.ts`, `next/gate.test.ts`, `next/chat.test.ts`, `next/cli.test.ts`, `tests/next-release.test.mjs`, `README.md`) | `bun run test:next` 775 pass / 0 fail, `bun run build:next` 통과, 실제 게이트 `/v1/croak/models` 200·모델 `croak` 확인, `run` 프롬프트 정상 응답(exit 0), TUI 프롬프트 `현재 실행 중입니다.` 응답 확인 |
 | 2026-12-07 | v0.7.0 | `v0.7.0` 태그를 게시해 `release` CI가 실제 `croakcode` 릴리스를 만들도록 한다(`.github/workflows/release.yml`, `next/version.ts`) | `release` run 47749994418 성공, 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json`, `sha256sum -c` 전체 OK, 게시본 linux-x64 `--version`=`0.7.0`, 로컬 HTTPS 게이트에서 게시 자산 `install.sh` 설치·`debug agent dev-main` 확인, latest·비prerelease 분류 확인 |
 | 2026-12-07 | distribution-switch | 기존 `croakcode` 배포를 `next/`로 전환한다. `next/version.ts`를 `0.7.0`으로 올리고 `build-release.sh`가 5개 타깃 `bin/croakcode[.exe]`를 만들며 `package-release.py`가 `config/`·`SHA256SUMS`·`manifest.json`(product `croakcode`)을 묶는다. `package:release`와 `v*` 태그 `release` CI를 추가하고, 설치본 `~/.croakcode` 전역 설정과 에이전트 정의를 읽으며 `uninstall`이 기존 `~/.local/share/croakcode` 실행 파일도 지운다(`next/version.ts`, `next/config.ts`, `next/agents.ts`, `next/uninstall.ts`, `scripts/build-release.sh`, `scripts/package-release.py`, `.github/workflows/release.yml`, `bunfig.toml`, `next/test-setup.ts`, `README.md`, 테스트) | `bun run test:next` 773 pass / 0 fail, `bun run test` 181 pass / 0 fail, `node --test tests/next-release.test.mjs` 2 pass / 0 fail, `package:release` 5개 아카이브 생성, 임시 HOME `install.sh`로 linux-x64 설치 후 `--version`=`0.7.0`·설정 파일 생성, 설치본 `~/.croakcode` 설정·에이전트 정의 로드 확인, 릴리스 바이너리 e2e TUI 전체 통과 |
 | 2026-12-07 | dcb8a5c | deny 승인 규칙 편집 UI를 추가한다. 승인 대화상자의 프로젝트/워크스페이스/전역 항상 거부를 `approval_rules` deny로 저장하고, `/permissions deny <권한> <패턴> [--project\|--workspace\|--global]`와 TUI `/permissions` 대화상자에서 규칙을 지우거나 deny 추가 입력을 채운다(`next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 770 pass / 0 fail, `bun run build:next` 통과, deny 명령·승인 대화상자·TUI 대화상자 테스트 통과 |

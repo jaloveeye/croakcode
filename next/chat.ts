@@ -54,6 +54,14 @@ export function toWireMessage(message: Message): Record<string, unknown> {
 }
 
 export const DEFAULT_MODEL = "croak"
+
+/** 설정은 `litellm-head/croak` 처럼 공급자 접두사를 붙이지만 게이트는 모델 별칭만 받는다. */
+export function gateModelID(value?: string): string {
+  const model = value?.trim()
+  if (!model) return DEFAULT_MODEL
+  const prefix = "litellm-head/"
+  return model.startsWith(prefix) ? model.slice(prefix.length) || DEFAULT_MODEL : model
+}
 const TIMEOUT_MS = 90_000
 const MAX_BUFFER_BYTES = 512 * 1024
 const MAX_TOOL_CALLS = 32
@@ -76,8 +84,9 @@ const TOOLS = [
 
 const TOOL_CHOICE = { type: "function", function: { name: "read" } }
 
-function httpError(status: number): Error {
-  return new Error(`chat request failed: HTTP ${status}`)
+function httpError(status: number, detail?: string): Error {
+  const suffix = detail?.replace(/\s+/g, " ").trim().slice(0, 300)
+  return new Error(`chat request failed: HTTP ${status}${suffix ? ` (${suffix})` : ""}`)
 }
 
 function streamError(reason: string): Error {
@@ -373,8 +382,9 @@ export async function completion(
       ]
     }
   }
+  const model = gateModelID(options?.model)
   const body: Record<string, unknown> = {
-    model: options?.model ?? DEFAULT_MODEL,
+    model,
     stream: true,
     messages: requestMessages.map(toWireMessage),
   }
@@ -382,7 +392,7 @@ export async function completion(
   if (typeof options?.maxTokens === "number" && options.maxTokens > 0) body.max_tokens = options.maxTokens
   let pluginHeaders: Record<string, string> | undefined
   if (options?.plugin?.hooks.length) {
-    await runChatParams(options.plugin, String(body.model), body)
+    await runChatParams(options.plugin, model, body)
     pluginHeaders = await runChatHeaders(options.plugin, String(body.model))
   }
   if (expect === "tool") {
@@ -401,7 +411,10 @@ export async function completion(
     throw new Error("chat request failed")
   }
 
-  if (!response.ok) throw httpError(response.status)
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "")
+    throw httpError(response.status, detail)
+  }
 
   const result = await readStream(response, options?.onFirst)
 

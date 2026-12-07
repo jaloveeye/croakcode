@@ -9,7 +9,10 @@ const ROOT = resolve(import.meta.dirname, "..");
 const PYTHON = process.env.PYTHON ?? "python3";
 const PACKAGE = join(ROOT, "scripts", "package-next-release.py");
 const INSTALL = join(ROOT, "scripts", "install-next.sh");
-const VERSION = "0.7.0";
+const VERSION = /^export const VERSION = "([^"]+)"$/m.exec(
+  readFileSync(join(ROOT, "next", "version.ts"), "utf8"),
+)?.[1];
+assert.ok(VERSION, "next/version.ts must export VERSION");
 
 function run(file, args, options = {}) {
   return spawnSync(file, args, { cwd: ROOT, encoding: "utf8", ...options });

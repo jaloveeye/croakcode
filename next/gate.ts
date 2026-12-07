@@ -3,8 +3,10 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { accessToken, configDir, load as loadAuthSession, type AuthSession } from "./auth"
 import { mergePluginHeaders } from "./plugins"
+import { VERSION } from "./version"
 
-const CLIENT_VERSION = "0.1.0"
+/** 게이트가 요구하는 클라이언트 버전. 배포 버전과 어긋나면 426으로 거부된다. */
+export const GATE_CLIENT_VERSION = VERSION
 const AGENT = "dev-safe"
 const AUDIENCE = "croakcode"
 const MAX_TTL_MS = 60_000
@@ -245,7 +247,7 @@ export function openGate(): Gate {
       "x-croak-session": identity.sid,
       "x-croak-agent": AGENT,
       "x-croak-run": identity.rid,
-      "x-croak-client-version": CLIENT_VERSION,
+      "x-croak-client-version": GATE_CLIENT_VERSION,
     }
     mergePluginHeaders(values, headers)
     const init: RequestInit & { tls?: { ca?: string } } = {
@@ -267,7 +269,7 @@ export function openGate(): Gate {
       headers: {
         accept: "application/json",
         authorization: `Bearer ${token}`,
-        "x-croak-client-version": CLIENT_VERSION,
+        "x-croak-client-version": GATE_CLIENT_VERSION,
       },
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),

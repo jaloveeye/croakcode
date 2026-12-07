@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite"
 import { createHistoryStore, createStore } from "./store"
 import { registerProject } from "./project"
 import type { Message } from "./chat"
+import { VERSION } from "./version"
 
 const ENTRY = join(import.meta.dir, "cli.ts")
 const README_MARKER = "CROAK_TEST_README_MARKER_7f3a"
@@ -598,7 +599,7 @@ describe("croakcode-next cli", () => {
     const workspace = makeWorkspace()
     const result = await runCli(workspace, ["--version"])
     expect(result.code).toBe(0)
-    expect(result.stdout.trim()).toBe("0.7.0")
+    expect(result.stdout.trim()).toBe(VERSION)
   })
 
   test("debug paths/info 는 인증 없이 경로와 환경을 출력한다", async () => {
@@ -612,7 +613,7 @@ describe("croakcode-next cli", () => {
 
     const info = await runCli(workspace, ["debug", "info"])
     expect(info.code).toBe(0)
-    expect(info.stdout).toContain("croakcode-next version: 0.7.0")
+    expect(info.stdout).toContain(`croakcode-next version: ${VERSION}`)
     expect(info.stdout).toContain("os: ")
     expect(info.stdout).toContain("terminal: ")
     expect(info.stdout).toContain(`gate: ${baseUrl}`)

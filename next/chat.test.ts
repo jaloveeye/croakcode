@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { toWireMessage, type Message } from "./chat"
+import { gateModelID, toWireMessage, type Message } from "./chat"
 
 describe("toWireMessage", () => {
   test("모델·사용량·비용 메타데이터는 서버 요청에서 뺀다", () => {
@@ -22,5 +22,14 @@ describe("toWireMessage", () => {
     expect(wire.role).toBe("user")
     expect(Array.isArray(wire.content)).toBe(true)
     expect((wire.content as unknown[]).length).toBe(2)
+  })
+})
+
+describe("gateModelID", () => {
+  test("공급자 접두사를 떼고 게이트 모델 별칭만 남긴다", () => {
+    expect(gateModelID("litellm-head/croak")).toBe("croak")
+    expect(gateModelID("croak")).toBe("croak")
+    expect(gateModelID(undefined)).toBe("croak")
+    expect(gateModelID("")).toBe("croak")
   })
 })
