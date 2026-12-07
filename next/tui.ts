@@ -58,6 +58,7 @@ const DIM = `${ESC}2m`
 const BOLD = `${ESC}1m`
 const MAX_LOG = 5000
 const MAX_STASH = 50
+const BUSY_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
 // 256색 팔레트 일부. 색상 코드는 패딩/절단이 끝난 평문 뒤에 감싼다.
 const FG = (n: number) => `${ESC}38;5;${n}m`
@@ -77,6 +78,8 @@ export type Status = {
   title?: string
   inbound: string
   activity: "idle" | "busy"
+  /** busy 중 모델 요청의 세부 단계. 응답/도구 진행을 구분해 보여 준다. */
+  phase?: "requesting" | "responding" | "tool"
   peers: number
   todos?: { done: number; total: number }
   todoItems?: Array<{ status: string; content: string }>
@@ -109,7 +112,8 @@ type Dialog = {
   quick?: Record<string, number>
 }
 type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted" | "table" | "tableHeader" | "tableRule"
-type LogLine = { text: string; diff: boolean; prefix?: string; tone?: LogTone; lang?: string }
+type LogRole = "user" | "assistant" | "tool" | "system" | "error"
+type LogLine = { text: string; diff: boolean; prefix?: string; role?: LogRole; tone?: LogTone; lang?: string }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
 type Point = { row: number; col: number }
 type Selection = { start: Point; end: Point }
@@ -144,6 +148,8 @@ export type TuiOptions = {
   color?: boolean
   /** `tui.json` plugin 배열에서 로드한 TUI 플러그인. */
   plugins?: LoadedTuiPlugins
+  /** 빈 세션에서 시작 안내를 보여 줄지 여부. false면 설정과 무관하게 끈다. */
+  launchpad?: boolean
 }
 
 /** OSC 52 와 플랫폼 클립보드 도구를 함께 시도한다. 실패해도 TUI 는 계속 동작한다. */
@@ -251,6 +257,14 @@ export function createTui(
     width: stdout.columns || 80,
     height: stdout.rows || 24,
     status: { ...initial } as Status,
+    /** busy 로 바뀐 시각. 상태줄 경과 시간을 그린다. */
+    busyStartedAt: 0,
+    /** 첫 입력 전 시작 안내. 세션 시작 로그만 있는 동안 유지되고 제출하면 사라진다. */
+    home: options.launchpad !== false && config.launchpad !== false,
+    /** 런치패드에 보여 줄 최근 세션. start()에서 비동기로 채운다. */
+    recent: [] as DialogItem[],
+    /** 입력줄의 `/명령` 인라인 메뉴. */
+    slash: null as { query: string; selected: number; items: Array<{ name: string; summary: string }> } | null,
     log: [] as LogLine[],
     logScroll: 0,
     input: "",
@@ -285,9 +299,24 @@ export function createTui(
     if (diff) {
       state.log.push({ text: line, diff })
     } else {
-      const assistant = /^\(나\)\s?/.exec(line)
-      const text = assistant ? line.slice(assistant[0].length) : line
-      const prefix = assistant ? "(나) " : undefined
+      let text = line
+      let prefix: string | undefined
+      let role: LogRole | undefined
+      for (const [pattern, nextRole, label] of [
+        [/^\(나\)\s?/, "assistant", "(나) "],
+        [/^\(사용자\)\s?/, "user", "(사용자) "],
+        [/^\(도구\)\s?/, "tool", "(도구) "],
+        [/^\(시스템\)\s?/, "system", "(시스템) "],
+        [/^\(오류\)\s?/, "error", "(오류) "],
+      ] as Array<[RegExp, LogRole, string]>) {
+        const match = pattern.exec(text)
+        if (!match) continue
+        text = text.slice(match[0].length)
+        prefix = label
+        role = nextRole
+        break
+      }
+      if (role === "user" || role === "assistant") state.home = false
       const fence = /^\s*```+\s*([\w+#.-]*)/.exec(text)
       let tone: LogTone = "text"
       let lang = ""
@@ -319,7 +348,7 @@ export function createTui(
           tone = "muted"
         }
       }
-      state.log.push({ text, diff, prefix, tone, lang })
+      state.log.push({ text, diff, prefix, role, tone, lang })
     }
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
     schedule()
@@ -428,6 +457,27 @@ export function createTui(
     return `${style}${padded}${RESET}${BG(state.theme.barBg)}${FG(state.theme.barText)}│${RESET}${main}`
   }
 
+  const launchpadLines = (width: number): string[] => {
+    const s = state.status
+    const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : "기본 모델"
+    const agent = s.agent ?? "기본 에이전트"
+    const session = s.sessionId ?? "시작 중"
+    const cwd = compactPath(s.cwd || process.cwd())
+    const recent = state.recent
+      .filter((item) => !item.current)
+      .slice(0, 2)
+      .map((item) => item.label)
+    const lines = [
+      " croakcode",
+      ` 모델 ${model} · 에이전트 ${agent}`,
+      ` 세션 ${session}`,
+      ` 작업 ${cwd}`,
+      ` 최근 ${recent.length > 0 ? recent.join(" · ") : "없음 — /sessions"}`,
+      " ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송",
+    ]
+    return lines.map((line) => truncate(line, width))
+  }
+
   const draw = () => {
     if (state.closed || state.suspended) return
     const { width, height } = state
@@ -440,7 +490,17 @@ export function createTui(
     const s = state.status
     const modelRaw = s.model ? ` · ${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : ""
     const leftRaw = ` ${s.name}${modelRaw}`
-    const actRaw = s.activity === "busy" ? "● busy" : "○ idle"
+    const elapsed = state.busyStartedAt > 0 ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000)) : 0
+    const busyFrame = BUSY_FRAMES[Math.floor(Date.now() / 120) % BUSY_FRAMES.length] as string
+    const phase =
+      s.phase === "responding"
+        ? "응답 중"
+        : s.phase === "tool"
+          ? "도구 실행 중"
+          : elapsed >= 2
+            ? "생각 중"
+            : "요청 중"
+    const actRaw = s.activity === "busy" ? `${busyFrame} ${phase}${elapsed > 0 ? ` ${elapsed}s` : ""}` : "○ idle"
     const todoRaw = s.todos && s.todos.total > 0 ? ` · ${s.todos.done}/${s.todos.total} todos` : ""
     const restRaw = ` · ${s.peers} peers · ${s.inbound}${todoRaw} `
     const rightRaw = `${actRaw}${restRaw}`
@@ -502,31 +562,53 @@ export function createTui(
       rows.push(`${DIM}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
     } else {
       const mentionRows = state.mention?.items.length ?? 0
-      const bodyHeight = Math.max(0, height - 3 - mentionRows)
-      const maxScroll = Math.max(0, state.log.length - bodyHeight)
-      state.logScroll = clamp(state.logScroll, 0, maxScroll)
-      const end = state.log.length - state.logScroll
-      const start = Math.max(0, end - bodyHeight)
-      const visible = state.log.slice(start, end)
-      for (let i = 0; i < bodyHeight; i++) {
-        const line = visible[i]
-        rows.push(
-          renderLine(
-            line?.text ?? "",
-            mainWidth,
-            state.color,
-            line?.diff ?? false,
-            state.theme,
-            line?.prefix,
-            line?.tone,
-            line?.lang,
-          ),
-        )
+      const slashRows = state.slash?.items.length ?? 0
+      const bodyHeight = Math.max(0, height - 3 - mentionRows - slashRows)
+      const homeLines =
+        state.home && state.log.every((line) => line.text.startsWith("세션 시작:"))
+          ? launchpadLines(mainWidth)
+          : []
+      if (homeLines.length > 0) {
+        for (let i = 0; i < bodyHeight; i++) rows.push(homeLines[i] ?? "")
+      } else {
+        const maxScroll = Math.max(0, state.log.length - bodyHeight)
+        state.logScroll = clamp(state.logScroll, 0, maxScroll)
+        const end = state.log.length - state.logScroll
+        const start = Math.max(0, end - bodyHeight)
+        const visible = state.log.slice(start, end)
+        for (let i = 0; i < bodyHeight; i++) {
+          const line = visible[i]
+          rows.push(
+            renderLine(
+              line?.text ?? "",
+              mainWidth,
+              state.color,
+              line?.diff ?? false,
+              state.theme,
+              line?.prefix,
+              line?.tone,
+              line?.lang,
+              line?.role,
+            ),
+          )
+        }
       }
       if (state.mention) {
         for (let i = 0; i < state.mention.items.length; i++) {
           const text = truncate(` ${i === state.mention.selected ? ">" : " "} @${state.mention.items[i]}`, mainWidth)
           rows.push(state.color && i === state.mention.selected ? `${REVERSE}${text}${RESET}` : text)
+        }
+      }
+      if (state.slash) {
+        const last = Math.max(0, state.slash.items.length - 1)
+        state.slash.selected = clamp(state.slash.selected, 0, last)
+        for (let i = 0; i < state.slash.items.length; i++) {
+          const item = state.slash.items[i] as { name: string; summary: string }
+          const text = truncate(
+            ` ${i === state.slash.selected ? ">" : " "} /${item.name} — ${item.summary}`,
+            mainWidth,
+          )
+          rows.push(state.color && i === state.slash.selected ? `${REVERSE}${text}${RESET}` : text)
         }
       }
       const promptText = "> "
@@ -536,9 +618,15 @@ export function createTui(
       rows.push(`${prompt}${input}`)
       const attached = state.session?.attachments().length ?? 0
       const attachRaw = attached > 0 ? ` · 이미지 ${attached}` : ""
-      rows.push(
-        `${DIM}${truncate(` Enter 전송${attachRaw} · /help · PgUp/PgDn·휠 스크롤 · ${keybinds.sidebar_toggle} 사이드바 · Ctrl+V 이미지 · Ctrl+S/P stash · Ctrl+C`, mainWidth)}${RESET}`,
-      )
+      const scrollHint = state.logScroll > 0 ? `↓ 새 메시지 ${state.logScroll} · End 최신 · ` : ""
+      const baseHint = state.slash
+        ? "↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기"
+        : state.mention
+          ? "↑/↓ 선택 · Tab 삽입 · Esc 닫기"
+          : s.activity === "busy"
+            ? `Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`
+            : `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`
+      rows.push(`${DIM}${truncate(` ${scrollHint}${baseHint}`, mainWidth)}${RESET}`)
       if (state.sidebar) {
         const lines = sidebarLines()
         const contentRows = Math.max(0, height - 2)
@@ -675,6 +763,7 @@ export function createTui(
   ) => {
     state.dialog = { title, items, selected, note, onSelect, onCancel, quick }
     state.mention = null
+    state.slash = null
     schedule()
   }
 
@@ -1019,6 +1108,8 @@ export function createTui(
     }
     schedule()
     if (!line.trim() || !state.session) return
+    state.home = false
+    state.slash = null
     // 목록만 보여 주는 슬래시 명령은 TUI 대화상자로 연다.
     const command = line.trim()
     if (command === "/agents") {
@@ -1169,7 +1260,13 @@ export function createTui(
         })
       return
     }
-    void state.session.handleLine(expandMentions(line))
+    const prompt = expandMentions(line)
+    // 제출한 프롬프트를 로그에 남겨 입력줄이 비워진 뒤에도 확인할 수 있게 한다.
+    // 첨부로 확장한 파일 본문은 로그에 남기지 않고 사용자가 입력한 원문만 남긴다.
+    if (!command.startsWith("/")) {
+      for (const entry of line.split("\n")) addLog(`(사용자) ${entry}`)
+    }
+    void state.session.handleLine(prompt)
   }
 
   let mentionCache: { root: string; at: number; files: string[] } | null = null
@@ -1212,10 +1309,59 @@ export function createTui(
     state.mention = items.length > 0 ? { start: at, query, selected: 0, items } : null
   }
 
+  /** 입력줄이 `/명령` 한 토큰일 때 인라인 메뉴 후보를 갱신한다. */
+  const refreshSlash = () => {
+    const before = state.input.slice(0, state.cursor)
+    if (!before.startsWith("/") || /\s/.test(before)) {
+      state.slash = null
+      return
+    }
+    const query = before.slice(1).toLowerCase()
+    // 접두사만 맞춘다. 부분 문자열까지 맞추면 `/ls` 같은 실제 명령이
+    // `/skills` 로 바뀌어 Enter 가 가로채는 사고가 난다.
+    const items = PALETTE.filter((item) => item.name.startsWith(query)).slice(0, 6)
+    state.slash = items.length > 0 ? { query, selected: 0, items } : null
+  }
+
+  const acceptSlash = (run: boolean): boolean => {
+    const slash = state.slash
+    if (!slash || slash.items.length === 0) return false
+    const item = slash.items[clamp(slash.selected, 0, slash.items.length - 1)] as { name: string }
+    setInput(run ? `/${item.name}` : `/${item.name} `, item.name.length + (run ? 1 : 2))
+    state.slash = null
+    if (run) submit()
+    return true
+  }
+
+  const handleSlashKey = (key: string): boolean => {
+    const slash = state.slash
+    if (!slash) return false
+    if (key === "\x1b[A" || key === "\x10") {
+      slash.selected = (slash.selected - 1 + slash.items.length) % slash.items.length
+      schedule()
+      return true
+    }
+    if (key === "\x1b[B" || key === "\x0e") {
+      slash.selected = (slash.selected + 1) % slash.items.length
+      schedule()
+      return true
+    }
+    if (key === "\t") return acceptSlash(false)
+    if (key === "\r" || key === "\n") return acceptSlash(true)
+    if (key === "\x1b") {
+      state.slash = null
+      schedule()
+      return true
+    }
+    return false
+  }
+
   const setInput = (value: string, cursor: number) => {
     state.input = value
+    if (value.length > 0) state.home = false
     state.cursor = clamp(cursor, 0, value.length)
     refreshMention()
+    refreshSlash()
   }
 
   const acceptMention = (): boolean => {
@@ -1328,6 +1474,13 @@ export function createTui(
     state.viewer = { title: `Stash (${state.stash.length})`, lines, scroll: 0, diff: false }
   }
 
+  /** 진행 중 요청을 중단한다. 원격 어댑터처럼 abort 가 없는 세션은 건드리지 않는다. */
+  const abortRequest = (): boolean => {
+    const session = state.session
+    if (!session || typeof session.abort !== "function") return false
+    return session.abort()
+  }
+
   const runEditAction = (action: KeybindAction): void => {
     switch (action) {
       case "app_exit":
@@ -1336,6 +1489,9 @@ export function createTui(
         return
       case "input_submit":
         submit()
+        return
+      case "session_abort":
+        if (abortRequest()) addLog("(중단) 진행 중인 요청을 취소했다.")
         return
       case "input_backspace":
         backspace()
@@ -1361,6 +1517,11 @@ export function createTui(
         setInput(state.input, 0)
         return
       case "input_end":
+        if (state.input.length === 0 && state.logScroll > 0) {
+          state.logScroll = 0
+          schedule()
+          return
+        }
         setInput(state.input, state.input.length)
         return
       case "input_clear_after":
@@ -1440,8 +1601,18 @@ export function createTui(
     return true
   }
 
-  // 부분 이스케이프 시퀀스 버퍼
+  // 부분 이스케이프 시퀀스 버퍼. ESC 한 번은 잠깐 기다렸다가 확정한다.
   let pending = ""
+  let pendingFlush: ReturnType<typeof setTimeout> | null = null
+  const queuePendingFlush = () => {
+    if (pendingFlush) clearTimeout(pendingFlush)
+    pendingFlush = setTimeout(() => {
+      pendingFlush = null
+      if (!pending) return
+      onData(Buffer.alloc(0), true)
+    }, 25)
+    if (pendingFlush.unref) pendingFlush.unref()
+  }
   const ESC_RE = /\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])/
 
   const handleMouse = (sequence: string): boolean => {
@@ -1653,6 +1824,10 @@ export function createTui(
 
   const handleWhichKeyKey = (sequence: string) => {
     if (!state.whichKey) return
+    if (sequence === "?") {
+      state.whichKey = null
+      return
+    }
     const action = matchAction(keyFromSequence(sequence), keybinds, WHICH_KEY_ACTIONS)
     switch (action) {
       case "which_key_toggle":
@@ -1717,8 +1892,12 @@ export function createTui(
     schedule()
   }
 
-  const onData = (chunk: Buffer) => {
+  const onData = (chunk: Buffer, final = false) => {
     if (state.closed) return
+    if (pendingFlush) {
+      clearTimeout(pendingFlush)
+      pendingFlush = null
+    }
     let text = pending + chunk.toString("utf8")
     pending = ""
     if (state.dialog) {
@@ -1746,13 +1925,33 @@ export function createTui(
         schedule()
         break
       }
+      if (text === "\x1b" && final) {
+        if (state.slash) {
+          state.slash = null
+          schedule()
+          break
+        }
+        const action = matchAction(keyFromSequence("\x1b"), keybinds, EDITOR_ACTIONS)
+        if (action === "session_abort" && abortRequest()) {
+          addLog("(중단) 진행 중인 요청을 취소했다.")
+        }
+        text = ""
+        break
+      }
       if (text[0] === "\x1b" && incompleteEscape(text)) {
+        // 타임아웃으로 확정된 불완전 시퀀스는 버린다. 다시 예약하면 25ms마다
+        // 같은 시퀀스를 재처리하는 루프가 된다.
+        if (final) {
+          text = ""
+          break
+        }
         pending = text
+        queuePendingFlush()
         break
       }
       const m = ESC_RE.exec(text)
       if (m && m.index === 0) {
-        if (!handleMentionKey(m[0])) handleEditKey(m[0])
+        if (!handleSlashKey(m[0]) && !handleMentionKey(m[0])) handleEditKey(m[0])
         text = text.slice(m[0].length)
         continue
       }
@@ -1760,6 +1959,7 @@ export function createTui(
       if (text[0] === "\x1b") {
         if (text.length === 1) {
           pending = text // 다음 청크를 기다린다
+          queuePendingFlush()
           break
         }
         // ESC + 일반 문자는 Alt 조합으로 처리한다.
@@ -1775,8 +1975,14 @@ export function createTui(
       }
       const ch = text[0] as string
       text = text.slice(1)
+      if (handleSlashKey(ch)) continue
       if (handleMentionKey(ch)) continue
       if (handleEditKey(ch)) continue
+      if (ch === "?" && state.input.length === 0 && !state.mention && !state.slash) {
+        state.whichKey = { scroll: 0 }
+        schedule()
+        continue
+      }
       if (ch >= " " || ch === "\t") insert(ch)
     }
     schedule()
@@ -1789,13 +1995,16 @@ export function createTui(
   }
 
   let refresh: ReturnType<typeof setInterval> | null = null
+  let spinner: ReturnType<typeof setInterval> | null = null
   const close = () => {
     if (state.closed) return
     state.closed = true
     void plugins?.dispose?.()
     cancelApprovals()
     if (frame) clearTimeout(frame)
+    if (pendingFlush) clearTimeout(pendingFlush)
     if (refresh) clearInterval(refresh)
+    if (spinner) clearInterval(spinner)
     stdin.off("data", onData)
     stdout.off("resize", onResize)
     if (stdin.isTTY) stdin.setRawMode(false)
@@ -1811,7 +2020,15 @@ export function createTui(
       for (const line of text.split("\n")) addLog(line, true)
     },
     setStatus(patch: Partial<Status>) {
+      const wasBusy = state.status.activity === "busy"
       Object.assign(state.status, patch)
+      if (patch.activity === "busy" && !wasBusy) {
+        state.busyStartedAt = Date.now()
+        state.home = false
+      } else if (patch.activity === "idle") {
+        state.busyStartedAt = 0
+        state.status.phase = undefined
+      }
       schedule()
     },
     setStatusProvider(fn: () => Partial<Status>) {
@@ -1824,6 +2041,9 @@ export function createTui(
     approve,
     start(session: Session) {
       state.session = session
+      // 이어가는 세션과 원격 어댑터(choices 없음)에는 시작 안내를 띄우지 않는다.
+      if ((session.tuiState?.().messages.length ?? 0) > 0) state.home = false
+      if (typeof session.choices !== "function") state.home = false
       // TUI 플러그인 api.state/api.client 가 현재 세션을 읽도록 연결한다.
       options.plugins?.bindState({
         sessionID: session.id,
@@ -1860,6 +2080,22 @@ export function createTui(
         schedule()
       }, 2000)
       if (refresh.unref) refresh.unref()
+      if (state.home && typeof session.choices === "function") {
+        void session
+          .choices("sessions")
+          .then((choices) => {
+            state.recent = choices.items.slice(0, 3)
+            schedule()
+          })
+          .catch(() => {
+            // 최근 세션을 읽지 못해도 런치패드는 나머지 정보로 그린다.
+          })
+      }
+      // busy 동안에만 상태줄 스피너를 다시 그린다. 유휴 시에는 타이머가 깨어나지 않는다.
+      spinner = setInterval(() => {
+        if (state.status.activity === "busy") schedule()
+      }, 120)
+      if (spinner.unref) spinner.unref()
       draw()
     },
     close,
@@ -1951,10 +2187,21 @@ function renderLine(
   prefix = "",
   tone: LogTone = "text",
   lang = "",
+  role?: LogRole,
 ): string {
   const prefixWidth = displayWidth(prefix)
   const text = truncate(line, Math.max(0, width - prefixWidth))
-  const styledPrefix = color && prefix ? `${DIM}${prefix}${RESET}` : prefix
+  const prefixColor =
+    role === "user"
+      ? theme.prompt
+      : role === "assistant"
+        ? theme.title
+        : role === "tool"
+          ? theme.diffHunk
+          : role === "error"
+            ? theme.diffDel
+            : theme.diffMeta
+  const styledPrefix = color && prefix ? `${FG(prefixColor)}${prefix}${RESET}` : prefix
   if (diff) {
     const code = diffColor(line, color, theme)
     return `${styledPrefix}${code ? `${code}${text}${RESET}` : text}`

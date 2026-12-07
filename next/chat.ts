@@ -447,6 +447,9 @@ export async function completion(
   return { text: result.text, reasoning: result.reasoning, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
 }
 
+/** TUI 상태줄에 보여 줄 한 턴의 진행 단계. */
+export type ChatPhase = "requesting" | "responding" | "tool"
+
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
 export async function chatTurn(
   gate: ReturnType<typeof openGate>,
@@ -460,6 +463,7 @@ export async function chatTurn(
   plugin?: ChatPluginContext,
   parallel?: (call: Call) => boolean,
   signal?: AbortSignal,
+  onPhase?: (phase: ChatPhase) => void,
 ): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null }> {
   const history = [...messages]
   let reasoningText = ""
@@ -494,10 +498,12 @@ export async function chatTurn(
   }
   for (let round = 0; round < maxRounds; round++) {
     throwIfAborted()
+    onPhase?.("requesting")
     const messageID = `msg_${randomUUID()}`
     const created = Date.now()
     let stepStarted = false
     const onFirst = () => {
+      onPhase?.("responding")
       if (!plugin || stepStarted) return
       stepStarted = true
       void emit({
@@ -579,6 +585,7 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage }
+    onPhase?.("tool")
     const parallelCalls =
       parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
         ? result.calls

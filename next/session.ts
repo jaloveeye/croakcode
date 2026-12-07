@@ -3220,6 +3220,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     activeAbort = controller
     inbox.setStatus("busy")
     syncStatus("busy")
+    options.tui?.setStatus({ phase: "requesting" })
     try {
       const useModel = model ?? activeModel
       // 다른 모델로 보내는 요청에는 현재 모델의 추론 수준을 붙이지 않는다.
@@ -3251,6 +3252,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         pluginContext(activeAgent),
         (call) => call.function.name === "task",
         controller.signal,
+        (phase) => options.tui?.setStatus({ phase }),
       )
       if (result.usage) {
         lastUsage = result.usage

@@ -14,6 +14,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 type FakeSession = Session & {
   lines: string[]
   interrupts: number
+  aborts: number
   cycles: Array<1 | -1>
   switched: string[]
   images: Array<{ mime: string; data: string; size: number; filename?: string }>
@@ -30,6 +31,7 @@ function fakeSession(): FakeSession {
     cycles: [] as Array<1 | -1>,
     switched: [] as string[],
     interrupts: 0,
+    aborts: 0,
     choiceSets: {} as Partial<Record<SessionChoiceKind, SessionChoices>>,
     reverted: [] as number[],
     handleLine(line: string) {
@@ -76,6 +78,9 @@ function fakeSession(): FakeSession {
       s.interrupts += 1
       return Promise.resolve()
     },
+    abort() {
+      s.aborts += 1
+    },
     cycleAgent(direction: 1 | -1 = 1) {
       s.cycles.push(direction)
     },
@@ -111,6 +116,11 @@ function harness(
     width?: number
     height?: number
     cwd?: string
+    launchpad?: boolean
+    model?: string
+    agent?: string
+    sessionId?: string
+    remote?: boolean
   } = {},
 ): Harness {
   const stdin = new PassThrough()
@@ -123,7 +133,16 @@ function harness(
   const tui = createTui(
     stdin as unknown as NodeJS.ReadStream,
     out as unknown as NodeJS.WriteStream,
-    { name: "t1", inbound: "hold", activity: "idle", peers: 1, cwd: options.cwd },
+    {
+      name: "t1",
+      inbound: "hold",
+      activity: "idle",
+      peers: 1,
+      cwd: options.cwd,
+      model: options.model,
+      agent: options.agent,
+      sessionId: options.sessionId,
+    },
     {
       stashFile,
       readClipboard: options.readClipboard,
@@ -132,9 +151,14 @@ function harness(
       color: options.color,
       config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
       plugins: options.plugins,
+      launchpad: options.launchpad ?? false,
     },
   )
   const session = fakeSession()
+  if (options.remote) {
+    delete (session as { choices?: unknown }).choices
+    delete (session as { tuiState?: unknown }).tuiState
+  }
   Object.assign(session.choiceSets, options.choices ?? {})
   tui.start(session)
   return {
@@ -170,6 +194,13 @@ describe("tui 입력 편집", () => {
     expect(open.session.lines).toEqual(["hello"])
   })
 
+  test("제출한 프롬프트를 로그에 남긴다", async () => {
+    open = harness()
+    open.send("hello\r")
+    await sleep(30)
+    expect(open.frame()).toContain("(사용자) hello")
+  })
+
   test("@ 파일 멘션은 후보를 보여주고 Tab 으로 경로를 삽입한다", async () => {
     open = harness({ listFiles: () => ["README.md", "src/app.ts", "src/index.ts"] })
     open.send("@in")
@@ -196,6 +227,8 @@ describe("tui 입력 편집", () => {
       expect(sent).toContain('<file path="note.ts">')
       expect(sent).toContain("export const answer = 42")
       expect(sent).toContain("</file>")
+      expect(open.screen()).toContain("(사용자) @note.ts 이 파일을 봐")
+      expect(open.screen()).not.toContain("export const answer = 42")
     } finally {
       rmSync(cwd, { recursive: true, force: true })
     }
@@ -501,7 +534,8 @@ describe("tui 상태/뷰어", () => {
     })
     await sleep(30)
     const screen = open.screen()
-    expect(screen).toContain("busy")
+    expect(screen).toContain("요청 중")
+    expect(screen).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] 요청 중/)
     expect(screen).toContain("3 peers")
     expect(screen).toContain("accept")
     expect(screen).toContain("1/3 todos")
@@ -1507,5 +1541,122 @@ describe("tui 플러그인", () => {
     expect(bound?.sessionID).toBe(opened.session.id)
     expect(bound?.status?.()).toBe("idle")
     expect(bound?.messages?.()).toEqual([])
+  })
+})
+
+describe("tui P0 orientation", () => {
+  test("런치패드는 모델·에이전트·최근 세션과 단축키를 보여 준다", async () => {
+    open = harness({
+      launchpad: true,
+      width: 80,
+      height: 14,
+      model: "croak-small",
+      agent: "reviewer",
+      sessionId: "ses_home",
+      choices: {
+        sessions: {
+          items: [
+            { label: "최근 작업 A", value: "ses_a" },
+            { label: "최근 작업 B", value: "ses_b" },
+          ],
+        },
+      },
+    })
+    await sleep(40)
+    const screen = open.frame()
+    expect(screen).toContain(" croakcode")
+    expect(screen).toContain("모델 croak-small · 에이전트 reviewer")
+    expect(screen).toContain("세션 ses_home")
+    expect(screen).toContain("최근 작업 A · 최근 작업 B")
+    expect(screen).toContain("? 단축키 · / 명령 · @ 파일")
+    open.send("h")
+    await sleep(30)
+    expect(open.frame()).not.toContain(" croakcode")
+  })
+
+  test("세션 시작 로그만 있으면 런치패드를 유지하고 다른 로그가 오면 숨긴다", async () => {
+    open = harness({ launchpad: true, width: 80, height: 14 })
+    open.tui.writeLine("세션 시작: t1 (ses_home) 수신 규칙: hold 에이전트: croak")
+    await sleep(30)
+    expect(open.frame()).toContain(" croakcode")
+    open.tui.writeLine("(시스템) 알림")
+    await sleep(30)
+    expect(open.frame()).not.toContain(" croakcode")
+    expect(open.frame()).toContain("(시스템) 알림")
+  })
+
+  test("/ 입력은 인라인 명령 메뉴를 열고 Tab·Enter 로 실행한다", async () => {
+    open = harness()
+    open.send("/mod")
+    await sleep(30)
+    expect(open.frame()).toContain("/model")
+    expect(open.frame()).toContain("모델과 추론 수준을 고른다")
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("> /model ")
+    open.send("\r")
+    await sleep(40)
+    expect(open.frame()).toContain("모델")
+    expect(open.session.lines).toEqual([])
+  })
+
+  test("상태줄은 busy 단계에 따라 요청·응답·도구 문구를 바꾼다", async () => {
+    open = harness()
+    open.tui.setStatus({ activity: "busy", phase: "requesting" })
+    await sleep(30)
+    expect(open.frame()).toContain("요청 중")
+    open.tui.setStatus({ phase: "responding" })
+    await sleep(30)
+    expect(open.frame()).toContain("응답 중")
+    open.tui.setStatus({ phase: "tool" })
+    await sleep(30)
+    expect(open.frame()).toContain("도구 실행 중")
+    open.tui.setStatus({ activity: "idle" })
+    await sleep(30)
+    expect(open.frame()).not.toContain("도구 실행 중")
+  })
+
+  test("abort 가 없는 원격 세션에서 Esc 를 눌러도 예외 없이 무시한다", async () => {
+    open = harness({ remote: true })
+    open.tui.setStatus({ activity: "busy" })
+    open.send("\x1b")
+    await sleep(60)
+    expect(open.frame()).not.toContain("진행 중인 요청을 취소했다")
+  })
+
+  test("choices/tuiState 가 없는 원격 세션에서도 시작 안내가 예외를 내지 않는다", () => {
+    expect(() => {
+      open = harness({ remote: true, launchpad: true })
+    }).not.toThrow()
+    expect(open.frame()).not.toContain(" 최근 ")
+  })
+
+  test("슬래시 메뉴는 접두사만 맞추고 /ls 같은 실제 명령을 가로채지 않는다", async () => {
+    open = harness()
+    open.send("/ls")
+    await sleep(30)
+    expect(open.frame()).not.toContain("/skills")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/ls"])
+  })
+
+  test("busy 중 Esc 는 요청을 중단한다", async () => {
+    open = harness()
+    open.tui.setStatus({ activity: "busy" })
+    open.send("\x1b")
+    await sleep(60)
+    expect(open.session.aborts).toBe(1)
+  })
+
+  test("입력이 비었을 때 Esc 는 슬래시 메뉴만 닫고 요청은 중단하지 않는다", async () => {
+    open = harness()
+    open.send("/mod")
+    await sleep(30)
+    expect(open.frame()).toContain("/model")
+    open.send("\x1b")
+    await sleep(60)
+    expect(open.frame()).not.toContain("/model")
+    expect(open.session.aborts).toBe(0)
   })
 })

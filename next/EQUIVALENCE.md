@@ -302,7 +302,9 @@ rename으로 원자적으로 쓴다.
 
 | 기존 croakcode TUI | `next/` TUI | 상태 |
 |---|---|---|
-| 풀스크린 대화 UI | 자체 풀스크린(상태줄·로그·입력줄) | △ 단순 |
+| 풀스크린 대화 UI | 자체 풀스크린(상태줄·런치패드·로그·입력줄) | △ 단순 |
+| 시작 안내(런치패드) | 새 로컬 세션에서 모델·에이전트·세션 id·작업 디렉터리·최근 세션 2개·`?`/`/`/`@`/`!` 힌트를 보여 주고, 첫 입력·제출·다른 로그·busy 전환 시 사라진다(세션 시작 로그만 있으면 유지). 이어가는 세션과 `choices`가 없는 원격 attach에는 표시하지 않으며 `--no-launchpad`/`launchpad:false`로 끈다 | △ 최근 세션 선택·이어가기 없음 |
+| 진행/중단 표시 | busy 상태줄에 요청 중·응답 중·도구 실행 중과 경과 초를 표시하고 120ms 스피너로 갱신한다. `chatTurn` 단계 콜백을 세션이 TUI로 전달하며 Esc(`session_abort`, 기본 escape)는 진행 중 요청만 중단한다 | △ 도구별 세부 진행률 없음 |
 | 마크다운/구문 강조 | 여러 줄 응답을 줄 단위로 나누고 제목·굵게·인라인 코드·링크·인용·목록·구분선과 표를 렌더링한다. 표는 셀을 `│`로 잇고 구분선 다음 행을 헤더로 강조하며 `─` 구분선을 남긴다. 코드 펜스는 마크다운 기호를 보존하고 키워드·문자열·숫자·주석을 정규식으로 강조한다 | △ 중첩 목록·언어별 정밀 구문 강조 없음 |
 | 목록 대화상자 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions`·`/status` 입력 시 현재 항목과 설명을 목록으로 보여 주고 ↑/↓·j/k·PageUp/PageDown·휠·Enter·Esc로 고른다. 선택은 역할/모델 적용, 스킬 입력 삽입, MCP 재연결, 테마 즉시 적용으로 이어진다. `/providers`는 자격 증명 상태를 보여 주고 게이트 선택 시 `/login`을 실행하며, `/sessions`는 저장 세션을 읽기 전용 타임라인 뷰어로, `/status`는 세션·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette`·Ctrl+G는 주요 명령을 골라 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 승인 대화상자에서 한 번 허용/세션 전체 허용/프로젝트 전체 허용/워크스페이스 전체 허용/모든 프로젝트에서 항상 허용/거부를 고르며 기본 선택은 거부다. 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다. `/projects`는 프로젝트 선택 대화상자로 새 세션을 열고, `/fork [메시지 번호]`는 현재 이력을 그 지점까지 새 세션 id로 복제해 TUI/REPL 호스트를 다시 띄우며, `/revert`는 사용자 턴 목록에서 고른 턴 이후를 되돌린다 | △ 공급자 전환(로그인만) 없음 |
 | 메시지 복사 액션 | `/copy`(기본 전체)·`/copy last`(마지막 assistant)·`/copy all`로 본문을 클립보드에 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다. 세션은 마크다운 헤더·메시지 순번·도구 호출을 포함한 트랜스크립트와 `lastAssistantText()`를 공급하며, 비TUI `/copy`는 같은 본문을 출력한다. 메시지 되돌리기는 `/revert` 대화상자를 쓴다 | △ |
@@ -313,12 +315,12 @@ rename으로 원자적으로 쓴다.
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
 | `$EDITOR` | Ctrl+X(설정 가능)로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 되돌린다. 실행 중 화면·raw 입력을 해제하고 종료 후 복구한다 | ✅ |
 | 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫는다. 세션 id·모델/수준·에이전트·수신 규칙·피어·thinking, 작업 디렉터리, 마지막 턴 토큰/맥락 비율·세션 누적 비용(USD), MCP 서버 상태, 연결된 LSP 서버 목록, 할 일, 도구가 고친 파일의 누적 추가/삭제 줄 수를 보여주고 상태 변경을 즉시 반영한다. 왼쪽 패널 위 휠로 사이드바를 스크롤한다 | ✅ |
-| which-key | Ctrl+Alt+K(설정 가능)로 모든 키바인드와 설명을 전체화면 패널에 표시. ↑/↓·j/k·PgUp/PgDn 스크롤, q/esc/토글 키로 닫기 | ✅ |
+| which-key | `?`(빈 입력) 또는 Ctrl+Alt+K(설정 가능)로 모든 키바인드와 설명을 전체화면 패널에 표시. ↑/↓·j/k·PgUp/PgDn 스크롤, `?`/q/esc/토글 키로 닫기 | ✅ |
 | diff 뷰어 | `/diff [--staged] [경로...]` — git diff를 전체화면 뷰어로 열고 추가/삭제/헌크 줄에 색상 적용 | △ |
 | 편집 컨텍스트 | `write`·`edit`·`apply_patch` 결과에 파일 경로·요약과 바뀐 줄 앞뒤 3줄 unified diff(최대 120줄/64KiB)를 붙이고 TUI에 추가/삭제 색상으로 표시 | △ |
 | 프롬프트 stash | Ctrl+S 보관·Ctrl+P 복원·Ctrl+O 목록(JSONL, 최대 50개, 재시작 유지) | △ |
 | 이미지 첨부/붙여넣기, 클립보드 | `/image <경로>\|list\|clear`, Ctrl+V 클립보드(png/jpeg/gif/webp, 5MiB, 메시지당 4개) — 다음 메시지에 `image_url` 파트로 전송 | △ |
-| 테마/키바인드 설정 | `tui.json`(기본: `~/.local/share/croakcode-next/tui.json`, `CROAKCODE_TUI_CONFIG`로 변경) — 9개 내장 테마, `colors` 토큰 override, 동작별 `keybinds` 교체, `agentCycle` on/off, JSON 주석 허용. `themes/*.json`은 업스트림 `defs`+`theme` 형식과 dark/light 변형을 읽고 내장 테마를 덮어쓴다 | ✅ |
+| 테마/키바인드 설정 | `tui.json`(기본: `~/.local/share/croakcode-next/tui.json`, `CROAKCODE_TUI_CONFIG`로 변경) — 9개 내장 테마, `colors` 토큰 override, 동작별 `keybinds` 교체, `agentCycle`·`launchpad` on/off, JSON 주석 허용. `themes/*.json`은 업스트림 `defs`+`theme` 형식과 dark/light 변형을 읽고 내장 테마를 덮어쓴다 | ✅ |
 | TUI 플러그인 | 전역·프로젝트 `tui.json(c)` `plugin` 배열을 import해 `tui(api, options)`를 호출하고 `keymap.registerLayer({commands})`의 `slashName` 슬래시 명령과 `slots.register`를 수집하고 `sidebar_content` 텍스트를 사이드바에 렌더한다(프롬프트/footer 슬롯은 등록만, 슬롯은 세션마다 한 번 평가). 세션이 직접 처리하는 이름은 플러그인 명령보다 세션을 우선한다. `api.kv`(id별 JSON), `api.event.on`(타입/`*`), `api.state`(업스트림 TUI Message 모양의 메시지·Part·상태·todo·diff·permission·question·lsp·mcp), `api.client.session`(`children`/`abort`/`prompt(Async)`), `api.route`(current 세션 바인딩·register/navigate), `api.lifecycle.signal`·`onDispose`, `api.ui.dialog` no-op을 제공하고 세션 idle/busy·오류·idle/deleted·메시지 이벤트를 전달한다. 프로젝트 플러그인은 `CROAKCODE_TRUST_PROJECT_PLUGINS=1` 옵트인, id 중복은 한 번만, 오류는 로그로 격리한다(`next/tui-plugins.ts`, `next/tui.ts`, `next/session.ts`, `next/cli.ts`) | △ JSX 슬롯·프롬프트/footer 렌더·커스텀 라우트 화면·플러그인 명령의 JSX 다이얼로그 렌더 미지원(dialog API는 no-op), attach 원격 세션 이벤트 전달 없음 |
 | 마우스/로그 스크롤 | 마우스 캡처(SGR), 휠·PgUp/PgDn로 로그와 뷰어 스크롤, 새 로그가 와도 보던 위치 유지. 왼쪽 버튼 드래그로 화면 텍스트를 선택하면 반전 표시 후 클립보드로 복사한다(OSC 52 + pbcopy/clip/wl-copy/xclip/xsel). `mouse: false` 또는 `CROAKCODE_DISABLE_MOUSE`로 해제 | ✅ |
 | 세션 공유 명령 | `/share`·`/unshare` 슬래시 명령과 `session_share`/`session_unshare` 키바인드(기본 `none`). 업스트림 croakcode와 같이 외부 업로드는 거부 | ✅ |
@@ -505,7 +507,8 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 5. **TUI 동등**: 모델/에이전트 전환, 상태줄 모델·수준 표시, 압축, undo/redo, 공유(외부 업로드 거부)/export 완료.
    `/diff` 뷰어, 프롬프트 stash(Ctrl+S/P/O), 이미지 첨부(`/image`, Ctrl+V), 편집 도구 diff 컨텍스트,
    `tui.json` 테마/키바인드 설정, `themes/*.json` 사용자 테마(업스트림 `defs`+`theme` 형식),
-   마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`),
+   마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(`?`/Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`),
+   런치패드 시작 안내, busy 요청/응답/도구 단계·Esc 중단, 인라인 `/` 명령 메뉴,
    사이드바(Ctrl+B)·Context(토큰/맥락 비율·누적 비용)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤, 마우스 드래그 선택/복사, 메시지 복사(`/copy`·키바인드)까지 완료.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/

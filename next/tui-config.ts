@@ -186,6 +186,7 @@ export function resolveTheme(
 const KEYBIND_DEFINITIONS = {
   app_exit: { default: "ctrl+c", description: "세션을 중단하고 TUI를 닫는다" },
   input_submit: { default: "enter", description: "입력한 줄을 보낸다" },
+  session_abort: { default: "escape", description: "진행 중인 모델 요청을 중단하고 세션은 유지한다" },
   input_backspace: { default: "backspace", description: "커서 앞 글자를 지운다" },
   input_delete: { default: "delete", description: "커서 뒤 글자를 지운다" },
   input_delete_or_exit: { default: "ctrl+d", description: "커서 뒤 글자를 지우고, 빈 입력이면 종료한다" },
@@ -273,10 +274,20 @@ export type TuiConfig = {
   mouse?: boolean
   /** Tab 등 `agent_cycle` 키로 역할을 바꿀지 여부(기본 true). */
   agentCycle?: boolean
+  /** 빈 세션에서 시작 안내(런치패드)를 보여 줄지 여부(기본 true). */
+  launchpad?: boolean
 }
 
 export function defaultTuiConfig(): TuiConfig {
-  return { theme: "opencode", mode: "dark", keybinds: defaultKeybinds(), themes: {}, mouse: true, agentCycle: true }
+  return {
+    theme: "opencode",
+    mode: "dark",
+    keybinds: defaultKeybinds(),
+    themes: {},
+    mouse: true,
+    agentCycle: true,
+    launchpad: true,
+  }
 }
 
 const KEY_ALIASES: Record<string, string> = {
@@ -453,6 +464,7 @@ export function parseTuiConfig(raw: unknown): TuiConfig {
   if (Object.keys(colors).length > 0) config.colors = { ...config.colors, ...colors }
   if (typeof raw.mouse === "boolean") config.mouse = raw.mouse
   if (typeof raw.agentCycle === "boolean") config.agentCycle = raw.agentCycle
+  if (typeof raw.launchpad === "boolean") config.launchpad = raw.launchpad
 
   if (isRecord(raw.keybinds)) {
     for (const [action, value] of Object.entries(raw.keybinds)) {

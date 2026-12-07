@@ -130,6 +130,7 @@ const USAGE = `사용법: croakcode-next [project] [options]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
     --model <별칭>           게이트 모델 별칭 선택 (기본: croak, 세션 안 /model)
     --tui / --no-tui         전체화면 TUI 강제/해제 (기본: TTY면 TUI)
+    --no-launchpad           빈 세션의 시작 안내를 끈다
     --prompt <문장>          세션을 연 직후 보낼 첫 프롬프트
     --dangerously-skip-permissions
                              도구 승인 질문을 자동 승인한다(question 도구 제외)
@@ -646,6 +647,7 @@ async function commandSession(argv: string[]): Promise<void> {
   let model: string | undefined
   let forceTui = false
   let forceNoTui = false
+  let launchpad = true
   let prompt: string | undefined
   let approveShell = false
   for (let i = 0; i < argv.length; i++) {
@@ -666,6 +668,8 @@ async function commandSession(argv: string[]): Promise<void> {
       forceTui = true
     } else if (arg === "--no-tui") {
       forceNoTui = true
+    } else if (arg === "--no-launchpad") {
+      launchpad = false
     } else if (arg === "--prompt") {
       prompt = argv[i + 1] ?? ""
       if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
@@ -708,6 +712,7 @@ async function commandSession(argv: string[]): Promise<void> {
       approveShell,
       forceTui,
       forceNoTui,
+      launchpad,
     })
     store.setStatus("closed")
   } catch (error) {
@@ -953,6 +958,7 @@ async function commandTuiThread(argv: string[]): Promise<void> {
         "  --session, -s <id>       지정 세션을 이어간다\n" +
         "  --fork                   이어갈 세션을 복제한다\n" +
         "  --tui / --no-tui         전체화면 TUI 강제/해제\n" +
+        "  --no-launchpad           빈 세션의 시작 안내를 끈다\n" +
         "  --dangerously-skip-permissions\n" +
         "                            도구 승인 질문을 자동 승인한다\n",
     )
@@ -967,6 +973,7 @@ async function commandTuiThread(argv: string[]): Promise<void> {
   let fork = false
   let forceTui = false
   let forceNoTui = false
+  let launchpad = true
   let approveShell = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string
@@ -1006,6 +1013,8 @@ async function commandTuiThread(argv: string[]): Promise<void> {
       forceTui = true
     } else if (arg === "--no-tui") {
       forceNoTui = true
+    } else if (arg === "--no-launchpad") {
+      launchpad = false
     } else if (arg === "--dangerously-skip-permissions") {
       approveShell = true
     } else if (arg === "--select-session") {
@@ -1038,6 +1047,7 @@ async function commandTuiThread(argv: string[]): Promise<void> {
     ...(approveShell ? ["--dangerously-skip-permissions"] : []),
     ...(forceTui ? ["--tui"] : []),
     ...(forceNoTui ? ["--no-tui"] : []),
+    ...(launchpad ? [] : ["--no-launchpad"]),
   ]
   if (shouldContinue || sessionId) {
     await commandResume([
@@ -3351,6 +3361,8 @@ type LaunchOptions = {
   onSwitchAway?: () => void
   forceTui: boolean
   forceNoTui: boolean
+  /** 빈 세션 시작 안내를 끈다. */
+  launchpad?: boolean
 }
 
 type LaunchOutcome = { project: string } | { fork: LoadedHistory }
@@ -3432,7 +3444,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
       todos: { done: 0, total: 0 },
       model: options.model ?? DEFAULT_MODEL,
     },
-    { config: loadTuiConfig(), plugins: tuiPlugins },
+    { config: loadTuiConfig(), plugins: tuiPlugins, launchpad: options.launchpad },
   )
   // 상태줄의 피어 수는 주기적으로 레지스트리에서 다시 센다.
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))
@@ -3549,6 +3561,7 @@ async function commandResume(argv: string[]): Promise<void> {
   let model: string | null = null
   let forceTui = false
   let forceNoTui = false
+  let launchpad = true
   let prompt: string | undefined
   let approveShell = false
   for (let i = 0; i < argv.length; i++) {
@@ -3589,6 +3602,8 @@ async function commandResume(argv: string[]): Promise<void> {
       forceTui = true
     } else if (arg === "--no-tui") {
       forceNoTui = true
+    } else if (arg === "--no-launchpad") {
+      launchpad = false
     } else if (arg === "--prompt") {
       prompt = argv[i + 1] ?? ""
       if (!prompt.trim()) fail("usage", "--prompt 뒤에 프롬프트가 필요하다")
@@ -3673,6 +3688,7 @@ async function commandResume(argv: string[]): Promise<void> {
       approveShell,
       forceTui,
       forceNoTui,
+      launchpad,
     })
     store.setStatus("closed")
   } catch (error) {

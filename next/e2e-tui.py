@@ -168,7 +168,7 @@ def main():
         default = Session(bin_path, env, "default", work, args=[])
         time.sleep(1.2)
         default.read(0.3)
-        check("무인자 실행 시 TUI", "default (ses_" in default.screen(), default.screen()[-200:])
+        check("무인자 실행 시 TUI", " croakcode" in default.screen(), default.screen()[-200:])
         default.send("/quit\r")
         default.wait_exit()
 
