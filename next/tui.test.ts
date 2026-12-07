@@ -167,10 +167,12 @@ function harness(
     send: (data: string) => stdin.write(Buffer.from(data, "utf8")),
     // 전체 출력을 이어붙여 렌더 상태를 검사한다(ANSI 포함).
     screen: () => chunks.join(""),
-    // 마지막 프레임만 잘라 스크롤 위치를 검사한다.
+    // 마지막 프레임만 잘라 스크롤 위치를 검사한다. 상태줄만 다시 그린 경우도
+    // 한 프레임으로 보고 이어 붙인다(줄 지우기 이스케이프는 떼어 낸다).
     frame: () => {
       const all = chunks.join("")
-      return all.slice(all.lastIndexOf("\x1b[H\x1b[2J"))
+      const from = all.lastIndexOf("\x1b[H\x1b[2J")
+      return all.slice(from).replace(/\x1b\[2K/g, "")
     },
     dispose: () => {
       tui.close()
@@ -523,7 +525,8 @@ describe("tui 이미지 첨부", () => {
 
 describe("tui 상태/뷰어", () => {
   test("setStatus 가 상태줄에 반영된다", async () => {
-    open = harness()
+    // 넓은 터미널이면 왼쪽 세션 이름+모델, 오른쪽 상태·디렉터리·버전이 모두 보인다.
+    open = harness({ width: 120 })
     open.tui.setStatus({
       activity: "busy",
       peers: 3,
@@ -534,7 +537,6 @@ describe("tui 상태/뷰어", () => {
     })
     await sleep(30)
     const screen = open.screen()
-    expect(screen).toContain("요청 중")
     expect(screen).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] 요청 중/)
     expect(screen).toContain("3 peers")
     expect(screen).toContain("accept")
@@ -762,24 +764,24 @@ describe("tui 사이드바", () => {
     ],
   }
 
-  test("Ctrl+B 로 사이드바를 열어 세션·작업 공간·수정 파일을 보여준다", async () => {
+  test("Ctrl+B 로 사이드바를 열어 기존 croakcode 처럼 구역·에이전트·수정 파일을 보여준다", async () => {
     open = harness({ width: 100, height: 42 })
     open.tui.setStatus(status)
     await sleep(30)
-    expect(open.frame()).not.toContain("Workspace")
+    expect(open.frame()).not.toContain("SESSION")
 
     open.send("\x02") // Ctrl+B
     await sleep(30)
     const frame = open.frame()
     expect(frame).toContain("맥락 제목")
     expect(frame).toContain("s-1234")
-    expect(frame).toContain("Session")
-    expect(frame).toContain("model    croak/low")
-    expect(frame).toContain("agent    orchestrator")
+    expect(frame).toContain("SESSION")
+    expect(frame).toContain("Model")
+    expect(frame).toContain("croak/low")
+    expect(frame).toContain("Agent")
+    expect(frame).toContain("orchestrator")
     expect(frame).toContain("thinking hide")
-    expect(frame).toContain("Workspace")
-    expect(frame).toContain("/work/project")
-    expect(frame).toContain("Context")
+    expect(frame).toContain("CONTEXT")
     expect(frame).toContain("1,800 tokens")
     expect(frame).toContain("9% used")
     expect(frame).toContain("$0.01 spent")
@@ -787,15 +789,16 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("demo Connected (1)")
     expect(frame).toContain("dead Failed")
     expect(frame).toContain("LSP")
-    expect(frame).toContain("LSPs will activate as files are read")
-    expect(frame).toContain("Todo")
+    expect(frame).toContain("LSPs will activate")
+    expect(frame).toContain("TODO")
     expect(frame).toContain("1/3 done")
     expect(frame).toContain("[x] 끝난 일")
     expect(frame).toContain("[~] 하는 일")
     expect(frame).toContain("[ ] 남은 일")
-    expect(frame).toContain("Modified Files")
+    expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
+    expect(frame).toContain("CroakCode 0.7.1")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -818,10 +821,10 @@ describe("tui 사이드바", () => {
     open = harness({ width: 100, height: 31 })
     open.send("\x02")
     await sleep(30)
-    expect(open.frame()).toContain("Session")
+    expect(open.frame()).toContain("SESSION")
     open.send("\x02")
     await sleep(30)
-    expect(open.frame()).not.toContain("Session")
+    expect(open.frame()).not.toContain("SESSION")
   })
 
   test("열린 사이드바는 상태 변경을 즉시 반영한다", async () => {
@@ -829,12 +832,12 @@ describe("tui 사이드바", () => {
     open.tui.setStatus(status)
     open.send("\x02")
     await sleep(30)
-    expect(open.frame()).toContain("agent    orchestrator")
+    expect(open.frame()).toContain("  orchestrator")
 
     open.tui.setStatus({ agent: "planner", thinking: "show", todos: { done: 2, total: 3 } })
     await sleep(30)
     const frame = open.frame()
-    expect(frame).toContain("agent    planner")
+    expect(frame).toContain("  planner")
     expect(frame).toContain("thinking show")
     expect(frame).toContain("2/3 done")
   })
@@ -862,10 +865,10 @@ describe("tui 사이드바", () => {
     })
     open.send("\x02") // 기본 Ctrl+B 는 더 이상 열지 않는다
     await sleep(30)
-    expect(open.frame()).not.toContain("Session")
+    expect(open.frame()).not.toContain("SESSION")
     open.send("\x07") // Ctrl+G
     await sleep(30)
-    expect(open.frame()).toContain("Session")
+    expect(open.frame()).toContain("SESSION")
   })
 })
 
@@ -1574,7 +1577,7 @@ describe("tui P0 orientation", () => {
     expect(open.frame()).not.toContain(" croakcode")
   })
 
-  test("넓은 터미널은 여유 레이아웃 카드와 입력 박스를 보여 준다", async () => {
+  test("넓은 터미널은 기존 croakcode 홈(개구리·라벨 카드·입력 박스)을 보여 준다", async () => {
     open = harness({
       launchpad: true,
       width: 100,
@@ -1586,16 +1589,18 @@ describe("tui P0 orientation", () => {
     })
     await sleep(40)
     const screen = open.frame()
-    expect(screen).toContain("  ◆ croakcode")
-    expect(screen).toContain("  터미널에서 대화로 코드를 고친다")
-    expect(screen).toContain("모델")
-    expect(screen).toContain("orchestrator")
-    expect(screen).toContain("/tmp/project")
-    expect(screen).toContain("╭─ ❯ ")
-    expect(screen).toContain("메시지를 입력하세요")
+    expect(screen).toContain("▄▀▀▄▄▀▀▄")
+    expect(screen).toContain("█ ▀  ▀ █")
+    expect(screen).toContain("모델        croak")
+    expect(screen).toContain("에이전트      orchestrator")
+    expect(screen).toContain("디렉터리      /tmp/project")
+    expect(screen).toContain("세션        ses_wide")
+    expect(screen).toContain("based on opencode")
+    expect(screen).toContain("╭─ 입력 ")
+    expect(screen).toContain("코드베이스의 TODO 하나를 고쳐 줘")
     open.send("hi")
     await sleep(30)
-    expect(open.frame()).not.toContain("메시지를 입력하세요")
+    expect(open.frame()).not.toContain("코드베이스의 TODO 하나를 고쳐 줘")
     expect(open.frame()).toContain("│ hi")
   })
 
@@ -1605,8 +1610,8 @@ describe("tui P0 orientation", () => {
     const frame = open.frame().slice(0, open.frame().lastIndexOf("\x1b["))
     const stripped = frame.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
     // 상단 테두리 · 입력 · 힌트 세 줄이 마지막 세 줄을 차지해야 한다.
-    expect(stripped).toContain("╭─ ❯ ")
-    expect(stripped).toContain("메시지를 입력하세요")
+    expect(stripped).toContain("╭─ 입력 ")
+    expect(stripped).toContain("코드베이스의 TODO 하나를 고쳐 줘")
     expect(stripped).toContain("╰─ Enter 전송 · / 명령")
     // 커서는 입력 줄(위에서 두 번째)로 옮겨야 한다. 프레임 끝 커서 이동이 그 줄을 가리킨다.
     expect(open.frame().trimEnd()).toMatch(/\x1b\[22;4H$/)
@@ -1629,7 +1634,7 @@ describe("tui P0 orientation", () => {
     const screen = open.frame()
     expect(screen).toContain("> ")
     expect(screen).not.toContain("╭─")
-    expect(screen).not.toContain("◆ croakcode")
+    expect(screen).not.toContain("▄▀▀▄▄▀▀▄")
   })
 
   test("역할별 접두사에 세로 표식을 붙인다", async () => {
@@ -1681,7 +1686,11 @@ describe("tui P0 orientation", () => {
     expect(open.frame()).toContain("도구 실행 중")
     open.tui.setStatus({ activity: "idle" })
     await sleep(30)
-    expect(open.frame()).not.toContain("도구 실행 중")
+    // 상태줄만 다시 그리므로 마지막으로 그려진 상태줄(pending busy 가 아닌 최신 줄)로 검사한다.
+    const frame = open.frame()
+    const lastStatus = frame.slice(frame.lastIndexOf("t1"))
+    expect(lastStatus).toContain("○ idle")
+    expect(lastStatus).not.toContain("도구 실행 중")
   })
 
   test("abort 가 없는 원격 세션에서 Esc 를 눌러도 예외 없이 무시한다", async () => {

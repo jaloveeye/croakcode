@@ -39,6 +39,20 @@ import {
   type TuiConfig,
 } from "./tui-config"
 import { tuiCommandMatch, tuiSlotLines, type LoadedTuiPlugins } from "./tui-plugins"
+import {
+  countInstructionFiles,
+  directoryLabel,
+  launchpadCard,
+  readGitBranch,
+  renderLaunchpadHeader,
+  renderStatusLine,
+  sidebarFooter,
+  statusLeft,
+  sidebarSections,
+  shortenPath,
+  statusRight,
+} from "./tui-legacy"
+import { VERSION } from "./version"
 
 const ESC = "\x1b["
 const ALT_ON = `${ESC}?1049h`
@@ -59,6 +73,12 @@ const BOLD = `${ESC}1m`
 const MAX_LOG = 5000
 const MAX_STASH = 50
 const BUSY_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+// 기존 croakcode 입력 박스가 보여 주던 예시 문구. 첫 입력을 유도한다.
+const PROMPT_PLACEHOLDERS = [
+  "코드베이스의 TODO 하나를 고쳐 줘",
+  "이 프로젝트는 어떤 기술 스택을 쓰나?",
+  "깨진 테스트를 고쳐 줘",
+]
 
 // 256색 팔레트 일부. 색상 코드는 패딩/절단이 끝난 평문 뒤에 감싼다.
 const FG = (n: number) => `${ESC}38;5;${n}m`
@@ -119,11 +139,15 @@ type Point = { row: number; col: number }
 type Selection = { start: Point; end: Point }
 
 const SIDEBAR_MAX = 42
+// 80칸 터미널에서도 본문 로그가 절반 이상 남도록 34칸을 상한으로 둔다.
+const SIDEBAR_MAX_SPACIOUS = 34
 const SIDEBAR_MIN = 16
 
-function sidebarColumns(width: number): number {
+function sidebarColumns(width: number, spacious = false): number {
   const room = Math.max(1, width - 8)
-  return Math.min(SIDEBAR_MAX, room, Math.max(SIDEBAR_MIN, Math.floor(width * 0.45)))
+  const max = spacious ? SIDEBAR_MAX_SPACIOUS : SIDEBAR_MAX
+  const ratio = spacious ? 0.35 : 0.45
+  return Math.min(max, room, Math.max(SIDEBAR_MIN, Math.floor(width * ratio)))
 }
 
 function compactPath(path: string): string {
@@ -276,7 +300,8 @@ export function createTui(
     dialog: null as Dialog | null,
     whichKey: null as { scroll: number } | null,
     mention: null as { start: number; query: string; selected: number; items: string[] } | null,
-    sidebar: false,
+    // `tui.json`의 sidebar(기본 false)로 세션 시작부터 켜 둘 수 있다. Ctrl+B는 언제나 뒤집는다.
+    sidebar: config.sidebar === true,
     sidebarScroll: 0,
     selection: null as Selection | null,
     screenLines: [] as string[],
@@ -371,85 +396,37 @@ export function createTui(
     return lines
   }
 
+  // 기존 croakcode 사이드바 순서를 따른다: 제목 → 최근 메시지 → 플러그인 슬롯 →
+  // 대문자 구역(SESSION/CONTEXT/MCP/LSP/TODO/MODIFIED FILES) → 버전 → 닫기 힌트.
   const sidebarLines = (): SidebarLine[] => {
     const s = state.status
-    const heading = s.title || s.name
-    const lines: SidebarLine[] = [{ text: heading, bold: true }]
-    if (s.title && s.title !== s.name) lines.push({ text: s.name, muted: true })
-    if (s.sessionId) lines.push({ text: s.sessionId, muted: true })
-    lines.push({ text: "" })
-    lines.push({ text: "Session", bold: true })
-    if (s.model) lines.push({ text: `model    ${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` })
-    if (s.agent) lines.push({ text: `agent    ${s.agent}` })
-    lines.push({ text: `inbound  ${s.inbound}` })
-    lines.push({ text: `peers    ${s.peers}` })
-    if (s.thinking) lines.push({ text: `thinking ${s.thinking === "show" ? "show" : "hide"}` })
-    if (s.cwd) {
-      lines.push({ text: "" })
-      lines.push({ text: "Workspace", bold: true })
-      lines.push({ text: compactPath(s.cwd) })
-    }
-    const tokens = s.usage
-      ? s.usage.input + s.usage.output + s.usage.reasoning + s.usage.cache.read + s.usage.cache.write
-      : 0
-    lines.push({ text: "" })
-    lines.push({ text: "Context", bold: true })
-    lines.push({ text: `${tokens.toLocaleString()} tokens`, muted: true })
-    lines.push({ text: `${s.contextLimit ? Math.round((tokens / s.contextLimit) * 100) : 0}% used`, muted: true })
-    lines.push({ text: `${MONEY.format(s.cost ?? 0)} spent`, muted: true })
-    if (s.mcp && s.mcp.length > 0) {
-      lines.push({ text: "" })
-      lines.push({ text: "MCP", bold: true })
-      for (const server of s.mcp) {
-        const state =
-          server.state === "connected" ? `Connected (${server.tools})` : server.state === "needs_auth" ? "Needs auth" : "Failed"
-        lines.push({ text: `${server.name} ${state}`, muted: true })
-      }
-    }
-    lines.push({ text: "" })
-    lines.push({ text: "LSP", bold: true })
-    if (s.lsp && s.lsp.length > 0) {
-      for (const server of s.lsp) lines.push({ text: `${server.id} ${server.root}`, muted: true })
-    } else {
-      lines.push({ text: "LSPs will activate as files are read", muted: true })
-    }
-    if (s.todos && s.todos.total > 0) {
-      lines.push({ text: "" })
-      lines.push({ text: "Todo", bold: true })
-      lines.push({ text: `${s.todos.done}/${s.todos.total} done` })
-      for (const todo of s.todoItems ?? []) {
-        const mark =
-          todo.status === "completed"
-            ? "[x]"
-            : todo.status === "in_progress"
-              ? "[~]"
-              : todo.status === "cancelled"
-                ? "[-]"
-                : "[ ]"
-        lines.push({ text: `${mark} ${todo.content}`, muted: todo.status !== "in_progress" })
-      }
-    }
-    if (s.files && s.files.length > 0) {
-      lines.push({ text: "" })
-      lines.push({ text: "Modified Files", bold: true })
-      for (const entry of s.files) {
-        const counts = [entry.additions > 0 ? `+${entry.additions}` : "", entry.deletions > 0 ? `-${entry.deletions}` : ""]
-          .filter(Boolean)
-          .join(" ")
-        lines.push({ text: `${entry.file}${counts ? ` ${counts}` : ""}`, muted: true })
-      }
-    }
     const slotKey = s.sessionId ?? ""
     let pluginLines = pluginSlotCache.get(slotKey)
     if (!pluginLines) {
       pluginLines = tuiSlotLines(plugins?.slots ?? [], "sidebar_content", { session_id: s.sessionId })
       pluginSlotCache.set(slotKey, pluginLines)
     }
+    const lines: SidebarLine[] = [{ text: s.title || s.name, bold: true }]
+    if (s.title && s.title !== s.name) lines.push({ text: s.name, muted: true })
+    if (s.sessionId) lines.push({ text: s.sessionId, muted: true })
+    const recent = state.log
+      .filter((entry) => entry.role === "user" || entry.role === "assistant")
+      .slice(-3)
+      .map((entry) => entry.text.trim())
+      .filter((text) => text.length > 0)
+    if (recent.length > 0) {
+      lines.push({ text: "" })
+      lines.push({ text: "최근 메시지", bold: true })
+      for (const text of recent) lines.push({ text: `  ${text}`, muted: true })
+    }
     if (pluginLines.length > 0) {
       lines.push({ text: "" })
       lines.push({ text: "Plugins", bold: true })
       for (const line of pluginLines) lines.push({ text: line, muted: true })
     }
+    for (const row of sidebarSections(s)) lines.push({ text: row.text, bold: row.header, muted: row.muted })
+    lines.push({ text: "" })
+    lines.push({ text: sidebarFooter(VERSION), muted: true })
     return lines
   }
 
@@ -474,12 +451,11 @@ export function createTui(
     const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : "기본 모델"
     const agent = s.agent ?? "기본 에이전트"
     const session = s.sessionId ?? "시작 중"
-    const cwd = compactPath(s.cwd || process.cwd())
+    const cwd = shortenPath(s.cwd || process.cwd(), homedir())
     const recent = state.recent
       .filter((item) => !item.current)
       .slice(0, 3)
       .map((item) => ({ ...item, label: truncate(item.label, 28) }))
-    const t = state.theme
     if (!isSpacious()) {
       const lines = [
         " croakcode",
@@ -491,78 +467,83 @@ export function createTui(
       ]
       return lines.map((line) => truncate(line, width))
     }
-    const xl = state.width >= 100
-    const lines: string[] = xl
-      ? [
-          "",
-          paint(t.title, "  ◆ croakcode", BOLD),
-          state.color ? `${DIM}  터미널에서 대화로 코드를 고친다${RESET}` : "  터미널에서 대화로 코드를 고친다",
-          "",
-        ]
-      : [paint(t.title, " ◆ croakcode", BOLD), ` ${state.color ? `${DIM}대화로 코드를 고친다${RESET}` : "대화로 코드를 고친다"}`]
-    // 라벨 폭을 맞추고 값만 강조색으로 칠한다.
-    const row = (label: string, value: string, accent?: number) => {
-      const head = ` ${label.padEnd(4)}  `
-      const body = truncate(value, Math.max(0, width - displayWidth(head)))
-      return state.color
-        ? `${DIM}${head}${RESET}${accent === undefined ? body : `${FG(accent)}${body}${RESET}`}`
-        : `${head}${body}`
+    // 기존 croakcode 홈 화면처럼 초록 개구리 옆에 라벨 카드를 두고,
+    // 아래에 지시문 힌트와 디렉터리·브랜치·버전을 상태줄 위에 둔다.
+    const t = state.theme
+    const card = launchpadCard({ model, agent, cwd, session })
+    const cardWidth = Math.max(...card.rows.map((row) => displayWidth(row.label) + displayWidth(row.value) + 2))
+    const offset = Math.max(0, Math.floor((width - (11 + cardWidth)) / 2))
+    const lines: string[] = renderLaunchpadHeader(card, state.color, t, offset)
+    const center = (text: string) => " ".repeat(Math.max(0, Math.floor((width - displayWidth(text)) / 2))) + text
+    if (recent.length > 0) {
+      lines.push("")
+      lines.push(paint(t.title, center("최근"), BOLD))
+      for (const item of recent) lines.push(state.color ? `${DIM}${center(`› ${item.label}`)}${RESET}` : center(`› ${item.label}`))
     }
-    if (xl) lines.push(state.color ? `${DIM}${"─".repeat(Math.max(0, width - 2))}${RESET}` : "─".repeat(Math.max(0, width - 2)))
-    lines.push(row("모델", model, t.title))
-    lines.push(row("에이전트", agent))
-    lines.push(row("작업", cwd))
-    lines.push(row("세션", session))
-    if (xl) lines.push("")
-    lines.push(paint(t.title, " 최근", BOLD))
-    if (recent.length === 0) {
-      const empty = "   없음 — /sessions 로 이어갈 수 있다"
-      lines.push(state.color ? `${DIM}${empty}${RESET}` : empty)
-    } else {
-      for (const item of recent) lines.push(`   › ${item.label}`)
-    }
+    const instructions = countInstructionFiles(s.cwd || process.cwd(), homedir())
+    const hint = instructions > 0 ? `지시문 ${instructions}개 적용 · /help 도움말` : "/help 도움말 · @ 파일 · ! 셸 · ? 단축키"
     lines.push("")
-    const hint = " ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송"
-    lines.push(state.color ? `${DIM}${hint}${RESET}` : hint)
+    lines.push(state.color ? `${DIM}${center(hint)}${RESET}` : center(hint))
     return lines.map((line) => truncate(line, width))
   }
 
-  const draw = () => {
+  // 상태줄에 쓸 문자열 묶음. busy 일 때만 busy 프레임/경과 시간을 센다.
+  const legacyFooter = () => {
+    const s = state.status
+    const elapsed = state.busyStartedAt > 0 ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000)) : 0
+    const busyFrame = BUSY_FRAMES[Math.floor(Date.now() / 120) % BUSY_FRAMES.length] as string
+    // setStatus로 busy가 된 턴은 phase가 비어도 "요청 중"부터 보여 준다(세션은 phase 요청 시각을 따로 보내지 않는다).
+    const phase = s.activity === "busy" ? (s.phase ?? "requesting") : undefined
+    return {
+      name: s.name,
+      model: s.model,
+      reasoning: s.reasoning,
+      phase,
+      elapsed,
+      busyFrame,
+      todos: s.todos,
+      peers: s.peers,
+      inbound: s.inbound,
+    }
+  }
+
+  const draw = (options: { statusOnly?: boolean } = {}) => {
     if (state.closed || state.suspended) return
     const { width, height } = state
     state.width = width
     state.height = height
-    const sideWidth = state.sidebar ? sidebarColumns(width) : 0
+    const sideWidth = state.sidebar ? sidebarColumns(width, isSpacious()) : 0
     const mainWidth = Math.max(1, width - sideWidth)
     const rows: string[] = []
 
     const s = state.status
-    const modelRaw = s.model ? ` · ${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : ""
-    const leftRaw = ` ${s.name}${modelRaw}`
-    const elapsed = state.busyStartedAt > 0 ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000)) : 0
-    const busyFrame = BUSY_FRAMES[Math.floor(Date.now() / 120) % BUSY_FRAMES.length] as string
-    const phase =
-      s.phase === "responding"
-        ? "응답 중"
-        : s.phase === "tool"
-          ? "도구 실행 중"
-          : elapsed >= 2
-            ? "생각 중"
-            : "요청 중"
-    const actRaw = s.activity === "busy" ? `${busyFrame} ${phase}${elapsed > 0 ? ` ${elapsed}s` : ""}` : "○ idle"
-    const todoRaw = s.todos && s.todos.total > 0 ? ` · ${s.todos.done}/${s.todos.total} todos` : ""
-    const restRaw = ` · ${s.peers} peers · ${s.inbound}${todoRaw} `
-    const rightRaw = `${actRaw}${restRaw}`
-    const gap = Math.max(0, width - displayWidth(leftRaw) - displayWidth(rightRaw))
-    if (state.color) {
-      const t = state.theme
-      const seg = (fg: string, text: string) => `${BG(t.barBg)}${fg}${text}${RESET}`
-      rows.push(
-        `${BG(t.barBg)}${seg(FG(t.barName), truncate(leftRaw, width))}${" ".repeat(gap)}` +
-          `${seg(FG(s.activity === "busy" ? t.busy : t.idle), actRaw)}${seg(FG(t.barText), restRaw)}${RESET}`,
-      )
-    } else {
-      rows.push(`${REVERSE}${truncate(leftRaw, width)}${" ".repeat(gap)}${rightRaw}${RESET}`)
+    // 기존 croakcode 하단 배치: 왼쪽은 디렉터리(+브랜치), 오른쪽은 버전·상태.
+    const footer = legacyFooter()
+    // 왼쪽은 세션 이름(+모델), 오른쪽 끝에 디렉터리(:브랜치)·버전을 둔다.
+    let left = statusLeft(footer)
+    const where = directoryLabel(s.cwd || process.cwd(), homedir(), readGitBranch(s.cwd || process.cwd()))
+    // 오른쪽은 `상태 · 디렉터리 · 버전`. 좁은 터미널에서는 디렉터리와 왼쪽 모델 정보를
+    // 먼저 버려 세션 이름·상태·버전이 남게 한다.
+    let right = ` ${statusRight(footer)}· ${where} ${VERSION} `
+    const fits = () => displayWidth(left) + displayWidth(right) <= width
+    if (!fits()) right = ` ${statusRight(footer)}${VERSION} `
+    if (!fits()) {
+      right = ` ${statusRight(footer)}`
+      if (!fits()) left = footer.model ? ` ${s.name}` : left
+      if (!fits()) left = left.slice(0, Math.max(0, width - displayWidth(right) - 1))
+    }
+    if (!fits()) right = right.slice(0, Math.max(0, width - displayWidth(left)))
+    rows.push(renderStatusLine(left, right, width, state.color, state.theme, s.activity === "busy"))
+    // 상태만 바뀐 경우(입력·로그 변화 없음)에는 상태줄 한 줄만 다시 그린다. 매 프레임 전체를
+    // 지우면 화면이 깜빡이고, 기존 croakcode 도 바뀐 줄만 갱신한다.
+    // 상태줄만 갱신할 때는 커서 위치를 되돌려 두어야 다음 입력/커서 이동이 입력 줄에 남는다.
+    if (options.statusOnly) {
+      const inputRow = isSpacious() ? height - 2 : height - 1
+      const before = state.input.slice(0, state.cursor)
+      const base = isSpacious() ? 3 : displayWidth("> ")
+      const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
+      write(`${HOME}${CLEAR_LINE}${rows[0]}${ESC}${inputRow};${col}H`)
+      return
     }
 
     if (state.whichKey) {
@@ -620,7 +601,13 @@ export function createTui(
           ? launchpadLines(mainWidth)
           : []
       if (homeLines.length > 0) {
-        for (let i = 0; i < bodyHeight; i++) rows.push(homeLines[i] ?? "")
+        // 기존 croakcode 홈처럼 로고 블록을 본문 위쪽에, 남는 공간은 아래에 둔다.
+        const pad = Math.floor(Math.max(0, bodyHeight - homeLines.length) / 2)
+        for (let i = 0; i < bodyHeight; i++) {
+          const offset = i - pad
+          const line = offset >= 0 && offset < homeLines.length ? (homeLines[offset] ?? "") : ""
+          rows.push(offset < 0 || line ? line : "")
+        }
       } else {
         const maxScroll = Math.max(0, state.log.length - bodyHeight)
         state.logScroll = clamp(state.logScroll, 0, maxScroll)
@@ -669,13 +656,17 @@ export function createTui(
         const off = state.color ? RESET : ""
         const boxWidth = Math.max(4, mainWidth - 2)
         const empty = state.input === ""
-        const label = truncate(empty ? "─ ❯ " : "─ ❯ ", boxWidth)
+        // 기존 croakcode 입력 박스의 제목은 대문자 한 단어다.
+        const label = "─ 입력 "
         const top = `╭${label}${"─".repeat(Math.max(0, boxWidth - displayWidth(label)))}╮`
-        const inner = truncate(state.input, Math.max(0, boxWidth - 2))
+        // 두 칸 테두리가 들어간 80칸 터미널에서 마지막 글자까지 보이도록 폭을 줄여 잡는다.
+        const inner = truncate(state.input, Math.max(0, boxWidth - 3))
         const filler = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(inner)))
         rows.push(`${border}${truncate(top, mainWidth)}${off}`)
         if (empty) {
-          const hintText = truncate("메시지를 입력하세요", Math.max(0, boxWidth - 2))
+          const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
+          const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
+          const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
           const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(hintText)))
           const hint = state.color ? `${DIM}${hintText}${RESET}` : hintText
           rows.push(`${border}│${off} ${hint}${hintPad}${border}│${off}`)
@@ -754,12 +745,17 @@ export function createTui(
   }
 
   let frame: ReturnType<typeof setTimeout> | null = null
-  const schedule = () => {
+  // 다음 프레임 예약. 상태줄만 바뀐 경우(statusOnly)에는 한 줄만 다시 그린다.
+  let pendingStatusOnly = false
+  const schedule = (options: { statusOnly?: boolean } = {}) => {
     if (state.suspended) return
+    pendingStatusOnly = pendingStatusOnly || options.statusOnly === true
     if (frame) return
     frame = setTimeout(() => {
       frame = null
-      draw()
+      const statusOnly = pendingStatusOnly
+      pendingStatusOnly = false
+      draw({ statusOnly })
     }, 16)
   }
 
@@ -1732,7 +1728,7 @@ export function createTui(
         )
       } else if (state.viewer) {
         state.viewer.scroll += button === 0 ? -amount : amount
-      } else if (state.sidebar && x + 1 <= sidebarColumns(state.width)) {
+      } else if (state.sidebar && x + 1 <= sidebarColumns(state.width, isSpacious())) {
         state.sidebarScroll = Math.max(0, state.sidebarScroll + (button === 0 ? -amount : amount))
       } else {
         state.logScroll = Math.max(0, state.logScroll + (button === 0 ? amount : -amount))
@@ -2118,7 +2114,10 @@ export function createTui(
         state.busyStartedAt = 0
         state.status.phase = undefined
       }
-      schedule()
+      // 상태줄에 나타나는 필드가 바뀌면 상태줄만, 사이드바 내용이 바뀌면 전체를 다시 그린다.
+      const footerKeys = new Set(["name", "activity", "phase", "peers", "inbound", "todos", "cwd", "model"])
+      const keys = Object.keys(patch)
+      schedule({ statusOnly: keys.length > 0 && keys.every((key) => footerKeys.has(key)) })
     },
     setStatusProvider(fn: () => Partial<Status>) {
       state.statusProvider = fn

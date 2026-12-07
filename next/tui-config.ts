@@ -276,6 +276,8 @@ export type TuiConfig = {
   agentCycle?: boolean
   /** 빈 세션에서 시작 안내(런치패드)를 보여 줄지 여부(기본 true). */
   launchpad?: boolean
+  /** 세션 중 사이드바를 켜 둘지 여부(기본 false). Ctrl+B는 이 값을 뒤집는다. */
+  sidebar?: boolean
 }
 
 export function defaultTuiConfig(): TuiConfig {
@@ -287,6 +289,7 @@ export function defaultTuiConfig(): TuiConfig {
     mouse: true,
     agentCycle: true,
     launchpad: true,
+    sidebar: false,
   }
 }
 
@@ -465,6 +468,7 @@ export function parseTuiConfig(raw: unknown): TuiConfig {
   if (typeof raw.mouse === "boolean") config.mouse = raw.mouse
   if (typeof raw.agentCycle === "boolean") config.agentCycle = raw.agentCycle
   if (typeof raw.launchpad === "boolean") config.launchpad = raw.launchpad
+  if (typeof raw.sidebar === "boolean") config.sidebar = raw.sidebar
 
   if (isRecord(raw.keybinds)) {
     for (const [action, value] of Object.entries(raw.keybinds)) {
