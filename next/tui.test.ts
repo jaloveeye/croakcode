@@ -447,7 +447,9 @@ describe("tui 입력 편집", () => {
     const delta = all.slice(all.lastIndexOf(before) + before.length)
     expect(delta).not.toContain("\x1b[H") // 홈으로 커서를 옮기지 않는다
     expect(delta).not.toContain("\x1b[2J") // 전체 화면을 지우지 않는다
-    expect(delta).toMatch(/\x1b\[22;1H/) // 입력 줄(24행 중 22행)을 다시 그린다
+    // 입력 내용 줄(24행 중 23행 = height-1)을 다시 그린다. 커서도 같은 줄로 간다.
+    expect(delta).toMatch(/\x1b\[23;1H/)
+    expect(delta).toMatch(/\x1b\[23;8H/) // "가나" 뒤 커서
     expect(open.frame()).toContain("│ 가나")
   })
 
@@ -1735,7 +1737,7 @@ describe("tui P0 orientation", () => {
     expect(stripped).toContain("코드베이스의 TODO 하나를 고쳐 줘")
     expect(stripped).toContain("╰─ Enter 전송 · / 명령")
     // 커서는 입력 줄(위에서 두 번째)로 옮겨야 한다. 프레임 끝 커서 이동이 그 줄을 가리킨다.
-    expect(open.raw().trimEnd()).toMatch(/\x1b\[22;4H$/)
+    expect(open.raw().trimEnd()).toMatch(/\x1b\[23;4H$/)
   })
 
   test("이어지는 출력 줄에도 세로 표식을 유지한다", async () => {

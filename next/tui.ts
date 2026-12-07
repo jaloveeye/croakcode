@@ -553,7 +553,9 @@ export function createTui(
     let content: string
     let col: number
     if (isSpacious()) {
-      row = height - 2
+      // 박스 상단 테두리(rows[height-3])·내용(rows[height-2])·힌트(rows[height-1])에서
+      // 내용 줄의 화면 행(1-based)은 height-1 이다.
+      row = height - 1
       const border = state.color ? DIM : ""
       const off = state.color ? RESET : ""
       const boxWidth = Math.max(4, mainWidth - 2)
@@ -627,7 +629,7 @@ export function createTui(
     // 지우면 화면이 깜빡이고, 기존 croakcode 도 바뀐 줄만 갱신한다.
     // 상태줄만 갱신할 때는 커서 위치를 되돌려 두어야 다음 입력/커서 이동이 입력 줄에 남는다.
     if (options.statusOnly) {
-      const inputRow = isSpacious() ? height - 2 : height - 1
+      const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
       const base = isSpacious() ? 3 : displayWidth("> ")
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
@@ -833,7 +835,9 @@ export function createTui(
     if (!state.viewer && !state.whichKey && !state.dialog) {
       // 여유 레이아웃은 입력이 상단 테두리(height-3)·입력 줄(height-2)·
       // 힌트(height-1) 세 줄이라 커서를 입력 줄로 올린다.
-      const inputRow = isSpacious() ? height - 2 : height - 1
+      // 입력 내용 줄의 화면 행은 두 레이아웃 모두 height-1 이다(여유 레이아웃은
+      // 그 위가 박스 상단 테두리, 그 아래가 힌트/하단 테두리).
+      const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
       const base = isSpacious() ? 3 : displayWidth("> ")
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
