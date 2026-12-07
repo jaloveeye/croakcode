@@ -538,6 +538,55 @@ export function createTui(
   }
 
   /**
+   * 입력 텍스트의 커서 칸을 역상 블록(소프트웨어 캐럿)으로 감싼 한 줄을 만든다.
+   * 하드웨어 커서는 숨겨 두므로, 사용자가 커서 위치를 볼 수 있도록 커서 칸을
+   * 역상으로 그린다. 폭을 넘는 부분은 잘라 내고, 캐럿이 폭 밖이면 캐럿 없이
+   * 텍스트만 보인다. 반환: { styled: ANSI 포함 문자열, disp: 표시 폭 }.
+   */
+  const renderCaret = (source: string, cursor: number, width: number, dim: boolean): { styled: string; disp: number } => {
+    if (width <= 0) return { styled: "", disp: 0 }
+    const cps = Array.from(source)
+    // 커서는 UTF-16 인덱스다. 코드포인트 경계로 맞춘다.
+    let ci = 0
+    let unit = 0
+    while (ci < cps.length && unit < cursor) {
+      unit += cps[ci]!.length
+      ci++
+    }
+    let before = ""
+    let used = 0
+    let i = 0
+    for (; i < ci; i++) {
+      const w = displayWidth(cps[i]!)
+      if (used + w > width) return { styled: before, disp: used }
+      before += cps[i]
+      used += w
+    }
+    // 커서 칸: 커서 위치 글자(끝이면 공백)를 역상 블록으로.
+    const caretChar = ci < cps.length ? cps[ci]! : " "
+    const caretW = displayWidth(caretChar)
+    if (used + caretW > width) return { styled: before, disp: used }
+    used += caretW
+    i++
+    let after = ""
+    for (; i < cps.length; i++) {
+      const w = displayWidth(cps[i]!)
+      if (used + w > width) break
+      after += cps[i]
+      used += w
+    }
+    const caret = `${REVERSE}${caretChar}${RESET}`
+    let styled: string
+    if (!dim) styled = `${before}${caret}${after}`
+    else {
+      const b = before ? `${DIM}${before}${RESET}` : ""
+      const a = after ? `${DIM}${after}${RESET}` : ""
+      styled = `${b}${caret}${a}`
+    }
+    return { styled, disp: used }
+  }
+
+  /**
    * 입력 한 줄(여유 레이아웃은 박스 안쪽 줄)만 만든다. 입력 전용 재그리기에서 쓴다.
    * 한글 IME 조합 중에는 커서가 머무는 이 줄만 다시 그려, 전체 화면을 1;1에서
    * 다시 칠하는 동안 조합 글자가 윗줄(상태줄)에 잠깐 비치던 문제를 없앤다.
@@ -560,19 +609,21 @@ export function createTui(
       const off = state.color ? RESET : ""
       const boxWidth = Math.max(4, mainWidth - 2)
       const empty = state.input === ""
-      const inner = truncate(state.input, Math.max(0, boxWidth - 3))
-      const filler = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(inner)))
+      const innerWidth = Math.max(0, boxWidth - 3)
       if (empty) {
         const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
         const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
         const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
-        const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(hintText)))
-        const hint = state.color ? `${DIM}${hintText}${RESET}` : hintText
-        content = `${border}│${off} ${hint}${hintPad}${border}│${off}`
-        col = 3 + 1
+        const hint = renderCaret(hintText, 0, innerWidth, state.color)
+        const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - hint.disp))
+        content = `${border}│${off} ${hint.styled}${hintPad}${border}│${off}`
+        // 텍스트 앞 2칸(`│ `) + 커서 0칸 + 1 = 3열(placeholder 첫 글자 위).
+        col = 2 + 1
       } else {
-        content = `${border}│${off} ${inner}${filler}${border}│${off}`
-        col = 3 + displayWidth(state.input.slice(0, state.cursor)) + 1
+        const inner = renderCaret(state.input, state.cursor, innerWidth, false)
+        const filler = " ".repeat(Math.max(0, boxWidth - 2 - inner.disp))
+        content = `${border}│${off} ${inner.styled}${filler}${border}│${off}`
+        col = 2 + displayWidth(state.input.slice(0, state.cursor)) + 1
       }
       if (state.sidebar) {
         const lines = sidebarLines()
@@ -585,9 +636,9 @@ export function createTui(
     row = height - 1
     const promptText = "> "
     const room = Math.max(0, mainWidth - displayWidth(promptText))
-    const input = truncate(state.input, room)
+    const input = renderCaret(state.input, state.cursor, room, false)
     const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
-    content = `${prompt}${input}`
+    content = `${prompt}${input.styled}`
     col = displayWidth("> ") + displayWidth(state.input.slice(0, state.cursor)) + 1
     if (state.sidebar) {
       const lines = sidebarLines()
@@ -598,7 +649,7 @@ export function createTui(
     return { row, content, col: Math.min(width, sideWidth + col) }
   }
 
-  const draw = (options: { statusOnly?: boolean } = {}) => {
+  const draw = (options: { statusOnly?: boolean; inputOnly?: boolean } = {}) => {
     if (state.closed || state.suspended) return
     const { width, height } = state
     state.width = width
@@ -631,7 +682,7 @@ export function createTui(
     if (options.statusOnly) {
       const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
-      const base = isSpacious() ? 3 : displayWidth("> ")
+      const base = 2 // `│ `(여유)·`> `(밀도) 모두 입력 텍스트 앞 2칸
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
       write(`${HOME}${CLEAR_LINE}${rows[0]}${ESC}${inputRow};${col}H`)
       return
@@ -761,26 +812,27 @@ export function createTui(
         const label = "─ 입력 "
         const top = `╭${label}${"─".repeat(Math.max(0, boxWidth - displayWidth(label)))}╮`
         // 두 칸 테두리가 들어간 80칸 터미널에서 마지막 글자까지 보이도록 폭을 줄여 잡는다.
-        const inner = truncate(state.input, Math.max(0, boxWidth - 3))
-        const filler = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(inner)))
+        const innerWidth = Math.max(0, boxWidth - 3)
         rows.push(`${border}${truncate(top, mainWidth)}${off}`)
         if (empty) {
           const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
           const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
           const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
-          const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(hintText)))
-          const hint = state.color ? `${DIM}${hintText}${RESET}` : hintText
-          rows.push(`${border}│${off} ${hint}${hintPad}${border}│${off}`)
+          const hint = renderCaret(hintText, 0, innerWidth, state.color)
+          const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - hint.disp))
+          rows.push(`${border}│${off} ${hint.styled}${hintPad}${border}│${off}`)
         } else {
-          rows.push(`${border}│${off} ${inner}${filler}${border}│${off}`)
+          const inner = renderCaret(state.input, state.cursor, innerWidth, false)
+          const filler = " ".repeat(Math.max(0, boxWidth - 2 - inner.disp))
+          rows.push(`${border}│${off} ${inner.styled}${filler}${border}│${off}`)
         }
         // 힌트 줄은 입력 박스의 하단 테두리로 그린다.
       } else {
         const promptText = "> "
         const room = Math.max(0, mainWidth - displayWidth(promptText))
-        const input = truncate(state.input, room)
+        const input = renderCaret(state.input, state.cursor, room, false)
         const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
-        rows.push(`${prompt}${input}`)
+        rows.push(`${prompt}${input.styled}`)
       }
       const attached = state.session?.attachments().length ?? 0
       const attachRaw = attached > 0 ? ` · 대기 ${attached}` : ""
@@ -839,7 +891,7 @@ export function createTui(
       // 그 위가 박스 상단 테두리, 그 아래가 힌트/하단 테두리).
       const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
-      const base = isSpacious() ? 3 : displayWidth("> ")
+      const base = 2 // `│ `(여유)·`> `(밀도) 모두 입력 텍스트 앞 2칸
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
       write(`${ESC}${inputRow};${col}H`)
     } else {
@@ -1293,6 +1345,17 @@ export function createTui(
     return `${text}\n\n${blocks.join("\n\n")}`
   }
 
+  // 한글 IME 조합 중 Enter 가 오면 조합 글자가 아직 state.input 에 반영되지
+  // 않았을 수 있다. 두 번의 setTimeout 으로 입력 이벤트가 먼저 처리되게 한 뒤
+  // 제출한다(opencode 와 같은 방식). 그 사이 더 입력되면 그것까지 포함된다.
+  const deferSubmit = () => {
+    setTimeout(() => {
+      setTimeout(() => {
+        if (!state.closed) submit()
+      }, 0)
+    }, 0)
+  }
+
   const submit = () => {
     const line = state.input
     state.input = ""
@@ -1690,7 +1753,8 @@ export function createTui(
         close()
         return
       case "input_submit":
-        submit()
+        // IME 조합 글자가 반영된 뒤 제출되도록 한 틱 미룬다.
+        deferSubmit()
         return
       case "session_abort":
         if (abortRequest()) addLog("(중단) 진행 중인 요청을 취소했다.")
