@@ -1238,6 +1238,36 @@ describe("session history", () => {
     expect(out.join("")).toContain("되돌릴 대화가 없다")
   })
 
+  test("turns 와 revertTo 는 선택한 사용자 턴까지만 남긴다", async () => {
+    const out: string[] = []
+    const replaced: Message[][] = []
+    const initial: Message[] = [
+      { role: "user", content: "첫 질문" },
+      { role: "assistant", content: "첫 응답" },
+      { role: "user", content: "둘째 질문" },
+      { role: "assistant", content: "둘째 응답" },
+      { role: "user", content: "셋째 질문" },
+      { role: "assistant", content: "셋째 응답" },
+    ]
+    const session = await openWith("revert-to", out, {
+      gate: textGate("응답"),
+      history: initial,
+      onReplace: (messages) => replaced.push(messages),
+    })
+    expect(session.turns()).toEqual([
+      { turn: 1, text: "첫 질문" },
+      { turn: 2, text: "둘째 질문" },
+      { turn: 3, text: "셋째 질문" },
+    ])
+    expect(session.revertTo(1)).toBe(true)
+    expect(replaced.at(-1)?.map((message) => message.content)).toEqual(["첫 질문", "첫 응답"])
+    await session.handleLine("/redo")
+    expect(replaced.at(-1)?.map((message) => message.content)).toEqual(initial.map((message) => message.content))
+    expect(session.revertTo(3)).toBe(false)
+    expect(session.revertTo(0)).toBe(true)
+    expect(replaced.at(-1)).toEqual([])
+  })
+
   test("/undo 는 도구가 바꾼 파일을 되돌리고 /redo 는 다시 적용한다", async () => {
     writeFileSync(join(root, "note.txt"), "원본\n")
     const out: string[] = []

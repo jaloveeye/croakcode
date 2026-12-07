@@ -13,6 +13,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { pathToFileURL } from "node:url"
 import {
   addMcpServer,
   beginMcpAuth,
@@ -78,6 +79,7 @@ function fakeServer(dir: string): string {
   writeFileSync(
     file,
     `
+import { writeFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 
 function send(message) {
@@ -88,11 +90,21 @@ const rl = createInterface({ input: process.stdin })
 rl.on("line", (line) => {
   if (!line.trim()) return
   const message = JSON.parse(line)
+  if (!message.method) {
+    if (message.id === 1000 && process.env.FAKE_MCP_ROOTS_OUT) {
+      writeFileSync(process.env.FAKE_MCP_ROOTS_OUT, JSON.stringify(message))
+    }
+    return
+  }
   if (message.method === "initialize") {
+    if (process.env.FAKE_MCP_INIT_OUT) writeFileSync(process.env.FAKE_MCP_INIT_OUT, JSON.stringify(message))
     send({ id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } })
     return
   }
-  if (message.method === "notifications/initialized") return
+  if (message.method === "notifications/initialized") {
+    if (process.env.FAKE_MCP_ROOTS_OUT) send({ id: 1000, method: "roots/list" })
+    return
+  }
   if (message.method === "tools/list") {
     if (process.env.FAKE_MCP_NO_TOOLS) {
       send({ id: message.id, error: { code: -32601, message: "method not found" } })
@@ -471,6 +483,37 @@ describe("mcp local", () => {
     }
   })
 
+  test("서버의 roots/list 요청에 cwd 루트를 돌려준다", async () => {
+    const dir = tempDir()
+    const server = fakeServer(dir)
+    const rootsOut = join(dir, "roots-response.json")
+    const initOut = join(dir, "initialize-request.json")
+    const runtime = await connectMcp({
+      cwd: dir,
+      config: localConfig(dir, server, { FAKE_MCP_ROOTS_OUT: rootsOut, FAKE_MCP_INIT_OUT: initOut }),
+    })
+    try {
+      const init = JSON.parse(readFileSync(initOut, "utf8")) as any
+      expect(init.params.capabilities).toEqual({ roots: { listChanged: false } })
+      let response: any
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (existsSync(rootsOut)) {
+          response = JSON.parse(readFileSync(rootsOut, "utf8"))
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(response).toMatchObject({
+        jsonrpc: "2.0",
+        id: 1000,
+        result: { roots: [{ uri: pathToFileURL(dir).href }] },
+      })
+      expect(response.result.roots[0].name).toBe(dir.split("/").pop())
+    } finally {
+      await runtime.close()
+    }
+  })
+
   test("환경 변수를 서버에 넘기고 내장 도구명과 겹치면 이름을 바꾼다", async () => {
     const dir = tempDir()
     const server = fakeServer(dir)
@@ -641,6 +684,61 @@ describe("mcp remote", () => {
     }
   })
 
+  test("Streamable HTTP 응답 스트림의 roots/list 요청에 응답한다", async () => {
+    let rootsResponse: any
+    let initCapabilities: any
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        if (request.method === "DELETE") return new Response(null, { status: 204 })
+        const body = (await request.json()) as { id?: number | string; method?: string; params?: any }
+        if (!body.method) {
+          if (body.id === 888) rootsResponse = body
+          return new Response(null, { status: 202 })
+        }
+        if (body.method === "initialize") {
+          initCapabilities = body.params.capabilities
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "rooted", version: "1" } },
+          })
+        }
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+        if (body.method === "tools/list") {
+          const request = { jsonrpc: "2.0", id: 888, method: "roots/list" }
+          const result = { jsonrpc: "2.0", id: body.id, result: { tools: [] } }
+          return new Response(
+            `event: message\ndata: ${JSON.stringify(request)}\n\nevent: message\ndata: ${JSON.stringify(result)}\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        return Response.json({ jsonrpc: "2.0", id: body.id, result: {} })
+      },
+    })
+    const config: McpConfig = {
+      servers: { rooted: { type: "remote", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 5000 } },
+      files: [],
+      skipped: [],
+      errors: [],
+    }
+    const runtime = await connectMcp({ cwd: "/tmp/rooted", config })
+    try {
+      expect(initCapabilities).toEqual({ roots: { listChanged: false } })
+      for (let attempt = 0; attempt < 50 && !rootsResponse; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(rootsResponse).toMatchObject({
+        id: 888,
+        result: { roots: [{ uri: "file:///tmp/rooted", name: "rooted" }] },
+      })
+    } finally {
+      await runtime.close()
+      server.stop(true)
+    }
+  })
+
   test("HTTP 응답 본문 상한을 넘으면 연결을 실패시킨다", async () => {
     const server = Bun.serve({
       port: 0,
@@ -774,6 +872,7 @@ describe("mcp oauth", () => {
     const encoder = new TextEncoder()
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined
     const paths: string[] = []
+    let rootsResponse: any
     const write = (text: string) => stream?.enqueue(encoder.encode(text))
     const server = Bun.serve({
       port: 0,
@@ -799,7 +898,14 @@ describe("mcp oauth", () => {
         if (request.method === "POST" && url.pathname === "/messages") {
           paths.push(`${url.pathname}${url.search}`)
           const body = (await request.json()) as { id?: number; method?: string; params?: Record<string, any> }
-          if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
+          if (!body.method) {
+            if (body.id === 777) rootsResponse = body
+            return new Response(null, { status: 202 })
+          }
+          if (body.method === "notifications/initialized") {
+            write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 777, method: "roots/list" })}\n\n`)
+            return new Response(null, { status: 202 })
+          }
           if (body.method === "tools/call") {
             write(
               `event: message\ndata: ${JSON.stringify({
@@ -845,6 +951,13 @@ describe("mcp oauth", () => {
       expect(runtime.servers[0]).toMatchObject({ name: "legacy", type: "remote", state: "connected", tools: 1 })
       expect(await runtime.call("legacy_echo", { text: "값" })).toBe("sse:값")
       expect(paths.every((path) => path === "/messages?session=abc")).toBe(true)
+      for (let attempt = 0; attempt < 50 && !rootsResponse; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(rootsResponse).toMatchObject({
+        id: 777,
+        result: { roots: [{ uri: pathToFileURL(process.cwd()).href }] },
+      })
     } finally {
       await runtime.close()
       server.stop(true)

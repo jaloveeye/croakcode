@@ -23,7 +23,8 @@ import {
 import { createServer } from "node:http"
 import { isIP } from "node:net"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { pathToFileURL } from "node:url"
 import { configDir } from "./auth"
 
 const CONFIG_MAX_BYTES = 64 * 1024
@@ -1564,6 +1565,40 @@ export async function authenticateMcp(name: string, options: AuthenticateMcpOpti
   await start.completion
 }
 
+export type McpRoot = { uri: string; name?: string }
+
+type ClientOptions = {
+  /** 서버가 roots/list 로 조회할 때 돌려줄 루트. */
+  roots?: () => McpRoot[]
+}
+
+function currentRoots(options: ClientOptions | undefined): McpRoot[] {
+  const roots = options?.roots?.() ?? []
+  const result: McpRoot[] = []
+  for (const root of roots) {
+    if (!root || typeof root.uri !== "string" || !root.uri.trim()) continue
+    result.push({
+      uri: root.uri,
+      ...(typeof root.name === "string" && root.name.trim() ? { name: root.name } : {}),
+    })
+    if (result.length >= 32) break
+  }
+  return result
+}
+
+/** 서버가 클라이언트로 보내는 요청 중 지원하는 것만 응답한다. */
+function serverResponse(message: { id?: unknown; method: string }, options: ClientOptions | undefined): unknown {
+  if (message.method === "roots/list") {
+    return { jsonrpc: "2.0", id: message.id, result: { roots: currentRoots(options) } }
+  }
+  if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} }
+  return {
+    jsonrpc: "2.0",
+    id: message.id,
+    error: { code: -32601, message: `method not supported: ${message.method}` },
+  }
+}
+
 type Client = {
   request(method: string, params: Record<string, unknown>, timeout: number): Promise<unknown>
   notify(method: string, params: Record<string, unknown>, timeout: number): Promise<void>
@@ -1582,7 +1617,12 @@ class StdioClient implements Client {
   private exited = false
   private lineBuffer = ""
 
-  constructor(command: string[], environment: Record<string, string> | undefined, cwd: string) {
+  constructor(
+    command: string[],
+    environment: Record<string, string> | undefined,
+    cwd: string,
+    private readonly options: ClientOptions = {},
+  ) {
     this.child = spawn(command[0], command.slice(1), {
       cwd,
       env: { ...process.env, ...environment },
@@ -1631,12 +1671,9 @@ class StdioClient implements Client {
 
   private handleMessage(message: JsonRpcMessage): void {
     const rawId = (message as { id?: unknown }).id
-    // 서버가 클라이언트에 요청하는 기능(roots/sampling 등)은 지원하지 않는다.
-    // 요청 id가 진행 중인 클라이언트 요청 id와 같아도 응답으로 오인하지 않는다.
+    // 서버 요청의 id가 진행 중인 클라이언트 요청 id와 같아도 응답으로 오인하지 않는다.
     if (typeof message.method === "string") {
-      if (rawId !== undefined) {
-        this.write({ jsonrpc: "2.0", id: rawId, error: { code: -32601, message: "method not supported" } })
-      }
+      if (rawId !== undefined) this.write(serverResponse({ id: rawId, method: message.method }, this.options))
       return
     }
     let numericId: number | undefined
@@ -1734,7 +1771,11 @@ function sseData(block: string): string {
   return data.join("\n")
 }
 
-function sseResult(block: string, id: number): { found: boolean; value?: unknown } {
+function sseResult(
+  block: string,
+  id: number,
+  onRequest?: (message: { id?: unknown; method: string }) => void,
+): { found: boolean; value?: unknown } {
   const data = sseData(block)
   if (!data || data === "[DONE]") return { found: false }
   let parsed: unknown
@@ -1745,14 +1786,24 @@ function sseResult(block: string, id: number): { found: boolean; value?: unknown
   }
   const messages = Array.isArray(parsed) ? parsed : [parsed]
   for (const message of messages) {
-    if (!isRecord(message) || !sameId(message.id, id)) continue
+    if (!isRecord(message)) continue
+    if (typeof message.method === "string") {
+      if (message.id !== undefined) onRequest?.({ id: message.id, method: message.method })
+      continue
+    }
+    if (!sameId(message.id, id)) continue
     if (message.error) throw rpcError(message.error as JsonRpcError)
     return { found: true, value: message.result }
   }
   return { found: false }
 }
 
-async function readSseResponse(response: Response, id: number, signal: AbortSignal): Promise<unknown> {
+async function readSseResponse(
+  response: Response,
+  id: number,
+  signal: AbortSignal,
+  onRequest?: (message: { id?: unknown; method: string }) => void,
+): Promise<unknown> {
   if (!response.body) throw new McpError("protocol", "MCP SSE 응답 본문이 없다")
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -1768,13 +1819,13 @@ async function readSseResponse(response: Response, id: number, signal: AbortSign
       const parsed = sseEvents(buffer)
       buffer = parsed.rest
       for (const block of parsed.events) {
-        const result = sseResult(block, id)
+        const result = sseResult(block, id, onRequest)
         if (result.found) return result.value
       }
     }
     buffer += decoder.decode()
     if (buffer.trim()) {
-      const result = sseResult(buffer, id)
+      const result = sseResult(buffer, id, onRequest)
       if (result.found) return result.value
     }
   } finally {
@@ -1796,6 +1847,7 @@ class HttpMcpClient implements Client {
     private readonly url: string,
     private readonly headers: Record<string, string> | undefined,
     private readonly auth?: RemoteAuth,
+    private readonly options: ClientOptions = {},
   ) {}
 
   private baseHeaders(): Record<string, string> {
@@ -1850,6 +1902,18 @@ class HttpMcpClient implements Client {
     return new McpError("http", `MCP HTTP ${response.status}${text ? `: ${text}` : ""}`)
   }
 
+  /** Streamable HTTP 응답 스트림에 섞여 오는 서버 요청(roots/list 등)에 응답한다. */
+  private answerRequest(message: { id?: unknown; method: string }): void {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5_000)
+    void this.sendWithAuth(serverResponse(message, this.options), controller.signal)
+      .then((response) => response.body?.cancel())
+      .catch(() => {
+        // 서버 요청 응답 실패는 원래 클라이언트 요청 결과를 막지 않는다.
+      })
+      .finally(() => clearTimeout(timer))
+  }
+
   async request(method: string, params: Record<string, unknown>, timeout: number): Promise<unknown> {
     const id = this.nextId++
     const controller = new AbortController()
@@ -1858,7 +1922,9 @@ class HttpMcpClient implements Client {
       const response = await this.sendWithAuth({ jsonrpc: "2.0", id, method, params }, controller.signal)
       if (!response.ok) throw await this.errorOf(response)
       const type = response.headers.get("content-type") ?? ""
-      if (type.includes("text/event-stream")) return await readSseResponse(response, id, controller.signal)
+      if (type.includes("text/event-stream")) {
+        return await readSseResponse(response, id, controller.signal, (message) => this.answerRequest(message))
+      }
       const parsed = await readJsonBody(response, "MCP")
       if (!isRecord(parsed) && !Array.isArray(parsed)) {
         throw new McpError("protocol", "MCP HTTP 응답이 객체가 아니다")
@@ -1935,6 +2001,7 @@ class SseMcpClient implements Client {
     private readonly headers: Record<string, string> | undefined,
     private readonly auth?: RemoteAuth,
     handshakeTimeout = 5_000,
+    private readonly options: ClientOptions = {},
   ) {
     const endpoint = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -2074,7 +2141,11 @@ class SseMcpClient implements Client {
       return
     }
     for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
-      if (!isRecord(message) || typeof message.method === "string") continue
+      if (!isRecord(message)) continue
+      if (typeof message.method === "string") {
+        if (message.id !== undefined) this.answerRequest({ id: message.id, method: message.method })
+        continue
+      }
       const rawId = message.id
       const id =
         typeof rawId === "number"
@@ -2090,6 +2161,19 @@ class SseMcpClient implements Client {
       if (message.error) pending.reject(rpcError(message.error as JsonRpcError))
       else pending.resolve(message.result)
     }
+  }
+
+  /** SSE 스트림으로 오는 서버 요청(roots/list 등)에 응답한다. */
+  private answerRequest(message: { id?: unknown; method: string }): void {
+    if (!this.endpoint) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5_000)
+    void this.post(serverResponse(message, this.options), controller.signal)
+      .then((response) => response.body?.cancel())
+      .catch(() => {
+        // 서버 요청 응답 실패는 스트림을 끊지 않는다.
+      })
+      .finally(() => clearTimeout(timer))
   }
 
   private async post(body: unknown, signal: AbortSignal): Promise<Response> {
@@ -2220,12 +2304,12 @@ class SseMcpClient implements Client {
 
 type RawTool = { name: string; description: string; inputSchema: Record<string, unknown> }
 
-async function initialize(client: Client, timeout: number): Promise<void> {
+async function initialize(client: Client, timeout: number, options?: ClientOptions): Promise<void> {
   const result = await client.request(
     "initialize",
     {
       protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
+      capabilities: options?.roots ? { roots: { listChanged: false } } : {},
       clientInfo: CLIENT_INFO,
     },
     timeout,
@@ -2556,27 +2640,34 @@ export type ConnectMcpOptions = {
   /** 내장·플러그인 도구 이름. MCP 도구가 같은 이름을 쓰면 노출하지 않는다. */
   reservedTools?: string[]
   config?: McpConfig
+  /** 서버가 roots/list 로 조회할 루트. 기본값은 cwd 하나다. */
+  roots?: () => McpRoot[]
 }
 
 /**
  * 원격 서버는 Streamable HTTP 를 먼저 시도하고, 실패하면 레거시 SSE 로 넘어간다.
  * OAuth 401 은 다른 전송을 시도하지 않고 그대로 알린다(둘 다 같은 인증을 쓴다).
  */
-async function openRemote(name: string, server: McpRemoteConfig, deadline: number): Promise<Client> {
+async function openRemote(
+  name: string,
+  server: McpRemoteConfig,
+  deadline: number,
+  options: ClientOptions,
+): Promise<Client> {
   const auth = remoteAuth(name, server)
   await auth?.prepare()
   const remaining = () => Math.max(1, deadline - Date.now())
-  const http = new HttpMcpClient(server.url, server.headers, auth)
+  const http = new HttpMcpClient(server.url, server.headers, auth, options)
   try {
-    await initialize(http, remaining())
+    await initialize(http, remaining(), options)
     return http
   } catch (error) {
     await http.close()
     if (error instanceof McpError && (error.code === "auth" || error.code === "auth_registration")) throw error
   }
-  const sse = new SseMcpClient(server.url, server.headers, auth, remaining())
+  const sse = new SseMcpClient(server.url, server.headers, auth, remaining(), options)
   try {
-    await initialize(sse, remaining())
+    await initialize(sse, remaining(), options)
     return sse
   } catch (error) {
     await sse.close()
@@ -2588,6 +2679,8 @@ async function openRemote(name: string, server: McpRemoteConfig, deadline: numbe
 export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRuntime> {
   const cwd = options.cwd ?? process.cwd()
   const config = options.config ?? loadMcpConfig(cwd)
+  const roots = options.roots ?? (() => [{ uri: pathToFileURL(cwd).href, name: basename(cwd) || cwd }])
+  const clientOptions: ClientOptions = { roots }
   const serverConfigs = new Map(Object.entries(config.servers))
   const connections = new Map<string, Connection>()
   const assignments = new Map<string, string[]>()
@@ -2653,10 +2746,10 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
     try {
       const deadline = Date.now() + server.timeout
       if (server.type === "local") {
-        client = new StdioClient(server.command, server.environment, cwd)
-        await initialize(client, Math.max(1, deadline - Date.now()))
+        client = new StdioClient(server.command, server.environment, cwd, clientOptions)
+        await initialize(client, Math.max(1, deadline - Date.now()), clientOptions)
       } else {
-        client = await openRemote(name, server, deadline)
+        client = await openRemote(name, server, deadline, clientOptions)
       }
       let tools: RawTool[] = []
       try {

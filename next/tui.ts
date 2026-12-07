@@ -1,8 +1,17 @@
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { randomUUID } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import type { TokenUsage } from "./chat"
 import {
   SESSION_SLASH_COMMANDS,
@@ -867,6 +876,7 @@ export function createTui(
     { name: "commands", summary: "사용자 명령·스킬·MCP 프롬프트를 본다" },
     { name: "todos", summary: "세션 할 일 목록을 본다" },
     { name: "timeline", summary: "메시지 타임라인을 본다" },
+    { name: "revert", summary: "메시지 단위로 대화를 되돌린다" },
     { name: "copy", summary: "마지막 assistant 메시지나 전체 트랜스크립트를 복사한다" },
     { name: "compact", summary: "이전 대화를 요약해 줄인다" },
     { name: "context", summary: "컨텍스트 한도와 사용률을 본다" },
@@ -929,6 +939,50 @@ export function createTui(
     copyToClipboard(state.session?.transcriptText() ?? null, "세션 트랜스크립트", "복사할 대화가 없다.")
   }
 
+  const MENTION_FILE_MAX = 256 * 1024
+  const MENTION_TOTAL_MAX = 1024 * 1024
+
+  /**
+   * 프롬프트의 `@경로`를 실제 파일 내용 블록으로 바꾼다. 읽을 수 없거나 너무 큰
+   * 파일, 바이너리 파일은 원래 토큰만 남기고 모델이 직접 읽도록 둔다.
+   */
+  const expandMentions = (text: string): string => {
+    if (text.trimStart().startsWith("/") || text.trimStart().startsWith("!")) return text
+    const root = resolve(state.status.cwd || process.cwd())
+    let realRoot: string
+    try {
+      realRoot = realpathSync(root)
+    } catch {
+      realRoot = root
+    }
+    const withinRoot = (path: string) =>
+      path === realRoot || path.startsWith(realRoot.endsWith(sep) ? realRoot : realRoot + sep)
+    const seen = new Set<string>()
+    const blocks: string[] = []
+    let total = 0
+    for (const match of text.matchAll(/(^|\s)@([^\s@]+)/g)) {
+      const token = match[2] as string
+      if (seen.has(token)) continue
+      seen.add(token)
+      try {
+        // 심볼릭 링크로 작업 디렉터리 밖을 읽지 않도록 실제 경로로 확인한다.
+        const absolute = realpathSync(resolve(root, token))
+        if (!withinRoot(absolute)) continue
+        const stat = statSync(absolute)
+        if (!stat.isFile() || stat.size > MENTION_FILE_MAX || total + stat.size > MENTION_TOTAL_MAX) continue
+        const content = readFileSync(absolute, "utf8")
+        if (content.includes("\0")) continue
+        if (total + Buffer.byteLength(content, "utf8") > MENTION_TOTAL_MAX) continue
+        total += Buffer.byteLength(content, "utf8")
+        blocks.push(`<file path="${token}">\n${content.replace(/\r\n/g, "\n").replace(/\n+$/, "")}\n</file>`)
+      } catch {
+        // 없는 파일이나 읽기 실패는 일반 텍스트로 둔다.
+      }
+    }
+    if (blocks.length === 0) return text
+    return `${text}\n\n${blocks.join("\n\n")}`
+  }
+
   const submit = () => {
     const line = state.input
     state.input = ""
@@ -981,6 +1035,35 @@ export function createTui(
         }
         void state.session.switchProject(value)
       })
+      return
+    }
+    if (command === "/revert") {
+      const turns = state.session?.turns?.() ?? []
+      if (turns.length === 0) {
+        addLog("되돌릴 사용자 메시지가 없다.")
+        return
+      }
+      openDialog(
+        "메시지 되돌리기",
+        turns
+          .slice()
+          .reverse()
+          .map((turn) => {
+            const first = turn.text.split("\n")[0] ?? ""
+            const preview = first.length > 80 ? first.slice(0, 79) + "…" : first
+            return {
+              label: `턴 ${turn.turn}: ${preview || "(빈 메시지)"}`,
+              value: String(turn.turn),
+              description: `턴 ${turn.turn} 이후의 대화와 파일 변경을 되돌린다`,
+            }
+          }),
+        (item) => {
+          const turn = Number(item.value)
+          if (state.session?.revertTo?.(turn)) addLog(`턴 ${turn} 이후를 되돌렸다. /redo 로 복구할 수 있다.`)
+          else addLog("선택한 턴 이후에 되돌릴 내용이 없다.")
+        },
+        "선택한 턴까지만 남기고 이후 대화·파일 변경을 되돌린다.",
+      )
       return
     }
     if (command === "/sessions") {
@@ -1053,7 +1136,7 @@ export function createTui(
         })
       return
     }
-    void state.session.handleLine(line)
+    void state.session.handleLine(expandMentions(line))
   }
 
   let mentionCache: { root: string; at: number; files: string[] } | null = null

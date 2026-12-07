@@ -5,7 +5,12 @@ import type { Ask } from "./question"
 import type { Gate } from "./gate"
 import type { ImageAttachment } from "./image"
 import type { Message } from "./chat"
-import { startSession, type Session } from "./session"
+import {
+  startSession,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type Session,
+} from "./session"
 import {
   createHistoryStore,
   exportHistoryV2,
@@ -532,10 +537,8 @@ export class AcpServer {
       input: new PassThrough(),
       output: sink,
       gate: this.gate,
-      ask:
-        this.ask ??
-        (async (prompt) =>
-          prompt.startsWith("shell 승인 필요") ? this.askShellApproval(state.id, prompt) : ""),
+      ask: this.ask ?? (async () => ""),
+      approve: (request) => this.askApproval(state.id, request),
       tui: noopTui(),
       history,
       title: loaded.title ?? undefined,
@@ -584,39 +587,57 @@ export class AcpServer {
   }
 
   /**
-   * 셸 실행 승인을 ACP 클라이언트에 요청한다. 클라이언트가 승인하면 "y", 거부하거나
-   * 응답을 보내지 못하면 "n"을 돌려준다.
+   * 도구 실행 승인을 ACP 클라이언트에 요청한다. ACP 의 optionId 를 세션 승인 정책으로
+   * 옮기고, 프로젝트/워크스페이스/전역 범위는 저장 가능한 규칙이 있을 때만 제시한다.
    */
-  private async askShellApproval(sessionId: string, prompt: string): Promise<string> {
+  private async askApproval(sessionId: string, request: ApprovalRequest): Promise<ApprovalDecision> {
+    const canStore = request.allowAlways !== false && !!request.rule && request.rule.patterns.length > 0
+    const options: Array<{ optionId: string; name: string; kind: string }> = [
+      { optionId: "allow_once", name: "이번만 승인", kind: "allow_once" },
+    ]
+    if (request.allowAlways !== false) {
+      options.push({ optionId: "allow_always", name: "이 세션에서 항상 허용", kind: "allow_always" })
+    }
+    if (canStore) {
+      options.push({ optionId: "allow_project", name: "이 프로젝트에서 항상 허용", kind: "allow_always" })
+      if (request.workspace?.directory) {
+        options.push({ optionId: "allow_workspace", name: "이 워크스페이스에서 항상 허용", kind: "allow_always" })
+      }
+      options.push({ optionId: "allow_global", name: "모든 프로젝트에서 항상 허용", kind: "allow_always" })
+    }
+    options.push({ optionId: "reject_once", name: "거부", kind: "reject_once" })
+
+    const outcomes: Record<string, ApprovalDecision> = {
+      allow_once: "once",
+      allow_always: "always",
+      allow_project: "always-project",
+      allow_workspace: "always-workspace",
+      allow_global: "always-global",
+      reject_once: "deny",
+    }
     try {
       const result = await this.clientRequest(
         "session/request_permission",
         {
           sessionId,
           toolCall: {
-            toolCallId: `shell_${sessionId}_${Date.now()}`,
-            title: prompt,
-            kind: "execute",
+            toolCallId: `${request.kind}_${sessionId}_${Date.now()}`,
+            title: request.prompt.split("\n")[0] || request.title,
+            kind: request.kind === "shell" ? "execute" : "other",
             status: "pending",
           },
-          options: [
-            { optionId: "allow_once", name: "이번만 승인", kind: "allow_once" },
-            { optionId: "reject_once", name: "거부", kind: "reject_once" },
-          ],
+          options,
         },
         sessionId,
       )
       const outcome = asRecord(result.outcome)
-      if (
-        outcome.outcome === "selected" &&
-        typeof outcome.optionId === "string" &&
-        outcome.optionId.startsWith("allow")
-      ) {
-        return "y"
+      if (outcome.outcome === "selected" && typeof outcome.optionId === "string") {
+        const decision = outcomes[outcome.optionId]
+        if (decision) return decision
       }
-      return "n"
+      return "deny"
     } catch {
-      return "n"
+      return "deny"
     }
   }
 

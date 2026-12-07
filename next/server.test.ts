@@ -579,6 +579,10 @@ describe("serve API", () => {
     expect(html).toContain('id="composer"')
     expect(html).toContain('id="sessions"')
     expect(html).toContain('id="files"')
+    expect(html).toContain('id="permission-banner"')
+    expect(html).toContain('id="abort-session"')
+    expect(html).toContain('id="delete-session"')
+    expect(html).toContain("/permission/")
     expect(html).toContain("image/png,image/jpeg,image/gif,image/webp")
   })
 

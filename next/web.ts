@@ -89,6 +89,16 @@ export const WEB_HTML = `<!doctype html>
     white-space: nowrap;
   }
   #messages { flex: 1; overflow: auto; padding: 16px; }
+  #permission-banner { border-bottom: 1px solid #6b4b00; background: #2b210d; padding: 10px 16px; display: none; }
+  #permission-banner.show { display: block; }
+  #permission-banner .permission-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+  #permission-banner .permission-item + .permission-item { border-top: 1px solid #6b4b00; }
+  #permission-banner pre { flex: 1 1 280px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #ffd479; }
+  #permission-banner button.approve { border-color: #2f7d32; }
+  #permission-banner button.reject { border-color: #8b2f2f; }
+  #session-actions { display: flex; gap: 6px; margin-left: auto; }
+  #session-actions button { padding: 3px 8px; font-size: 12px; }
+  #session-title { display: flex; align-items: center; gap: 8px; }
   .msg { border-left: 2px solid var(--line); padding: 0 0 14px 12px; margin-bottom: 14px; }
   .msg.user { border-left-color: #58a6ff; }
   .msg.assistant { border-left-color: var(--accent); }
@@ -134,7 +144,8 @@ export const WEB_HTML = `<!doctype html>
     <ul id="sessions"></ul>
   </aside>
   <section>
-    <div id="session-title">세션을 선택하세요</div>
+    <div id="session-title"><span id="session-label">세션을 선택하세요</span><span id="session-actions" hidden><button type="button" id="abort-session">중단</button><button type="button" id="delete-session">삭제</button></span></div>
+    <div id="permission-banner"></div>
     <div id="messages"><div id="empty">왼쪽에서 세션을 고르거나 새 세션을 만드세요.</div></div>
     <form id="composer">
       <div id="attachments"></div>
@@ -153,7 +164,8 @@ export const WEB_HTML = `<!doctype html>
     status: {},
     current: null,
     busy: false,
-    attachments: []
+    attachments: [],
+    permissions: []
   };
   function $(id) { return document.getElementById(id); }
   function setStatus(text, bad) {
@@ -296,13 +308,98 @@ export const WEB_HTML = `<!doctype html>
   async function openSession(id) {
     var item = state.sessions.find(function (entry) { return entry.id === id; });
     state.current = id;
-    $("session-title").textContent = item ? titleOf(item) + "  (" + id + ")" : id;
+    state.permissions = [];
+    renderPermissions();
+    $("session-label").textContent = item ? titleOf(item) + "  (" + id + ")" : id;
+    $("session-actions").hidden = false;
     renderSessions();
     setStatus("불러오는 중...");
     try {
       var messages = await api("/session/" + encodeURIComponent(id) + "/message");
       renderMessages(messages);
+      await refreshPermissions();
       setStatus("준비됨");
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+  }
+  function renderPermissions() {
+    var banner = $("permission-banner");
+    banner.textContent = "";
+    if (!state.permissions || state.permissions.length === 0) {
+      banner.className = "";
+      return;
+    }
+    banner.className = "show";
+    state.permissions.forEach(function (approval) {
+      var item = document.createElement("div");
+      item.className = "permission-item";
+      var label = document.createElement("pre");
+      label.textContent = approval.title || ("승인 필요: " + approval.permission);
+      var approve = document.createElement("button");
+      approve.type = "button";
+      approve.className = "approve";
+      approve.textContent = "이번만 승인";
+      approve.addEventListener("click", function () { replyPermission(approval.id, "once"); });
+      var reject = document.createElement("button");
+      reject.type = "button";
+      reject.className = "reject";
+      reject.textContent = "거부";
+      reject.addEventListener("click", function () { replyPermission(approval.id, "reject"); });
+      item.appendChild(label);
+      item.appendChild(approve);
+      item.appendChild(reject);
+      banner.appendChild(item);
+    });
+  }
+  async function refreshPermissions() {
+    if (!state.current) {
+      state.permissions = [];
+      renderPermissions();
+      return;
+    }
+    try {
+      state.permissions = await api("/session/" + encodeURIComponent(state.current) + "/permission");
+      renderPermissions();
+    } catch (error) {
+      // 권한 조회 실패가 대화 갱신을 막지 않는다.
+    }
+  }
+  async function replyPermission(id, reply) {
+    try {
+      await api("/permission/" + encodeURIComponent(id) + "/reply", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reply: reply })
+      });
+      await refreshPermissions();
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+  }
+  async function abortCurrent() {
+    if (!state.current) return;
+    try {
+      await api("/session/" + encodeURIComponent(state.current) + "/abort", { method: "POST" });
+      setStatus("중단 요청됨");
+      await refreshPermissions();
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+  }
+  async function deleteCurrent() {
+    if (!state.current) return;
+    if (!confirm("이 세션을 삭제할까요?")) return;
+    try {
+      await api("/session/" + encodeURIComponent(state.current), { method: "DELETE" });
+      state.current = null;
+      state.permissions = [];
+      renderPermissions();
+      $("session-label").textContent = "세션을 선택하세요";
+      $("session-actions").hidden = true;
+      $("messages").textContent = "";
+      await refreshSessions();
+      setStatus("삭제됨");
     } catch (error) {
       setStatus(error.message, true);
     }
@@ -343,7 +440,10 @@ export const WEB_HTML = `<!doctype html>
     state.status = {};
     renderSessions();
     $("messages").textContent = "";
-    $("session-title").textContent = "세션을 선택하세요";
+    $("session-label").textContent = "세션을 선택하세요";
+    $("session-actions").hidden = true;
+    state.permissions = [];
+    renderPermissions();
     setStatus("연결 해제됨");
   });
   function renderAttachments() {
@@ -424,6 +524,8 @@ export const WEB_HTML = `<!doctype html>
     }
   });
   $("new-session").addEventListener("click", createSession);
+  $("abort-session").addEventListener("click", abortCurrent);
+  $("delete-session").addEventListener("click", deleteCurrent);
   $("filter").addEventListener("input", renderSessions);
   $("composer").addEventListener("submit", async function (event) {
     event.preventDefault();
@@ -466,7 +568,8 @@ export const WEB_HTML = `<!doctype html>
   }).catch(function () {});
   setInterval(function () {
     refreshStatuses().catch(function () {});
-  }, 5000);
+    refreshPermissions().catch(function () {});
+  }, 2000);
 })();
 </script>
 </body>

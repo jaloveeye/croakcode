@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
@@ -18,6 +18,7 @@ type FakeSession = Session & {
   switched: string[]
   images: Array<{ mime: string; data: string; size: number; filename?: string }>
   choiceSets: Partial<Record<SessionChoiceKind, SessionChoices>>
+  reverted: number[]
 }
 
 function fakeSession(): FakeSession {
@@ -30,6 +31,7 @@ function fakeSession(): FakeSession {
     switched: [] as string[],
     interrupts: 0,
     choiceSets: {} as Partial<Record<SessionChoiceKind, SessionChoices>>,
+    reverted: [] as number[],
     handleLine(line: string) {
       lines.push(line)
       images.length = 0
@@ -44,6 +46,16 @@ function fakeSession(): FakeSession {
     },
     historyView(id: string) {
       return `세션: ${id}\n\n사용자: 안녕`
+    },
+    turns() {
+      return [
+        { turn: 1, text: "첫 질문" },
+        { turn: 2, text: "둘째 질문" },
+      ]
+    },
+    revertTo(turn: number) {
+      s.reverted.push(turn)
+      return true
     },
     lastAssistantText() {
       return "마지막 assistant 응답"
@@ -98,6 +110,7 @@ function harness(
     plugins?: LoadedTuiPlugins
     width?: number
     height?: number
+    cwd?: string
   } = {},
 ): Harness {
   const stdin = new PassThrough()
@@ -110,7 +123,7 @@ function harness(
   const tui = createTui(
     stdin as unknown as NodeJS.ReadStream,
     out as unknown as NodeJS.WriteStream,
-    { name: "t1", inbound: "hold", activity: "idle", peers: 1 },
+    { name: "t1", inbound: "hold", activity: "idle", peers: 1, cwd: options.cwd },
     {
       stashFile,
       readClipboard: options.readClipboard,
@@ -169,6 +182,42 @@ describe("tui 입력 편집", () => {
     open.send("\r")
     await sleep(30)
     expect(open.session.lines).toEqual(["@src/index.ts "])
+  })
+
+  test("@ 파일 멘션은 제출할 때 파일 내용을 프롬프트에 첨부한다", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "croak-tui-mention-"))
+    try {
+      writeFileSync(join(cwd, "note.ts"), "export const answer = 42\n")
+      open = harness({ cwd, listFiles: () => ["note.ts"] })
+      open.send("@note.ts 이 파일을 봐\r")
+      await sleep(30)
+      const sent = open.session.lines.join("\n")
+      expect(sent).toContain("@note.ts 이 파일을 봐")
+      expect(sent).toContain('<file path="note.ts">')
+      expect(sent).toContain("export const answer = 42")
+      expect(sent).toContain("</file>")
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  test("@ 파일 멘션은 작업 디렉터리 밖을 가리키는 심볼릭 링크를 첨부하지 않는다", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "croak-tui-mention-"))
+    const outside = mkdtempSync(join(tmpdir(), "croak-tui-outside-"))
+    try {
+      writeFileSync(join(outside, "secret.txt"), "TOP-SECRET\n")
+      symlinkSync(join(outside, "secret.txt"), join(cwd, "link.txt"))
+      open = harness({ cwd, listFiles: () => ["link.txt"] })
+      open.send("@link.txt 읽어\r")
+      await sleep(30)
+      const sent = open.session.lines.join("\n")
+      expect(sent).toContain("@link.txt 읽어")
+      expect(sent).not.toContain("TOP-SECRET")
+      expect(sent).not.toContain('<file path="link.txt">')
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      rmSync(outside, { recursive: true, force: true })
+    }
   })
 
   test("@ 파일 멘션은 화살표로 선택하고 Enter 로 삽입한다", async () => {
@@ -1217,6 +1266,20 @@ describe("tui 대화상자", () => {
     open.send("\r")
     await sleep(30)
     expect(open.session.lines).toEqual(["/help"])
+  })
+
+  test("/revert 는 사용자 턴 목록을 열고 선택한 턴으로 되돌린다", async () => {
+    open = harness()
+    open.send("/revert\r")
+    await sleep(30)
+    expect(open.frame()).toContain("메시지 되돌리기")
+    expect(open.frame()).toContain("턴 2: 둘째 질문")
+    open.send("j")
+    await sleep(10)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.reverted).toEqual([1])
+    expect(open.frame()).toContain("턴 1 이후를 되돌렸다")
   })
 
   test("/providers 대화상자는 게이트 로그인을 시작한다", async () => {

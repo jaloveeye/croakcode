@@ -823,6 +823,10 @@ export type Session = {
   switchProject?(id: string): Promise<boolean>
   /** 저장된 세션을 타임라인 텍스트로 읽는다. 없으면 null. */
   historyView(id: string): string | null
+  /** 현재 대화의 사용자 턴 목록(1부터 센다). TUI 되돌리기 대화상자에 쓴다. */
+  turns(): Array<{ turn: number; text: string }>
+  /** 지정한 사용자 턴까지만 남기고 그 뒤를 되돌린다. 되돌릴 것이 없으면 false. */
+  revertTo(turn: number): boolean
   /** 마지막 assistant 메시지의 본문. 텍스트가 없으면 null. */
   lastAssistantText(): string | null
   /** 현재 대화를 복사하기 좋은 마크다운 트랜스크립트로 만든다. */
@@ -4642,12 +4646,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit(current())
   }
 
-  const undoCommand = (argText: string): void => {
-    const rounds = argText ? Number(argText) : 1
-    if (!Number.isInteger(rounds) || rounds < 1 || rounds > 50) {
-      emit("사용법: /undo [1-50]")
-      return
-    }
+  const undoTurns = (rounds: number): boolean => {
     let next = history
     let undone = 0
     while (undone < rounds) {
@@ -4656,10 +4655,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       next = next.slice(0, index)
       undone += 1
     }
-    if (undone === 0) {
-      emit("되돌릴 대화가 없다.")
-      return
-    }
+    if (undone === 0) return false
     const remainingTurns = next.filter((message) => message.role === "user").length
     const snapshots = turnSnapshots.filter((item) => item.turn >= remainingTurns)
     // 되돌리기 전 현재 파일 상태를 redo 용으로 남긴다.
@@ -4687,6 +4683,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const filesNote = parts.length > 0 ? ` 파일 ${parts.join(", ")}.` : ""
     replaceHistory(next, "undo")
     emit(`마지막 ${undone}턴을 되돌렸다.${filesNote} /redo 로 복구할 수 있다.`)
+    return true
+  }
+
+  const undoCommand = (argText: string): void => {
+    const rounds = argText ? Number(argText) : 1
+    if (!Number.isInteger(rounds) || rounds < 1 || rounds > 50) {
+      emit("사용법: /undo [1-50]")
+      return
+    }
+    if (!undoTurns(rounds)) emit("되돌릴 대화가 없다.")
   }
 
   const redoCommand = (): void => {
@@ -5237,6 +5243,24 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     },
     switchProject,
     historyView,
+    turns() {
+      return history
+        .filter((message) => message.role === "user")
+        .map((message, index) => ({
+          turn: index + 1,
+          text:
+            typeof message.content === "string" && message.content
+              ? message.content
+              : message.images?.length
+                ? `[이미지 ${message.images.length}개]`
+                : "",
+        }))
+    },
+    revertTo(turn: number) {
+      const total = history.filter((message) => message.role === "user").length
+      if (!Number.isInteger(turn) || turn < 0 || turn > total) return false
+      return turn === total ? false : undoTurns(total - turn)
+    },
     lastAssistantText,
     transcriptText,
     tasks: () => listTasks(taskParentID, 50),

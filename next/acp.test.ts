@@ -303,6 +303,65 @@ describe("acp", () => {
     }
   })
 
+  test("ACP 승인은 프로젝트/전역 범위 선택지를 제공하고 저장한다", async () => {
+    const reply = (text: string) =>
+      sse([
+        { choices: [{ index: 0, delta: { role: "assistant", content: text } }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      ])
+    const args = { command: "bun", args: ["-e", "console.log('acp-scope')"] }
+    const gate = permitScriptGate((index) => (index === 0 ? tool("shell", args) : reply("범위 승인 완료")))
+    const first = new AcpServer({ cwd: root, version: "test", output, gate })
+    try {
+      const created = (await first.request("session/new", { cwd: root, mcpServers: [] })) as Json
+      const pending = first.request("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "프로젝트 범위로 승인해줘" }],
+      }) as Promise<Json>
+      let request: Json | undefined
+      for (let i = 0; i < 100 && !request; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        request = output.messages.find((message) => message.method === "session/request_permission")
+      }
+      expect(request).toBeDefined()
+      const options = ((request?.params as Json).options ?? []) as Array<{ optionId: string }>
+      const ids = options.map((option) => option.optionId)
+      expect(ids).toContain("allow_once")
+      expect(ids).toContain("allow_always")
+      expect(ids).toContain("allow_project")
+      expect(ids).toContain("allow_global")
+      expect(ids).not.toContain("allow_workspace")
+      await first.receive(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: request?.id,
+          result: { outcome: { outcome: "selected", optionId: "allow_project" } },
+        }),
+      )
+      expect((await pending).stopReason).toBe("end_turn")
+    } finally {
+      await first.close()
+    }
+
+    output.messages.length = 0
+    const secondGate = permitScriptGate((index) => (index === 0 ? tool("shell", args) : reply("저장된 승인")))
+    const second = new AcpServer({ cwd: root, version: "test", output, gate: secondGate })
+    try {
+      const created = (await second.request("session/new", { cwd: root, mcpServers: [] })) as Json
+      const result = (await second.request("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "같은 명령을 다시 실행해줘" }],
+      })) as Json
+      expect(result.stopReason).toBe("end_turn")
+      expect(output.messages.some((message) => message.method === "session/request_permission")).toBe(false)
+      expect(secondGate.bodies.at(-1)?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+        "acp-scope",
+      )
+    } finally {
+      await second.close()
+    }
+  })
+
   test("stdin 이 닫히면 runAcp 가 정리되고 끝난다", async () => {
     const { runAcp } = await import("./acp")
     const input = new PassThrough()
