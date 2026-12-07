@@ -53,7 +53,7 @@
 | 비교 대상 | `next/` (배포 소스, `package:release` → `dist/release/<version>`) vs `upstream/` (이전 `croakcode`) |
 | `next` 테스트 기록 | 773 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. ACP 구조화 승인·웹 승인 API·TUI `/revert`·`@` 파일 첨부/심볼릭 링크 차단·MCP roots/sampling(stdio/HTTP/SSE)·roots 변경 알림·워크스페이스 설정 상속·deny 규칙 편집·기존 `~/.croakcode` 전역 설정·에이전트 정의 로드 테스트 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행). 기존 `croakcode` 레이아웃 릴리스 패키징/설치 테스트 통과(`node --test tests/next-release.test.mjs`) |
 | 루트 테스트 기록 | 181 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-07 재실행) |
-| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. 별도 `croakcode-next` 채널도 유지한다. 실제 공개 릴리스 태그 게시는 아직 |
+| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했고, `v0.7.0`을 GitHub Release 최신 릴리스로 게시했다(CI run 47749994418). 별도 `croakcode-next` 채널도 유지한다 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
 
 ## 3. 실행 모델 / 에이전트
@@ -243,8 +243,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 항목 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| 바이너리 | `croakcode` (upstream release) | `croakcode` (Bun compile, 5개 타깃, 게이트 `/download`) + 별도 `croakcode-next` 채널 | 동등 | `v0.7.0` 첫 태그 게시 전 |
-| 릴리스 패키징 | `build-release.sh` + `package-release.py` | `package:release`가 `next/cli.ts`를 `bin/croakcode`+`config/`+`SHA256SUMS`+`manifest.json`으로 묶고 `release` CI가 `v*` 태그에 게시. `package:next`/`install-next.sh`는 별도 채널 | 동등 | 첫 `v0.7.0` 태그 CI 실행 전 |
+| 바이너리 | `croakcode` (upstream release) | `croakcode` (Bun compile, 5개 타깃, 게이트 `/download`) + 별도 `croakcode-next` 채널 | 동등 | — |
+| 릴리스 패키징 | `build-release.sh` + `package-release.py` | `package:release`가 `next/cli.ts`를 `bin/croakcode`+`config/`+`SHA256SUMS`+`manifest.json`으로 묶고 `release` CI가 `v*` 태그에 게시. `package:next`/`install-next.sh`는 별도 채널 | 동등 | — |
 | upgrade/uninstall | 있음 | `upgrade`·`uninstall` 지원, `uninstall`은 `~/.local/share/croakcode` 기존 배포 경로도 제거 | 부분~동등 | Windows 자동 업데이트/설치 경로는 미검증 |
 | generate/console | 있음 | OpenAPI 3.1 JSON(+`x-codeSamples`) / 계정·조직 콘솔 CLI | 부분~동등 | prettier 포맷·SDK 생성 파이프라인 없음, 콘솔 저장소는 JSON |
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
@@ -330,7 +330,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] upstream 템플릿 import 제거: `init`/`review` 템플릿을 `next/templates/`로 복사해 `build:next`가 `upstream/` 없이 동작한다 (`next/commands.ts`, `next/templates/`)
 - [ ] `next`를 실제 `croakcode` 배포로 전환
   - [x] `next` 전용 비파괴 릴리스 경로: `package:next`, `install-next.sh`, `next release` CI(태그 시 GitHub Release prerelease)
-  - [x] 기존 `croakcode` 배포/설치 경로를 `next`로 교체: `build-release.sh`/`package-release.py`가 `next/cli.ts`를 `bin/croakcode`+`config/`로 패키징하고 `release` CI가 `v*` 태그에 게시한다. `install.sh`·`install.ps1`·`upgrade`·`uninstall`·`~/.croakcode` 전역 설정 경로를 로컬 검증했다. 남음: 첫 `v0.7.0` 태그 릴리스 게시
+  - [x] 기존 `croakcode` 배포/설치 경로를 `next`로 교체: `build-release.sh`/`package-release.py`가 `next/cli.ts`를 `bin/croakcode`+`config/`로 패키징하고 `release` CI가 `v*` 태그에 게시한다. `install.sh`·`install.ps1`·`upgrade`·`uninstall`·`~/.croakcode` 전역 설정 경로를 로컬 검증했고, `v0.7.0` 태그로 실제 GitHub Release 게시·게시 자산 체크섬·설치를 확인했다
 - [x] ACP 승인 범위 확장, 웹 승인 배너·세션 중단/삭제, MCP roots
 - [x] 워크스페이스별 일반 설정, MCP 샘플링
 
@@ -348,6 +348,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-07 | v0.7.0 | `v0.7.0` 태그를 게시해 `release` CI가 실제 `croakcode` 릴리스를 만들도록 한다(`.github/workflows/release.yml`, `next/version.ts`) | `release` run 47749994418 성공, 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json`, `sha256sum -c` 전체 OK, 게시본 linux-x64 `--version`=`0.7.0`, 로컬 HTTPS 게이트에서 게시 자산 `install.sh` 설치·`debug agent dev-main` 확인, latest·비prerelease 분류 확인 |
 | 2026-12-07 | distribution-switch | 기존 `croakcode` 배포를 `next/`로 전환한다. `next/version.ts`를 `0.7.0`으로 올리고 `build-release.sh`가 5개 타깃 `bin/croakcode[.exe]`를 만들며 `package-release.py`가 `config/`·`SHA256SUMS`·`manifest.json`(product `croakcode`)을 묶는다. `package:release`와 `v*` 태그 `release` CI를 추가하고, 설치본 `~/.croakcode` 전역 설정과 에이전트 정의를 읽으며 `uninstall`이 기존 `~/.local/share/croakcode` 실행 파일도 지운다(`next/version.ts`, `next/config.ts`, `next/agents.ts`, `next/uninstall.ts`, `scripts/build-release.sh`, `scripts/package-release.py`, `.github/workflows/release.yml`, `bunfig.toml`, `next/test-setup.ts`, `README.md`, 테스트) | `bun run test:next` 773 pass / 0 fail, `bun run test` 181 pass / 0 fail, `node --test tests/next-release.test.mjs` 2 pass / 0 fail, `package:release` 5개 아카이브 생성, 임시 HOME `install.sh`로 linux-x64 설치 후 `--version`=`0.7.0`·설정 파일 생성, 설치본 `~/.croakcode` 설정·에이전트 정의 로드 확인, 릴리스 바이너리 e2e TUI 전체 통과 |
 | 2026-12-07 | dcb8a5c | deny 승인 규칙 편집 UI를 추가한다. 승인 대화상자의 프로젝트/워크스페이스/전역 항상 거부를 `approval_rules` deny로 저장하고, `/permissions deny <권한> <패턴> [--project\|--workspace\|--global]`와 TUI `/permissions` 대화상자에서 규칙을 지우거나 deny 추가 입력을 채운다(`next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 770 pass / 0 fail, `bun run build:next` 통과, deny 명령·승인 대화상자·TUI 대화상자 테스트 통과 |
 | 2026-12-07 | 77270a0 | MCP roots 변경 알림을 추가한다. `roots.listChanged=true`를 알리고 `/workspaces add/remove` 뒤 연결된 모든 서버에 `notifications/roots/list_changed`를 보내며, 서버의 재요청에 갱신된 cwd·워크스페이스 목록을 돌려준다(`next/mcp.ts`, `next/session.ts`, 테스트) | `bun run test:next` 766 pass / 0 fail, `bun run build:next` 통과, stdio/HTTP/SSE 알림·roots 재요청 테스트 통과 |

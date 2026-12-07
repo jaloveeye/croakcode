@@ -68,7 +68,8 @@
 `install.ps1`이 `bin/croakcode`를 `~/.local/share/croakcode`·`~/.local/bin/croakcode`에, `config/`를
 `~/.croakcode`에 설치한다. `croakcode upgrade`와 `uninstall`도 같은 설치 경로를 쓴다. `v*` 태그(하이픈 없는
 버전)는 `release` CI가 GitHub Release로 게시한다. 실행 데이터는 기존 `croakcode.db`를 지우지 않도록 계속
-`~/.local/share/croakcode-next`에 두고, 설치본의 `~/.croakcode` 전역 설정을 읽는다. 별도 `croakcode-next`
+`~/.local/share/croakcode-next`에 두고, 설치본의 `~/.croakcode` 전역 설정을 읽는다. `v0.7.0` 태그로
+첫 실제 릴리스를 게시했고, 게시 자산의 체크섬·설치·에이전트 로드까지 확인했다. 별도 `croakcode-next`
 시제품 채널(`package:next`, `install-next.sh`, `v*-next*` prerelease)은 그대로 유지한다.
 
 `resume`은 `session`과 `run`에서 저장된 대화 이력을 모두 이어간다. `--fork`는 원본을 바꾸지 않고 새 세션에
@@ -470,6 +471,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | `node --test tests/next-release.test.mjs` | **2 pass / 0 fail** (2026-12-07) | next tar.gz/zip·`SHA256SUMS`·manifest 생성, `install-next.sh` 설치/실행, 기존 `croakcode` 보존, 손상 아카이브 체크섬 거부, `package-release.py`가 `next`를 `bin/croakcode`+`config/`+product `croakcode` manifest로 패키징 |
 | `bun run package:release` + 임시 HOME `install.sh` | **통과** (2026-12-07) | linux-x64/arm64·darwin-x64/arm64·windows-x64 5개 아카이브·`SHA256SUMS`·product `croakcode` manifest 생성, 로컬 HTTPS 게이트에서 linux-x64 `install.sh` 설치 후 `--version`=`0.7.0`·`~/.croakcode` 설정 생성, 패키지된 설정으로 `debug config` 실행 |
 | `bun run package:next` + 임시 HOME `install-next.sh` | **통과** (2026-12-07) | linux-x64/arm64·darwin-x64/arm64·windows-x64 5개 아카이브·`SHA256SUMS`·manifest 생성, 실제 linux-x64 `croakcode-next` 설치·`--version` 실행, 기존 `~/.local/bin/croakcode` 유지, windows zip은 설치 스크립트가 거부 |
+| `v0.7.0` 태그 릴리스 | **통과** (2026-12-07) | `release` run 47749994418 성공, 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json` 7개, `sha256sum -c` 전체 OK, 게시본 linux-x64 `--version`=`0.7.0`, 로컬 HTTPS 게이트에서 게시 자산 `install.sh` 설치·`debug agent dev-main` 확인, GitHub latest·비prerelease 분류 |
 | `v0.1.0-next` 태그 릴리스 | **통과** (2026-12-07) | `next release` run 47728535947(39s), 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json`, 게시본 linux-x64 SHA-256 OK·설치 후 `--version` = `0.1.0-next`·기존 `croakcode` 보존, prerelease로 분류 |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
 
