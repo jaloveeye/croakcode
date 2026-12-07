@@ -346,6 +346,8 @@ export async function completion(
     signal?: AbortSignal
     /** 이 응답의 메시지 ID. `experimental.text.complete` 훅 입력에 쓴다. */
     messageID?: string
+    /** 응답 최대 토큰. MCP sampling 처럼 서버가 한도를 지정할 때 쓴다. */
+    maxTokens?: number
   },
 ): Promise<{ text: string; reasoning: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
@@ -377,6 +379,7 @@ export async function completion(
     messages: requestMessages.map(toWireMessage),
   }
   if (options?.reasoning) body.reasoning_effort = options.reasoning
+  if (typeof options?.maxTokens === "number" && options.maxTokens > 0) body.max_tokens = options.maxTokens
   let pluginHeaders: Record<string, string> | undefined
   if (options?.plugin?.hooks.length) {
     await runChatParams(options.plugin, String(body.model), body)

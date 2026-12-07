@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path"
 import { authorizeTool, openGate, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { chatTurn, type Call, type Message, type TokenUsage } from "./chat"
+import { chatTurn, completion, type Call, type Message, type TokenUsage } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -1380,9 +1380,55 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     ),
   )
 
+  /** MCP sampling 메시지의 content(문자열/텍스트 파트/배열)를 평문으로 펼친다. */
+  const samplingText = (content: unknown): string => {
+    if (typeof content === "string") return content
+    if (Array.isArray(content)) {
+      return content
+        .map((item) => samplingText(item))
+        .filter(Boolean)
+        .join("\n")
+    }
+    if (content && typeof content === "object") {
+      const record = content as Record<string, unknown>
+      if (record.type === "text" && typeof record.text === "string") return record.text
+      if (record.type === "image") return "[이미지]"
+    }
+    return ""
+  }
+
   mcp = await connectMcp({
     cwd,
     reservedTools: [...SESSION_TOOLS.map(toolName).filter(Boolean), ...Object.keys(plugins.tools)],
+    sample: async (request) => {
+      const system = samplingText(request.systemPrompt)
+      const messages: Message[] = request.messages
+        .map((message) => ({
+          role: message.role === "assistant" ? ("assistant" as const) : ("user" as const),
+          content: samplingText(message.content),
+        }))
+        .filter((message) => message.content.trim().length > 0)
+      if (messages.length === 0) throw new Error("MCP sampling 요청에 텍스트 메시지가 없다")
+      const result = await completion(
+        getGate(),
+        { sid: inbox.info.id, rid: `sampling_${randomUUID()}` },
+        [...(system.trim() ? [{ role: "system" as const, content: system }] : []), ...messages],
+        false,
+        {
+          model: activeModel,
+          tools: [],
+          expect: "stop",
+          signal: activeAbort?.signal,
+          maxTokens: request.maxTokens,
+        },
+      )
+      return {
+        role: "assistant" as const,
+        content: { type: "text" as const, text: result.text },
+        model: activeModel,
+        stopReason: "endTurn",
+      }
+    },
   })
   for (const error of mcp.configErrors) emit(`(MCP 설정 오류) ${error.file}: ${error.message}`)
   const untrustedMcp = mcp.skipped.filter((skip) => skip.reason === "untrusted").length

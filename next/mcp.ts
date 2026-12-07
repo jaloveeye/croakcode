@@ -1567,9 +1567,27 @@ export async function authenticateMcp(name: string, options: AuthenticateMcpOpti
 
 export type McpRoot = { uri: string; name?: string }
 
+/** MCP sampling 요청. 서버가 클라이언트 모델로 한 번의 생성을 요청할 때 넘어온다. */
+export type McpSamplingRequest = {
+  messages: Array<{ role: string; content: unknown }>
+  systemPrompt?: unknown
+  maxTokens?: number
+  modelPreferences?: unknown
+}
+
+/** MCP sampling 응답. 지금은 텍스트 응답만 돌려준다. */
+export type McpSamplingResult = {
+  role: "assistant"
+  content: { type: "text"; text: string }
+  model: string
+  stopReason?: string
+}
+
 type ClientOptions = {
   /** 서버가 roots/list 로 조회할 때 돌려줄 루트. */
   roots?: () => McpRoot[]
+  /** 서버가 sampling/createMessage 로 생성을 요청할 때 호출된다. */
+  sample?: (request: McpSamplingRequest) => Promise<McpSamplingResult>
 }
 
 function currentRoots(options: ClientOptions | undefined): McpRoot[] {
@@ -1587,11 +1605,41 @@ function currentRoots(options: ClientOptions | undefined): McpRoot[] {
 }
 
 /** 서버가 클라이언트로 보내는 요청 중 지원하는 것만 응답한다. */
-function serverResponse(message: { id?: unknown; method: string }, options: ClientOptions | undefined): unknown {
+async function serverResponse(
+  message: { id?: unknown; method: string; params?: unknown },
+  options: ClientOptions | undefined,
+): Promise<unknown> {
   if (message.method === "roots/list") {
     return { jsonrpc: "2.0", id: message.id, result: { roots: currentRoots(options) } }
   }
   if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} }
+  if (message.method === "sampling/createMessage") {
+    if (!options?.sample) return methodNotSupported(message)
+    const params = isRecord(message.params) ? message.params : {}
+    const messages = Array.isArray(params.messages) ? params.messages : []
+    try {
+      const result = await options.sample({
+        messages: messages.flatMap((item) => {
+          if (!isRecord(item) || typeof item.role !== "string") return []
+          return [{ role: item.role, content: item.content }]
+        }),
+        ...(params.systemPrompt !== undefined ? { systemPrompt: params.systemPrompt } : {}),
+        ...(typeof params.maxTokens === "number" ? { maxTokens: params.maxTokens } : {}),
+        ...(params.modelPreferences !== undefined ? { modelPreferences: params.modelPreferences } : {}),
+      })
+      return { jsonrpc: "2.0", id: message.id, result }
+    } catch (error) {
+      return {
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32603, message: error instanceof Error ? error.message : "sampling failed" },
+      }
+    }
+  }
+  return methodNotSupported(message)
+}
+
+function methodNotSupported(message: { id?: unknown; method: string }): unknown {
   return {
     jsonrpc: "2.0",
     id: message.id,
@@ -1673,7 +1721,10 @@ class StdioClient implements Client {
     const rawId = (message as { id?: unknown }).id
     // 서버 요청의 id가 진행 중인 클라이언트 요청 id와 같아도 응답으로 오인하지 않는다.
     if (typeof message.method === "string") {
-      if (rawId !== undefined) this.write(serverResponse({ id: rawId, method: message.method }, this.options))
+      if (rawId !== undefined) {
+        const params = (message as { params?: unknown }).params
+        void this.respond({ id: rawId, method: message.method, ...(params !== undefined ? { params } : {}) })
+      }
       return
     }
     let numericId: number | undefined
@@ -1685,6 +1736,10 @@ class StdioClient implements Client {
     clearTimeout(pending.timer)
     if (message.error) pending.reject(rpcError(message.error))
     else pending.resolve(message.result)
+  }
+
+  private async respond(message: { id?: unknown; method: string; params?: unknown }): Promise<void> {
+    this.write(await serverResponse(message, this.options))
   }
 
   private write(message: unknown): void {
@@ -1774,7 +1829,7 @@ function sseData(block: string): string {
 function sseResult(
   block: string,
   id: number,
-  onRequest?: (message: { id?: unknown; method: string }) => void,
+  onRequest?: (message: { id?: unknown; method: string; params?: unknown }) => void,
 ): { found: boolean; value?: unknown } {
   const data = sseData(block)
   if (!data || data === "[DONE]") return { found: false }
@@ -1788,7 +1843,13 @@ function sseResult(
   for (const message of messages) {
     if (!isRecord(message)) continue
     if (typeof message.method === "string") {
-      if (message.id !== undefined) onRequest?.({ id: message.id, method: message.method })
+      if (message.id !== undefined) {
+        onRequest?.({
+          id: message.id,
+          method: message.method,
+          ...(message.params !== undefined ? { params: message.params } : {}),
+        })
+      }
       continue
     }
     if (!sameId(message.id, id)) continue
@@ -1802,7 +1863,7 @@ async function readSseResponse(
   response: Response,
   id: number,
   signal: AbortSignal,
-  onRequest?: (message: { id?: unknown; method: string }) => void,
+  onRequest?: (message: { id?: unknown; method: string; params?: unknown }) => void,
 ): Promise<unknown> {
   if (!response.body) throw new McpError("protocol", "MCP SSE 응답 본문이 없다")
   const reader = response.body.getReader()
@@ -1903,15 +1964,18 @@ class HttpMcpClient implements Client {
   }
 
   /** Streamable HTTP 응답 스트림에 섞여 오는 서버 요청(roots/list 등)에 응답한다. */
-  private answerRequest(message: { id?: unknown; method: string }): void {
+  private async answerRequest(message: { id?: unknown; method: string; params?: unknown }): Promise<void> {
+    const body = await serverResponse(message, this.options)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5_000)
-    void this.sendWithAuth(serverResponse(message, this.options), controller.signal)
-      .then((response) => response.body?.cancel())
-      .catch(() => {
-        // 서버 요청 응답 실패는 원래 클라이언트 요청 결과를 막지 않는다.
-      })
-      .finally(() => clearTimeout(timer))
+    try {
+      const response = await this.sendWithAuth(body, controller.signal)
+      await response.body?.cancel()
+    } catch {
+      // 서버 요청 응답 실패는 원래 클라이언트 요청 결과를 막지 않는다.
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   async request(method: string, params: Record<string, unknown>, timeout: number): Promise<unknown> {
@@ -2143,7 +2207,13 @@ class SseMcpClient implements Client {
     for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
       if (!isRecord(message)) continue
       if (typeof message.method === "string") {
-        if (message.id !== undefined) this.answerRequest({ id: message.id, method: message.method })
+        if (message.id !== undefined) {
+          void this.answerRequest({
+            id: message.id,
+            method: message.method,
+            ...(message.params !== undefined ? { params: message.params } : {}),
+          })
+        }
         continue
       }
       const rawId = message.id
@@ -2164,16 +2234,19 @@ class SseMcpClient implements Client {
   }
 
   /** SSE 스트림으로 오는 서버 요청(roots/list 등)에 응답한다. */
-  private answerRequest(message: { id?: unknown; method: string }): void {
+  private async answerRequest(message: { id?: unknown; method: string; params?: unknown }): Promise<void> {
     if (!this.endpoint) return
+    const body = await serverResponse(message, this.options)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5_000)
-    void this.post(serverResponse(message, this.options), controller.signal)
-      .then((response) => response.body?.cancel())
-      .catch(() => {
-        // 서버 요청 응답 실패는 스트림을 끊지 않는다.
-      })
-      .finally(() => clearTimeout(timer))
+    try {
+      const response = await this.post(body, controller.signal)
+      await response.body?.cancel()
+    } catch {
+      // 서버 요청 응답 실패는 스트림을 끊지 않는다.
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   private async post(body: unknown, signal: AbortSignal): Promise<Response> {
@@ -2305,11 +2378,14 @@ class SseMcpClient implements Client {
 type RawTool = { name: string; description: string; inputSchema: Record<string, unknown> }
 
 async function initialize(client: Client, timeout: number, options?: ClientOptions): Promise<void> {
+  const capabilities: Record<string, unknown> = {}
+  if (options?.roots) capabilities.roots = { listChanged: false }
+  if (options?.sample) capabilities.sampling = {}
   const result = await client.request(
     "initialize",
     {
       protocolVersion: PROTOCOL_VERSION,
-      capabilities: options?.roots ? { roots: { listChanged: false } } : {},
+      capabilities,
       clientInfo: CLIENT_INFO,
     },
     timeout,
@@ -2642,6 +2718,8 @@ export type ConnectMcpOptions = {
   config?: McpConfig
   /** 서버가 roots/list 로 조회할 루트. 기본값은 cwd 하나다. */
   roots?: () => McpRoot[]
+  /** 서버가 sampling/createMessage 로 생성을 요청할 때 호출된다. 없으면 그 요청을 거부한다. */
+  sample?: (request: McpSamplingRequest) => Promise<McpSamplingResult>
 }
 
 /**
@@ -2680,7 +2758,10 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
   const cwd = options.cwd ?? process.cwd()
   const config = options.config ?? loadMcpConfig(cwd)
   const roots = options.roots ?? (() => [{ uri: pathToFileURL(cwd).href, name: basename(cwd) || cwd }])
-  const clientOptions: ClientOptions = { roots }
+  const clientOptions: ClientOptions = {
+    roots,
+    ...(options.sample ? { sample: options.sample } : {}),
+  }
   const serverConfigs = new Map(Object.entries(config.servers))
   const connections = new Map<string, Connection>()
   const assignments = new Map<string, string[]>()

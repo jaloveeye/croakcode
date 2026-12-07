@@ -94,6 +94,9 @@ rl.on("line", (line) => {
     if (message.id === 1000 && process.env.FAKE_MCP_ROOTS_OUT) {
       writeFileSync(process.env.FAKE_MCP_ROOTS_OUT, JSON.stringify(message))
     }
+    if (message.id === 2000 && process.env.FAKE_MCP_SAMPLE_OUT) {
+      writeFileSync(process.env.FAKE_MCP_SAMPLE_OUT, JSON.stringify(message))
+    }
     return
   }
   if (message.method === "initialize") {
@@ -103,6 +106,17 @@ rl.on("line", (line) => {
   }
   if (message.method === "notifications/initialized") {
     if (process.env.FAKE_MCP_ROOTS_OUT) send({ id: 1000, method: "roots/list" })
+    if (process.env.FAKE_MCP_SAMPLE_OUT) {
+      send({
+        id: 2000,
+        method: "sampling/createMessage",
+        params: {
+          messages: [{ role: "user", content: { type: "text", text: "샘플 부탁" } }],
+          systemPrompt: "짧게 답하라",
+          maxTokens: 64,
+        },
+      })
+    }
     return
   }
   if (message.method === "tools/list") {
@@ -514,6 +528,56 @@ describe("mcp local", () => {
     }
   })
 
+  test("서버의 sampling/createMessage 요청을 모델 콜백으로 처리한다", async () => {
+    const dir = tempDir()
+    const server = fakeServer(dir)
+    const sampleOut = join(dir, "sample-response.json")
+    const initOut = join(dir, "initialize-request.json")
+    const seen: any[] = []
+    const runtime = await connectMcp({
+      cwd: dir,
+      config: localConfig(dir, server, { FAKE_MCP_SAMPLE_OUT: sampleOut, FAKE_MCP_INIT_OUT: initOut }),
+      sample: async (request) => {
+        seen.push(request)
+        return {
+          role: "assistant",
+          content: { type: "text", text: "샘플 응답" },
+          model: "test-model",
+          stopReason: "endTurn",
+        }
+      },
+    })
+    try {
+      const init = JSON.parse(readFileSync(initOut, "utf8")) as any
+      expect(init.params.capabilities).toEqual({ roots: { listChanged: false }, sampling: {} })
+      let response: any
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (existsSync(sampleOut)) {
+          response = JSON.parse(readFileSync(sampleOut, "utf8"))
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(response).toMatchObject({
+        jsonrpc: "2.0",
+        id: 2000,
+        result: {
+          role: "assistant",
+          content: { type: "text", text: "샘플 응답" },
+          model: "test-model",
+          stopReason: "endTurn",
+        },
+      })
+      expect(seen[0]).toMatchObject({
+        messages: [{ role: "user", content: { type: "text", text: "샘플 부탁" } }],
+        systemPrompt: "짧게 답하라",
+        maxTokens: 64,
+      })
+    } finally {
+      await runtime.close()
+    }
+  })
+
   test("환경 변수를 서버에 넘기고 내장 도구명과 겹치면 이름을 바꾼다", async () => {
     const dir = tempDir()
     const server = fakeServer(dir)
@@ -684,8 +748,9 @@ describe("mcp remote", () => {
     }
   })
 
-  test("Streamable HTTP 응답 스트림의 roots/list 요청에 응답한다", async () => {
+  test("Streamable HTTP 응답 스트림의 roots/list·sampling 요청에 응답한다", async () => {
     let rootsResponse: any
+    let sampleResponse: any
     let initCapabilities: any
     const server = Bun.serve({
       port: 0,
@@ -695,6 +760,7 @@ describe("mcp remote", () => {
         const body = (await request.json()) as { id?: number | string; method?: string; params?: any }
         if (!body.method) {
           if (body.id === 888) rootsResponse = body
+          if (body.id === 889) sampleResponse = body
           return new Response(null, { status: 202 })
         }
         if (body.method === "initialize") {
@@ -708,9 +774,15 @@ describe("mcp remote", () => {
         if (body.method === "notifications/initialized") return new Response(null, { status: 202 })
         if (body.method === "tools/list") {
           const request = { jsonrpc: "2.0", id: 888, method: "roots/list" }
+          const sampling = {
+            jsonrpc: "2.0",
+            id: 889,
+            method: "sampling/createMessage",
+            params: { messages: [{ role: "user", content: { type: "text", text: "원격 샘플" } }], maxTokens: 32 },
+          }
           const result = { jsonrpc: "2.0", id: body.id, result: { tools: [] } }
           return new Response(
-            `event: message\ndata: ${JSON.stringify(request)}\n\nevent: message\ndata: ${JSON.stringify(result)}\n\n`,
+            `event: message\ndata: ${JSON.stringify(request)}\n\nevent: message\ndata: ${JSON.stringify(sampling)}\n\nevent: message\ndata: ${JSON.stringify(result)}\n\n`,
             { headers: { "content-type": "text/event-stream" } },
           )
         }
@@ -723,15 +795,30 @@ describe("mcp remote", () => {
       skipped: [],
       errors: [],
     }
-    const runtime = await connectMcp({ cwd: "/tmp/rooted", config })
+    const runtime = await connectMcp({
+      cwd: "/tmp/rooted",
+      config,
+      sample: async (request) => {
+        const content = request.messages[0]?.content as { text?: string } | undefined
+        return {
+          role: "assistant",
+          content: { type: "text", text: `원격:${content?.text ?? ""}` },
+          model: "remote-model",
+        }
+      },
+    })
     try {
-      expect(initCapabilities).toEqual({ roots: { listChanged: false } })
-      for (let attempt = 0; attempt < 50 && !rootsResponse; attempt++) {
+      expect(initCapabilities).toEqual({ roots: { listChanged: false }, sampling: {} })
+      for (let attempt = 0; attempt < 50 && (!rootsResponse || !sampleResponse); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
       expect(rootsResponse).toMatchObject({
         id: 888,
         result: { roots: [{ uri: "file:///tmp/rooted", name: "rooted" }] },
+      })
+      expect(sampleResponse).toMatchObject({
+        id: 889,
+        result: { role: "assistant", content: { type: "text", text: "원격:원격 샘플" }, model: "remote-model" },
       })
     } finally {
       await runtime.close()

@@ -112,6 +112,38 @@ describe("config", () => {
     expect(config.compaction).toEqual({ at: 0.75 })
   })
 
+  test("상위 디렉터리(워크스페이스) 설정을 상속하고 가까운 설정이 이긴다", () => {
+    mkdirSync(join(root, ".git"), { recursive: true })
+    const workspace = join(root, "workspace")
+    const project = join(workspace, "project")
+    write(join(workspace, "croakcode.json"), {
+      model: "workspace-model",
+      default_agent: "workspace-agent",
+      permission: { shell: "allow", read: "ask" },
+    })
+    write(join(project, "croakcode.json"), {
+      model: "project-model",
+      permission: { shell: "deny" },
+    })
+    const config = loadConfig(project)
+    expect(config.model).toBe("project-model")
+    expect(config.agent).toBe("workspace-agent")
+    expect(config.permission).toEqual({ shell: "deny", read: "ask" })
+  })
+
+  test("repo root(.git) 위 디렉터리 설정은 읽지 않는다", () => {
+    const outer = join(root, "outer")
+    const repo = join(outer, "repo")
+    const project = join(repo, "sub")
+    write(join(outer, "croakcode.json"), { model: "outer-model" })
+    write(join(repo, "croakcode.json"), { model: "repo-model" })
+    mkdirSync(join(repo, ".git"), { recursive: true })
+    write(join(project, "croakcode.json"), { default_agent: "inner-agent" })
+    const config = loadConfig(project)
+    expect(config.model).toBe("repo-model")
+    expect(config.agent).toBe("inner-agent")
+  })
+
   test(".opencode/opencode.json 도 읽고 잘못된 JSON/에이전트 항목은 무시한다", () => {
     const project = join(root, "project")
     write(join(project, ".opencode", "opencode.json"), {

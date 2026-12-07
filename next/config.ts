@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, isAbsolute, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { dataDir } from "./paths"
@@ -259,7 +260,26 @@ function merge(base: CroakConfig, file: string, scope: "global" | "project"): Cr
 }
 
 /**
+ * cwd 에서 위로 올라가며 설정을 찾을 디렉터리 목록. 가까운 디렉터리가 뒤에 온다.
+ * 저장소 루트(`.git`)나 홈 디렉터리에서 멈춰 상위 시스템 경로의 우연한 파일을 읽지 않는다.
+ */
+function ancestorDirs(root: string): string[] {
+  const home = resolve(homedir())
+  const dirs: string[] = []
+  let current = root
+  while (true) {
+    dirs.push(current)
+    if (current === home || existsSync(resolve(current, ".git"))) break
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return dirs
+}
+
+/**
  * 전역 데이터 디렉터리 설정과 프로젝트 설정을 합친다. 뒤에 읽는 프로젝트 파일이 이긴다.
+ * 프로젝트 설정은 cwd 부터 repo root(`.git`)까지 상위 디렉터리를 순서대로 읽어 워크스페이스 공통값을 상속한다.
  * 지원 파일: `croakcode.json`, `.croakcode/croakcode.json`, `.opencode/opencode.json` 등.
  */
 export function loadConfig(cwd: string = process.cwd()): CroakConfig {
@@ -268,7 +288,9 @@ export function loadConfig(cwd: string = process.cwd()): CroakConfig {
   for (const name of ["config.json", "croakcode.jsonc", "croakcode.json", "opencode.json"]) {
     config = merge(config, resolve(dataDir(), name), "global")
   }
-  for (const name of CANDIDATES) config = merge(config, resolve(root, name), "project")
+  for (const dir of ancestorDirs(root).reverse()) {
+    for (const name of CANDIDATES) config = merge(config, resolve(dir, name), "project")
+  }
   return config
 }
 

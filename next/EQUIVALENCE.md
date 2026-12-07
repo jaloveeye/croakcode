@@ -95,7 +95,7 @@ Bun compile(tar.gz/zip)과 `SHA256SUMS`, `croakcode-next` manifest를 만들고,
 | `lsp` | ✗ | △ 확장자·설정 자동 감지, PATH 탐색, 프로젝트 루트 마커, permit, 정의/참조/hover/심볼/구현/호출 계층 | △ |
 | `webfetch` | ✗ | △ http(s)·5MiB·마크다운/텍스트/HTML·사설망 차단 | △ |
 | `websearch`, `mcp-websearch` | ✗ | △ Exa/Parallel MCP·SSE/JSON 응답 | △ |
-| MCP 서버 일반 도구·리소스·프롬프트 | ✗ | △ local stdio·원격 Streamable HTTP/레거시 SSE·OAuth, roots(`roots/list`·`ping` 응답, 기본 cwd), `/mcp [auth\|logout\|reconnect\|read\|prompt]`, MCP 프롬프트를 `/<이름>`으로 실행, `mcp add/list/auth/logout/debug` CLI | △ 샘플링 없음 |
+| MCP 서버 일반 도구·리소스·프롬프트 | ✗ | △ local stdio·원격 Streamable HTTP/레거시 SSE·OAuth, roots(`roots/list`·`ping` 응답, 기본 cwd), sampling(`CreateMessage`→세션 모델), `/mcp [auth\|logout\|reconnect\|read\|prompt]`, MCP 프롬프트를 `/<이름>`으로 실행, `mcp add/list/auth/logout/debug` CLI | △ roots 변경 알림 없음 |
 | `repo_overview` | ✗ | △ cwd 내 로컬 디렉터리 요약·`/overview` | △ |
 | `repo_clone` | ✗ | △ 원격 git 관리 캐시·read/glob/grep 절대 경로 | △ |
 | — | — | `ListAgents`, `SendMessage`(신규) | ＋ 신규 |
@@ -216,8 +216,13 @@ MCP 서버는 `.opencode/mcp.json`, 위로 올라가며 찾는 `.croakcode/mcp.j
 오류는 연결을 유지한 채 `/mcp` 오류로 남긴다. 리소스·프롬프트 본문은 각각 256KB, 전체 1MB/512KB로 자른다.
 한 서버의 연결 실패는 다른 서버를 막지 않으며 `/mcp`로 설정·연결 상태·OAuth 상태·도구·리소스·프롬프트·건너뜀을 확인한다.
 `initialize`는 `roots.listChanged=false` 능력을 알리고, 서버가 `roots/list`를 요청하면 기본 cwd(또는
-`ConnectMcpOptions.roots`)를 돌려준다. `ping`은 빈 결과로 응답하며, 그 밖의 서버→클라이언트 요청은
-`-32601`로 거부한다. roots 응답은 stdio·Streamable HTTP 응답 스트림·레거시 SSE 모두에서 같은 방식으로 처리한다.
+`ConnectMcpOptions.roots`)를 돌려준다. `ping`은 빈 결과로 응답한다. roots 응답은 stdio·Streamable HTTP 응답
+스트림·레거시 SSE 모두에서 같은 방식으로 처리한다.
+`ConnectMcpOptions.sample`이 있으면 `sampling` 능력을 알리고 서버의 `sampling/createMessage`를 세션 모델
+호출로 처리한다. `systemPrompt`·메시지 content(텍스트/이미지 표기)와 `maxTokens`를 `chat/completions`에
+전달하고, 응답 텍스트·모델명·`endTurn`을 돌려준다. 세션은 현재 모델·중단 신호를 쓰고, 콜백이 없거나
+호출이 실패하면 JSON-RPC 오류로 응답한다. sampling 응답도 stdio·Streamable HTTP·레거시 SSE 공통 경로다.
+그 밖의 서버→클라이언트 요청은 `-32601`로 거부한다.
 MCP 호출은 croak-gate의 도구 permit 대상이 아니다. 플러그인 도구와 마찬가지로 서버 설정을 신뢰한 사용자
 책임으로 두고, 읽기 전용 역할과 `tester`·`developer-restricted`는 MCP 도구를 받지 않으며 `developer`는
 호출마다 사용자 승인을 받는다. 세션 정책에서 `mcp` 또는 노출된 도구 이름으로 막을 수도 있다.
@@ -277,7 +282,7 @@ rename으로 원자적으로 쓴다.
 | 세션 공유(share) | `/share`·`/unshare` — 업스트림 croakcode와 같이 외부 공유 서버 업로드를 거부하고, 원격 공유가 없음을 알린다. TUI `session_share`/`session_unshare` 키바인드(기본 `none`)도 같은 명령을 보낸다 | ✅ |
 | 세션 export/import | `export [id] [--sanitize] [--format v1\|v2]`, `import <file\|url>`(next/ JSON + upstream v2, 공유 URL) | △ |
 | 세션 제목 | `sessions.db`의 `title` 컬럼. 첫 사용자 턴 뒤 모델에 제목 요약을 요청해 한 줄 제목을 만들고 TUI 사이드바·`session list`·v2/export·fork·legacy `session.title` mirror에 반영. 요약 실패 시 첫 사용자 문장으로 대체하며 `/title [제목]`로 수동 변경, 저장된 제목이 있으면 자동 생성을 건너뛴다 | ○ 제목 요약은 세션 모델 재사용 |
-| 프로젝트/워크스페이스 | `project`/`workspace` 테이블에 git worktree·remote·추가 디렉터리를 영속하고 세션 시작 시 현재 디렉터리를 자동 등록한다. `/projects`·`/workspaces [list\|add <경로>\|remove <id>]`, `GET /project[/current]`·`POST /project/init`·`GET/POST /project/:id/workspace`·`GET/POST /project/:id/session`과 `DELETE /project/:id/workspace/:wid`로 노출한다. TUI `/projects` 선택은 현재 세션을 닫고 대상 worktree의 새 세션으로 이어지며, REPL은 `/projects switch <id>`를 쓴다 | △ 워크스페이스별 일반 설정·프로젝트 간 이력 연속성 없음 |
+| 프로젝트/워크스페이스 | `project`/`workspace` 테이블에 git worktree·remote·추가 디렉터리를 영속하고 세션 시작 시 현재 디렉터리를 자동 등록한다. `/projects`·`/workspaces [list\|add <경로>\|remove <id>]`, `GET /project[/current]`·`POST /project/init`·`GET/POST /project/:id/workspace`·`GET/POST /project/:id/session`과 `DELETE /project/:id/workspace/:wid`로 노출한다. TUI `/projects` 선택은 현재 세션을 닫고 대상 worktree의 새 세션으로 이어지며, REPL은 `/projects switch <id>`를 쓴다. 일반 설정은 cwd부터 repo root까지 상위 디렉터리에서 상속한다 | △ 프로젝트 간 이력 연속성 없음 |
 | 세션 간 메시징, 보류 큐, idle 구독 | `/send`, `/held`, `/notify` | ＋ 신규 |
 | 세션 간 질문 브로드캐스트 | `/croak [질문\|@세션 질문\|view\|retry\|on\|off\|cancel\|clear]` — 살아 있는 다른 로컬 세션에 질문을 보내고 각 세션의 도구 없는 자동 답변을 모은다. 요청·응답은 `kind`/`requestID`로 연결하고 busy/시간 초과/오류/수신 거부를 답하며 질문은 32,000자로 제한한다. 요청·대상 상태는 `~/.local/share/croakcode-next/croak/`에 원자적으로 저장되어 재시작·`/rename` 뒤에도 이어지고, 75초 응답 제한 뒤 `/croak retry`가 실패 대상만 다시 보낸다. `POST /session/:id/croak`는 활성 세션이면 busy, 아니면 저장 이력 기반 답변을 주고 attach가 이 API로 원격 질문에 답한다 | ＋ 신규 (브로드캐스트는 로컬 peer, 원격 답변은 서버 API) |
 
@@ -336,7 +341,7 @@ rename으로 원자적으로 쓴다.
 
 | 항목 | `next/` 구현 | 상태 | 남은 차이 |
 |---|---|---|---|
-| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider`, `contextLimit`(`252K`/`1M`/숫자), `compaction`(`auto`, `at` 0~1/`80%`) | △ | `/auth` API로 자격 증명을 저장하지만 모델 라우팅은 게이트 단일 공급자, 다중 provider 설정 없음 |
+| 설정 파일 | `croakcode.json`/`opencode.json`(전역 `dataDir`, 프로젝트 cwd→repo root 상위 디렉터리) 병합. `model`, `default_agent`, `instructions`, `agent`/`agents` 정의, `permission`, `command`, `provider`, `contextLimit`(`252K`/`1M`/숫자), `compaction`(`auto`, `at` 0~1/`80%`) | △ | `/auth` API로 자격 증명을 저장하지만 모델 라우팅은 게이트 단일 공급자, 다중 provider 설정 없음 |
 | 프로젝트 지시문 | cwd→루트의 `AGENTS.md`/`CLAUDE.md`, 전역 `dataDir` 지시문, `instructions` 추가 경로를 시스템 프롬프트에 연결 | △ | 조건부 규칙·중첩 우선순위·크기 초과 시 경고 없음 |
 | 커스텀 에이전트 | `.croakcode\|.opencode`의 `agent(s)/**/*.md` frontmatter(`description`, `mode`, `tools`, `deny`, `ask`, 중첩 `permission` deny/ask) + 설정 `agent` 정의, `agent create`로 생성 | △ | 도구 표현·권한 세밀도, 생성이 모델 대화형이 아니라 결정적 스캐폴드 |
 | 셸 승인 | TUI 전용 승인 대화상자, REPL, 서버 API, ACP `session/request_permission`, `run --yes`, 프로젝트/워크스페이스/전역 단위 영속 승인 규칙과 `/permissions` 관리 | △ | deny 규칙 편집 UI 없음 |
@@ -455,7 +460,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun run test:next` | **761 pass / 0 fail** (2026-12-07 재실행) | ACP 구조화 승인·웹 승인 배너/세션 제어·TUI `/revert`·`@` 파일 내용 첨부(심볼릭 링크 차단 포함)·MCP roots(stdio/HTTP/SSE)·next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션/compact·이미지·github App 게시·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·태스크 영속/감사/`task_id` 재개/백그라운드 완료 알림/1회 주입/`/tasks cancel`/결과 전달 가드(CX-03)/원격 태스크 목록·상세·취소/permit nonce 재사용 거부/principal·permit nonce 감사/run-id deliverable/정책 리비전 감사/run·grant 레지스트리/principal 발급·폐기·grant 만료/capability 제한·상승 거부·`/tasks revoke`/TUI `/tasks` 대화상자·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한·252K/1M 파싱·자동 압축 임계/auto=false/contextLimit 우선·`/context` 런타임/reset·세션 제목 자동/모델 요약/요약 실패 대체/수동/저장 유지/store·fork·search·TUI 사이드바·프로젝트별 stats/`--project` 필터·`agent create`/permission frontmatter·TUI `@` 파일 멘션 후보/삽입/취소·마크다운/코드 강조/여러 줄 분리·목록 대화상자/테마 전환/MCP 재연결·명령 팔레트·전용 승인 대화상자(기본 거부/단축키/큐)·승인 콜백/세션 전체 허용/전역/프로젝트 승인 규칙 영속·`/permissions` 관리·프로젝트/워크스페이스 레지스트리/API·TUI 프로젝트 전환·워크스페이스 승인 규칙·공급자/세션/상태 대화상자·TUI 메시지 복사 `/copy`/키바인드/트랜스크립트·TUI `/fork` 복제/호스트 재시작·마크다운 표 셀/헤더·uninstall 제거 대상/유지/안전 경로/dry-run·upgrade 버전 비교/매니페스트/캐시/오프라인/설치/체크섬/롤백·generate OpenAPI/x-codeSamples·console device 로그인/계정 파일/조직 전환·tui-thread 옵션 검증·`/croak` 브로드캐스트/자동 답변/영속/retry/원격 API/attach 답변/`view`/`off`·TUI 플러그인 명령/슬롯/세션 명령 우선/신뢰 옵트인/중복 id/오류 격리/사이드바 렌더/kv 영속/이벤트 구독/state 바인딩/lifecycle abort/세션 이벤트 |
+| `bun run test:next` | **764 pass / 0 fail** (2026-12-07 재실행) | ACP 구조화 승인·웹 승인 배너/세션 제어·TUI `/revert`·`@` 파일 내용 첨부(심볼릭 링크 차단 포함)·MCP roots/sampling(stdio/HTTP/SSE)·워크스페이스 설정 상속·next CLI·플러그인 설치/JSONC 패치·설정 plugin 로더·chat wire·store·stats 토큰/비용/도구/모델·TUI `$EDITOR`·스킬 슬래시 명령·플러그인 요청 변환/셸 환경/완료/dispose 훅·플러그인 auth/provider 로그인·모델 병합·export v2/공유 URL import·fsafe·gate permit·scan·shell 일반화/승인·patch·edit context·세션·세션 공유 거부·thinking·TUI·TUI 테마/키바인드·사용자 테마·마우스 스크롤·사이드바·image·인증·provider 인증 저장·정책·에이전트/지시문·todo·webfetch·websearch·repo_clone·lsp·commands·plugins·mcp·serve HTTP/셸 권한/TUI 제어 큐/v2 cursor·web UI·attach 원격 세션/compact·이미지·github App 게시·ACP 서버/승인·skill·overview·read·undo·compact·timeline·계보 트리·debug·question·plan·모델 목록/선택·새 세션 영속·legacy mirror/undo/redo·다중/병렬 task·태스크 영속/감사/`task_id` 재개/백그라운드 완료 알림/1회 주입/`/tasks cancel`/결과 전달 가드(CX-03)/원격 태스크 목록·상세·취소/permit nonce 재사용 거부/principal·permit nonce 감사/run-id deliverable/정책 리비전 감사/run·grant 레지스트리/principal 발급·폐기·grant 만료/capability 제한·상승 거부·`/tasks revoke`/TUI `/tasks` 대화상자·MCP 리소스/프롬프트·OAuth challenge/기본 인증/재연결·레거시 SSE 단위·MCP CLI 설정/목록/인증/디버그/로그아웃·SSE 핸드셰이크 타임아웃·전역 비활성 우회 방지·MCP repo 경계/unsafe 경로·인증 저장소 잠금·SSE 이벤트 크기·state 재시도·CLI 제어문자/옵션 검증·파일 스냅샷 undo/redo·재개 세션 id 유지·턴 스냅샷 영속/cwd 불일치/경로·바이너리 제한·252K/1M 파싱·자동 압축 임계/auto=false/contextLimit 우선·`/context` 런타임/reset·세션 제목 자동/모델 요약/요약 실패 대체/수동/저장 유지/store·fork·search·TUI 사이드바·프로젝트별 stats/`--project` 필터·`agent create`/permission frontmatter·TUI `@` 파일 멘션 후보/삽입/취소·마크다운/코드 강조/여러 줄 분리·목록 대화상자/테마 전환/MCP 재연결·명령 팔레트·전용 승인 대화상자(기본 거부/단축키/큐)·승인 콜백/세션 전체 허용/전역/프로젝트 승인 규칙 영속·`/permissions` 관리·프로젝트/워크스페이스 레지스트리/API·TUI 프로젝트 전환·워크스페이스 승인 규칙·공급자/세션/상태 대화상자·TUI 메시지 복사 `/copy`/키바인드/트랜스크립트·TUI `/fork` 복제/호스트 재시작·마크다운 표 셀/헤더·uninstall 제거 대상/유지/안전 경로/dry-run·upgrade 버전 비교/매니페스트/캐시/오프라인/설치/체크섬/롤백·generate OpenAPI/x-codeSamples·console device 로그인/계정 파일/조직 전환·tui-thread 옵션 검증·`/croak` 브로드캐스트/자동 답변/영속/retry/원격 API/attach 답변/`view`/`off`·TUI 플러그인 명령/슬롯/세션 명령 우선/신뢰 옵트인/중복 id/오류 격리/사이드바 렌더/kv 영속/이벤트 구독/state 바인딩/lifecycle abort/세션 이벤트 |
 | `bun run test:e2e-tui` | **통과** (2026-12-04 재실행) | 무인자 실행 기본 TUI + 두 세션 PTY(전송·수신·held·view·사이드바·`/ls`·`/find`·`/grep`·diff·stash·이미지 `/image`·Ctrl+V·quit) + `attach` 원격 TUI(세션 헤더·`/todos`·`/help`·quit). PTY는 120x40으로 고정해 80열에서 세션 id가 잘리는 문제를 없앴다 |
 | `bun run test` | **180 pass / 0 fail** (2026-12-07 재실행) | 기존 루트 통합/E2E + next 릴리스 패키징/설치(회귀 없음) |
 | `node --test tests/next-release.test.mjs` | **1 pass / 0 fail** (2026-12-07) | next tar.gz/zip·`SHA256SUMS`·manifest 생성, `install-next.sh` 설치/실행, 기존 `croakcode` 보존, 손상 아카이브 체크섬 거부 |

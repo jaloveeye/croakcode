@@ -49,9 +49,9 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-07 |
-| 기준 커밋 | `9d06983` + working tree(next 전용 릴리스 경로) |
+| 기준 커밋 | `7825a5b` + working tree(MCP sampling·워크스페이스 설정 상속) |
 | 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 761 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. ACP 구조화 승인·웹 승인 API·TUI `/revert`·`@` 파일 첨부/심볼릭 링크 차단·MCP roots(stdio/HTTP/SSE) 테스트 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행). next 릴리스 패키징/설치 테스트 통과(`node --test tests/next-release.test.mjs`) |
+| `next` 테스트 기록 | 764 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. ACP 구조화 승인·웹 승인 API·TUI `/revert`·`@` 파일 첨부/심볼릭 링크 차단·MCP roots/sampling(stdio/HTTP/SSE)·워크스페이스 설정 상속 테스트 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행). next 릴리스 패키징/설치 테스트 통과(`node --test tests/next-release.test.mjs`) |
 | 루트 테스트 기록 | 180 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-07 재실행) |
 | 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품이며, `package:next`·`install-next.sh`·`next release` CI로 비파괴 릴리스 경로를 갖는다. 기존 `croakcode` 배포 교체는 아직 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
@@ -231,13 +231,13 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | CLI + 설정 + OAuth + 도구/리소스/프롬프트 + roots | 부분~동등 | 샘플링·roots 변경 알림 |
+| MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | CLI + 설정 + OAuth + 도구/리소스/프롬프트 + roots + sampling | 부분~동등 | roots 변경 알림 |
 | LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
 | 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 + `auth`/`provider` 훅 + `plugin` 설치 CLI + `tui.json` TUI 플러그인 로더(슬래시 명령·텍스트 슬롯·kv/event/state/client/route(register/navigate)/lifecycle API) | 부분~동등 | npm 설치는 bun/npm CLI 필요, 공급자 모델 라우팅 없음, TUI JSX 슬롯 미지원 |
 | 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` + `/<스킬명>` | 동등 | — |
 | 사용자 명령 | config + `.md` | `.md` + `croakcode.json`/`opencode.json` `command` | 부분~동등 | config 명령은 파일 명령보다 우선 |
 | 커스텀 에이전트 | config/`.md` | `.croakcode`/`.opencode` `agent(s)/**/*.md` + `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
-| 통합 설정 | `opencode.json` | `croakcode.json`/`opencode.json`에서 model·default_agent·instructions·agent·provider·permission·command 병합 | 부분~동등 | `/auth` API로 자격 증명 저장, 모델 라우팅은 게이트 단일 공급자 |
+| 통합 설정 | `opencode.json` | `croakcode.json`/`opencode.json`에서 model·default_agent·instructions·agent·provider·permission·command 병합. cwd→repo root 상위 디렉터리 설정을 상속하고 가까운 설정이 이긴다 | 부분~동등 | `/auth` API로 자격 증명 저장, 모델 라우팅은 게이트 단일 공급자 |
 
 ## 12. 배포 / 운영
 
@@ -261,7 +261,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 구분 | 항목 |
 |---|---|
 | 의도적 안전/정책 차이 | 외부 세션 공유 거부, 비밀 경로 차단, 프로젝트 MCP/LSP/plugin 신뢰 옵트인, cwd 샌드박스, 게이트 단일 공급자 |
-| 단순 미구현 | 워크스페이스별 일반 설정, MCP 샘플링, 언어별 정밀 구문 강조, 기존 배포 바이너리 교체 |
+| 단순 미구현 | 언어별 정밀 구문 강조, 기존 배포 바이너리 교체 |
 | 의도적 범위 밖 | 게이트 단일 공급자(Anthropic/OpenAI 등 임의 공급자 인증·설정 없음) |
 
 ## 14. 우선순위 로드맵
@@ -311,6 +311,8 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] 위임 principal·grant 수명주기: `agent_principals`를 발급하고 owner 사슬을 검증하며, grant에 capability·만료·부모 grant를 기록한다. `/tasks revoke`와 `revokeTaskPrincipal`이 principal·하위 grant·실행 run을 연쇄 폐기하고, 실행 직전 `taskAuthorityDenial`이 principal 상태·grant 만료·capability를 검사한다 — `next/tasks.ts`, `next/store.ts`, `next/session.ts`, 테스트
 - [x] 위임 후속: 1세션 1활성 run 규칙 — `startSession`이 루트 run을 시작·종료하고, `beginSessionRun`이 중복 활성 run을 닫는다. 실행 직전 `taskAuthorityDecision`이 정책·principal·부모 run·모든 grant 경로·scope를 교집합하고, grant 발급 시 규칙 기반 capability와 scope/constraint 상승을 거부한다 — `next/tasks.ts`, `next/session.ts`, `next/session.test.ts`
 - [x] MCP roots: `initialize`에서 `roots.listChanged=false` 능력을 알리고, 서버의 `roots/list` 요청에 기본 cwd(또는 `ConnectMcpOptions.roots`)를 돌려준다. stdio·Streamable HTTP·레거시 SSE 모두 응답하고 `ping`도 처리한다 (`next/mcp.ts`, 테스트)
+- [x] MCP sampling: `initialize`에 `sampling` 능력을 알리고 서버의 `sampling/createMessage`를 세션 모델 호출로 처리해 텍스트 응답·모델명을 돌려준다. `systemPrompt`·메시지 content·`maxTokens`를 전달하고, 콜백이 없으면 `-32601`로 거부한다. stdio·Streamable HTTP·레거시 SSE 공통 (`next/mcp.ts`, `next/session.ts`, `next/chat.ts`, 테스트)
+- [x] 워크스페이스 설정 상속: 일반 설정을 cwd→repo root(`.git`) 상위 디렉터리에서도 읽어 워크스페이스 공통값을 상속하고, 가까운 디렉터리 설정이 상위 설정을 덮는다. repo root나 홈 디렉터리에서 멈춰 상위 시스템 경로를 읽지 않는다 (`next/config.ts`, 테스트)
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
 - [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
 - [x] CLI `uninstall`: 데이터·설정·캐시·상태와 설치본 실행 파일을 제거하고 `--keep-config`/`--keep-data`/`--dry-run`/`--force`를 지원한다 (`next/uninstall.ts`, `next/cli.ts`, 테스트)
@@ -329,7 +331,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
   - [x] `next` 전용 비파괴 릴리스 경로: `package:next`, `install-next.sh`, `next release` CI(태그 시 GitHub Release prerelease)
   - [ ] 기존 `croakcode` 배포/설치 경로를 `next`로 교체
 - [x] ACP 승인 범위 확장, 웹 승인 배너·세션 중단/삭제, MCP roots
-- [ ] 워크스페이스별 일반 설정, MCP 샘플링
+- [x] 워크스페이스별 일반 설정, MCP 샘플링
 
 ## 15. 다음 갱신 체크리스트
 
@@ -345,6 +347,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-07 | working | MCP sampling과 워크스페이스 설정 상속을 추가한다. MCP는 `sampling` 능력을 알리고 서버의 `sampling/createMessage`를 `ConnectMcpOptions.sample`→세션 `chat/completions` 호출로 처리해 텍스트·모델명·`endTurn`을 돌려주며, `systemPrompt`·메시지 content·`maxTokens`를 전달하고 콜백이 없으면 `-32601`로 거부한다. 일반 설정은 cwd→repo root(`.git`)까지 상위 디렉터리에서 읽어 상속하고 가까운 설정이 이긴다(`next/mcp.ts`, `next/session.ts`, `next/chat.ts`, `next/config.ts`, 테스트) | `bun run test:next` 764 pass / 0 fail, `bun run build:next` 통과, stdio/Streamable HTTP sampling 응답·sampling 능력·`maxTokens` 전달·워크스페이스 설정 상속/우선순위 테스트 통과 |
 | 2026-12-07 | working | ACP 구조화 승인, 웹 승인 배너·세션 중단/삭제, TUI `/revert`, `@경로` 파일 내용 첨부, MCP roots를 추가한다. ACP는 한 번/세션/프로젝트/워크스페이스/전역/거부 선택지를 보내고 저장 가능한 규칙은 기존 승인 저장소에 영속한다. 웹은 대기 승인을 배너로 보여 주고 `/permission/:id/reply`·`/session/:id/abort`·`DELETE /session/:id`를 호출한다. TUI `/revert`는 `Session.turns()`/`revertTo()`로 선택한 사용자 턴까지만 남기고, `@파일`은 제출 시 내용 블록으로 확장하되 작업 디렉터리 밖을 가리키는 심볼릭 링크는 첨부하지 않는다. MCP는 `initialize`에 roots 능력을 알리고 stdio·Streamable HTTP·SSE에서 `roots/list`·`ping`에 응답하며 기본 루트는 cwd다(`next/acp.ts`, `next/web.ts`, `next/session.ts`, `next/tui.ts`, `next/mcp.ts`, 테스트) | `bun run test:next` 761 pass / 0 fail, `bun run build:next` 통과, ACP 승인 선택지/영속·웹 승인 API·`/revert` 턴 목록/선택·`@` 파일 첨부/심볼릭 링크 차단·stdio/HTTP/SSE roots 응답 테스트 통과 |
 | 2026-12-07 | v0.1.0-next | `v0.1.0-next` 태그로 실제 릴리스를 공개하고, next 채널이 기존 릴리스의 latest를 가리지 않도록 GitHub Release를 prerelease로 만든다(`.github/workflows/next-release.yml`, 문서) | `next release` run 47728535947 성공(39s), 5개 아카이브+`SHA256SUMS`+`manifest.json` 첨부, 게시본 linux-x64 체크섬 OK·설치 후 `--version` = `0.1.0-next`, 기존 `croakcode` 보존. `v0.1.0-next`를 `gh release edit --prerelease`로 재분류 |
 | 2026-12-07 | next-release | `next` 전용 비파괴 릴리스 경로를 추가한다. `next/version.ts` 단일 버전, `scripts/package-next-release.py`(Bun compile 5개 타깃, tar.gz/zip, `SHA256SUMS`, `croakcode-next` manifest), `scripts/install-next.sh`(`~/.local/share/croakcode-next`와 `~/.local/bin/croakcode-next`만 설치), `package:next`/`install:next` 스크립트, `next release` CI(태그 시 GitHub Release)를 추가하고 기존 upstream `croakcode` 릴리스/설치 경로는 유지한다(`next/version.ts`, `next/cli.ts`, `next/update.ts`, `scripts/package-next-release.py`, `scripts/install-next.sh`, `.github/workflows/next-release.yml`, `tests/next-release.test.mjs`, 문서) | `bun run test:next` 754 pass / 0 fail, `bun run test` 180 pass / 0 fail, `bun run build:next` 통과, `node --test tests/next-release.test.mjs` 통과, `bun run package:next` 5개 타깃 아카이브 생성, 임시 HOME 대상 `install-next.sh` 설치·`--version` 실행, 기존 `croakcode` 보존·체크섬 거부·windows zip 거부 확인 |
