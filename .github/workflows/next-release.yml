@@ -40,4 +40,5 @@ jobs:
           files=(dist/release/next/*/*)
           gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "croakcode-next $GITHUB_REF_NAME" \
+            --prerelease \
             --generate-notes

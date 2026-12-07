@@ -244,7 +244,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | 항목 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
 | 바이너리 | `croakcode` (upstream release) | `croakcode-next` (Bun compile, 5개 타깃) | 부분 | 기존 배포 대체 아님, 게이트 `/download`에 연결되지 않음 |
-| 릴리스 패키징 | `build-release.sh` + `package-release.py` | `package-next-release.py`(tar.gz/zip, `SHA256SUMS`, `croakcode-next` manifest) + `install-next.sh` + `next release` CI | 신규 | next 전용 비파괴 경로. 태그 시 GitHub Release 첨부, Windows 설치 스크립트 없음 |
+| 릴리스 패키징 | `build-release.sh` + `package-release.py` | `package-next-release.py`(tar.gz/zip, `SHA256SUMS`, `croakcode-next` manifest) + `install-next.sh` + `next release` CI | 신규 | next 전용 비파괴 경로. 태그 시 GitHub Release에 prerelease로 첨부, Windows 설치 스크립트 없음 |
 | upgrade/uninstall | 있음 | `upgrade`·`uninstall` 지원 | 부분~동등 | 업그레이드는 upstream 릴리스 설치본 전용, Windows zip 미지원. next 릴리스는 `install-next.sh`로 재설치 |
 | generate/console | 있음 | OpenAPI 3.1 JSON(+`x-codeSamples`) / 계정·조직 콘솔 CLI | 부분~동등 | prettier 포맷·SDK 생성 파이프라인 없음, 콘솔 저장소는 JSON |
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
@@ -322,7 +322,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 - [x] upstream 템플릿 import 제거: `init`/`review` 템플릿을 `next/templates/`로 복사해 `build:next`가 `upstream/` 없이 동작한다 (`next/commands.ts`, `next/templates/`)
 - [ ] `next`를 실제 `croakcode` 배포로 전환
-  - [x] `next` 전용 비파괴 릴리스 경로: `package:next`, `install-next.sh`, `next release` CI(태그 시 GitHub Release)
+  - [x] `next` 전용 비파괴 릴리스 경로: `package:next`, `install-next.sh`, `next release` CI(태그 시 GitHub Release prerelease)
   - [ ] 기존 `croakcode` 배포/설치 경로를 `next`로 교체
 - [ ] ACP 전용 승인 대화상자, 웹 UI 기능 확장, MCP 고급 기능
 
@@ -340,6 +340,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-07 | v0.1.0-next | `v0.1.0-next` 태그로 실제 릴리스를 공개하고, next 채널이 기존 릴리스의 latest를 가리지 않도록 GitHub Release를 prerelease로 만든다(`.github/workflows/next-release.yml`, 문서) | `next release` run 47728535947 성공(39s), 5개 아카이브+`SHA256SUMS`+`manifest.json` 첨부, 게시본 linux-x64 체크섬 OK·설치 후 `--version` = `0.1.0-next`, 기존 `croakcode` 보존. `v0.1.0-next`를 `gh release edit --prerelease`로 재분류 |
 | 2026-12-07 | next-release | `next` 전용 비파괴 릴리스 경로를 추가한다. `next/version.ts` 단일 버전, `scripts/package-next-release.py`(Bun compile 5개 타깃, tar.gz/zip, `SHA256SUMS`, `croakcode-next` manifest), `scripts/install-next.sh`(`~/.local/share/croakcode-next`와 `~/.local/bin/croakcode-next`만 설치), `package:next`/`install:next` 스크립트, `next release` CI(태그 시 GitHub Release)를 추가하고 기존 upstream `croakcode` 릴리스/설치 경로는 유지한다(`next/version.ts`, `next/cli.ts`, `next/update.ts`, `scripts/package-next-release.py`, `scripts/install-next.sh`, `.github/workflows/next-release.yml`, `tests/next-release.test.mjs`, 문서) | `bun run test:next` 754 pass / 0 fail, `bun run test` 180 pass / 0 fail, `bun run build:next` 통과, `node --test tests/next-release.test.mjs` 통과, `bun run package:next` 5개 타깃 아카이브 생성, 임시 HOME 대상 `install-next.sh` 설치·`--version` 실행, 기존 `croakcode` 보존·체크섬 거부·windows zip 거부 확인 |
 | 2026-12-07 | tui-plugin-runtime | TUI 플러그인 런타임 API를 확장한다. `api.kv`(플러그인 id별 JSON 영속), `api.event.on`(세션 이벤트 타입/`*` 구독), `api.state`(세션 메시지·상태·todo·diff·permission·question·lsp·mcp), `api.client.session`(`children`/`abort`/`prompt(Async)`), `api.route`(current 세션 바인딩·register/navigate), `api.lifecycle.signal`·`onDispose` 해제, 업스트림 TUI Message 모양의 메시지·Part 스냅샷, 승인 큐 기반 `permission` 상태를 구현한다. JSX 다이얼로그는 받기만 하는 no-op이다. 세션은 idle/busy 전환, 턴 오류, `session.idle`/`session.deleted`, chat `message.updated`/`message.part.updated`를 `onPluginEvent`로 TUI 로더에 전달하고, `tui.start`가 현재 세션 접근자를 `bindState`로 연결한다(`next/tui-plugins.ts`, `next/session.ts`, `next/tui.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 754 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, kv 영속·이벤트 구독/해제·state 바인딩/프롬프트·lifecycle abort·세션 이벤트/스냅샷 테스트 통과 |
 | 2026-12-07 | tui-plugin-loader | `tui.json` TUI 플러그인 로더를 추가한다. 전역(데이터 디렉터리 또는 `CROAKCODE_TUI_CONFIG`)·프로젝트 `.croakcode/tui.json(c)`의 `plugin` 배열을 읽어 `configPlugin`으로 상대 경로를 절대화하고 TUI 엔트리를 import한 뒤 `tui(api, options)`를 호출한다. `keymap.registerLayer({commands})`의 `slashName` 명령을 TUI 입력에서 실행하되 세션이 직접 처리하는 이름은 세션을 우선하고, `slots.register`를 수집하고 `sidebar_content` 텍스트를 사이드바에 렌더한다(프롬프트/footer 슬롯은 등록만, 슬롯은 세션마다 한 번 평가). 프로젝트 플러그인은 `CROAKCODE_TRUST_PROJECT_PLUGINS=1`일 때만 로드하고 id 중복은 한 번만, 모듈/엔트리 오류는 로그로 남긴다. CLI의 새 세션·attach TUI 양쪽에 연결하고 종료 시 `lifecycle.onDispose` 정리를 실행한다(`next/tui-plugins.ts`, `next/tui.ts`, `next/session.ts`, `next/cli.ts`, `next/config.ts`, 테스트) | `bun run test:next` 748 pass / 0 fail, `bun run build:next` 통과, 플러그인 명령·슬롯 수집/렌더, 세션 명령 우선, 신뢰 옵트인·중복 id·오류 격리, 사이드바 슬롯 테스트 통과 |

@@ -454,6 +454,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | `bun run test` | **180 pass / 0 fail** (2026-12-07 재실행) | 기존 루트 통합/E2E + next 릴리스 패키징/설치(회귀 없음) |
 | `node --test tests/next-release.test.mjs` | **1 pass / 0 fail** (2026-12-07) | next tar.gz/zip·`SHA256SUMS`·manifest 생성, `install-next.sh` 설치/실행, 기존 `croakcode` 보존, 손상 아카이브 체크섬 거부 |
 | `bun run package:next` + 임시 HOME `install-next.sh` | **통과** (2026-12-07) | linux-x64/arm64·darwin-x64/arm64·windows-x64 5개 아카이브·`SHA256SUMS`·manifest 생성, 실제 linux-x64 `croakcode-next` 설치·`--version` 실행, 기존 `~/.local/bin/croakcode` 유지, windows zip은 설치 스크립트가 거부 |
+| `v0.1.0-next` 태그 릴리스 | **통과** (2026-12-07) | `next release` run 47728535947(39s), 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json`, 게시본 linux-x64 SHA-256 OK·설치 후 `--version` = `0.1.0-next`·기존 `croakcode` 보존, prerelease로 분류 |
 | `scripts/phase1-headless-check.sh` | PASS | 헤드리스 기동 |
 
 ## 동등성 도달 로드맵 (과거 기록)
