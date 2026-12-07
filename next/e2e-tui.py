@@ -284,7 +284,7 @@ def main():
         beta.read(0.3)
         image_screen = beta.screen()
         check("이미지 첨부 안내", "이미지 첨부: clip.png (image/png" in image_screen, image_screen[-300:])
-        check("이미지 대기 수 표시", "이미지 1" in image_screen)
+        check("이미지 대기 수 표시", "대기 1/" in image_screen)
         beta.send("/image list\r")
         time.sleep(0.3)
         beta.read(0.3)
@@ -294,7 +294,11 @@ def main():
         beta.read(0.3)
         ctrlv_screen = beta.screen()
         check("Ctrl+V 클립보드 이미지", "[이미지 첨부] clipboard (image/png" in ctrlv_screen)
-        check("Ctrl+V 대기 수 2", "이미지 2" in ctrlv_screen)
+        check(
+            "Ctrl+V 대기 수 2",
+            "clipboard (image/png, 70 B) · 대기 2" in ctrlv_screen,
+            re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", ctrlv_screen)[-700:],
+        )
         beta.send("/image clear\r")
         time.sleep(0.3)
         beta.read(0.3)

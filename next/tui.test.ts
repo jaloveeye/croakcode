@@ -499,7 +499,7 @@ describe("tui 이미지 첨부", () => {
     expect(open.session.images).toEqual([image])
     const screen = open.screen()
     expect(screen).toContain("[이미지 첨부] clipboard (image/png, 3 B)")
-    expect(screen).toContain("이미지 1")
+    expect(screen).toContain("대기 1")
   })
 
   test("클립보드에 이미지가 없으면 안내만 남긴다", async () => {
@@ -1572,6 +1572,74 @@ describe("tui P0 orientation", () => {
     open.send("h")
     await sleep(30)
     expect(open.frame()).not.toContain(" croakcode")
+  })
+
+  test("넓은 터미널은 여유 레이아웃 카드와 입력 박스를 보여 준다", async () => {
+    open = harness({
+      launchpad: true,
+      width: 100,
+      height: 30,
+      model: "croak",
+      agent: "orchestrator",
+      sessionId: "ses_wide",
+      cwd: "/tmp/project",
+    })
+    await sleep(40)
+    const screen = open.frame()
+    expect(screen).toContain("  ◆ croakcode")
+    expect(screen).toContain("  터미널에서 대화로 코드를 고친다")
+    expect(screen).toContain("모델")
+    expect(screen).toContain("orchestrator")
+    expect(screen).toContain("/tmp/project")
+    expect(screen).toContain("╭─ ❯ ")
+    expect(screen).toContain("메시지를 입력하세요")
+    open.send("hi")
+    await sleep(30)
+    expect(open.frame()).not.toContain("메시지를 입력하세요")
+    expect(open.frame()).toContain("│ hi")
+  })
+
+  test("여유 레이아웃의 입력·힌트·커서가 한 프레임 안에 들어간다", async () => {
+    open = harness({ launchpad: true, width: 80, height: 24 })
+    await sleep(40)
+    const frame = open.frame().slice(0, open.frame().lastIndexOf("\x1b["))
+    const stripped = frame.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+    // 상단 테두리 · 입력 · 힌트 세 줄이 마지막 세 줄을 차지해야 한다.
+    expect(stripped).toContain("╭─ ❯ ")
+    expect(stripped).toContain("메시지를 입력하세요")
+    expect(stripped).toContain("╰─ Enter 전송 · / 명령")
+    // 커서는 입력 줄(위에서 두 번째)로 옮겨야 한다. 프레임 끝 커서 이동이 그 줄을 가리킨다.
+    expect(open.frame().trimEnd()).toMatch(/\x1b\[22;4H$/)
+  })
+
+  test("이어지는 출력 줄에도 세로 표식을 유지한다", async () => {
+    open = harness({ width: 40, height: 10 })
+    open.tui.writeLine("(나) 답\n이어지는 둘째 줄")
+    open.tui.writeLine("(도구) 실행\n도구 출력 둘째 줄")
+    await sleep(30)
+    const screen = open.frame()
+    expect(screen).toContain("│ (나) 답")
+    expect(screen).toContain("│ (나) 이어지는 둘째 줄")
+    expect(screen).toContain("· (도구) 도구 출력 둘째 줄")
+  })
+
+  test("좁은 터미널은 기존 밀도 레이아웃을 유지한다", async () => {
+    open = harness({ launchpad: true, width: 40, height: 10 })
+    await sleep(30)
+    const screen = open.frame()
+    expect(screen).toContain("> ")
+    expect(screen).not.toContain("╭─")
+    expect(screen).not.toContain("◆ croakcode")
+  })
+
+  test("역할별 접두사에 세로 표식을 붙인다", async () => {
+    open = harness()
+    open.tui.writeLine("(사용자) 질문")
+    open.tui.writeLine("(나) 답")
+    await sleep(30)
+    const screen = open.frame()
+    expect(screen).toContain("▌ (사용자) 질문")
+    expect(screen).toContain("│ (나) 답")
   })
 
   test("세션 시작 로그만 있으면 런치패드를 유지하고 다른 로그가 오면 숨긴다", async () => {

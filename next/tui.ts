@@ -317,6 +317,12 @@ export function createTui(
         break
       }
       if (role === "user" || role === "assistant") state.home = false
+      // 역할 접두사가 없는 이어지는 줄은 직전 역할을 물려받아 같은 표식을 유지한다.
+      const previous = state.log.at(-1)
+      if (!role && !diff && previous?.role && previous.role !== "system" && !previous.diff) {
+        role = previous.role
+        prefix = previous.prefix
+      }
       const fence = /^\s*```+\s*([\w+#.-]*)/.exec(text)
       let tone: LogTone = "text"
       let lang = ""
@@ -457,6 +463,12 @@ export function createTui(
     return `${style}${padded}${RESET}${BG(state.theme.barBg)}${FG(state.theme.barText)}│${RESET}${main}`
   }
 
+  // 넓고 높은 터미널에서만 여유 있는 레이아웃을 쓴다. 작은 터미널과
+  // e2e(40x10)는 기존 밀도를 유지해 회귀를 막는다.
+  const isSpacious = () => state.width >= 80 && state.height >= 24
+
+  const paint = (fg: number | undefined, text: string, extra = "") =>
+    state.color && fg !== undefined ? `${extra}${FG(fg)}${text}${RESET}` : text
   const launchpadLines = (width: number): string[] => {
     const s = state.status
     const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : "기본 모델"
@@ -465,16 +477,53 @@ export function createTui(
     const cwd = compactPath(s.cwd || process.cwd())
     const recent = state.recent
       .filter((item) => !item.current)
-      .slice(0, 2)
-      .map((item) => item.label)
-    const lines = [
-      " croakcode",
-      ` 모델 ${model} · 에이전트 ${agent}`,
-      ` 세션 ${session}`,
-      ` 작업 ${cwd}`,
-      ` 최근 ${recent.length > 0 ? recent.join(" · ") : "없음 — /sessions"}`,
-      " ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송",
-    ]
+      .slice(0, 3)
+      .map((item) => ({ ...item, label: truncate(item.label, 28) }))
+    const t = state.theme
+    if (!isSpacious()) {
+      const lines = [
+        " croakcode",
+        ` 모델 ${model} · 에이전트 ${agent}`,
+        ` 세션 ${session}`,
+        ` 작업 ${cwd}`,
+        ` 최근 ${recent.length > 0 ? recent.map((item) => item.label).join(" · ") : "없음 — /sessions"}`,
+        " ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송",
+      ]
+      return lines.map((line) => truncate(line, width))
+    }
+    const xl = state.width >= 100
+    const lines: string[] = xl
+      ? [
+          "",
+          paint(t.title, "  ◆ croakcode", BOLD),
+          state.color ? `${DIM}  터미널에서 대화로 코드를 고친다${RESET}` : "  터미널에서 대화로 코드를 고친다",
+          "",
+        ]
+      : [paint(t.title, " ◆ croakcode", BOLD), ` ${state.color ? `${DIM}대화로 코드를 고친다${RESET}` : "대화로 코드를 고친다"}`]
+    // 라벨 폭을 맞추고 값만 강조색으로 칠한다.
+    const row = (label: string, value: string, accent?: number) => {
+      const head = ` ${label.padEnd(4)}  `
+      const body = truncate(value, Math.max(0, width - displayWidth(head)))
+      return state.color
+        ? `${DIM}${head}${RESET}${accent === undefined ? body : `${FG(accent)}${body}${RESET}`}`
+        : `${head}${body}`
+    }
+    if (xl) lines.push(state.color ? `${DIM}${"─".repeat(Math.max(0, width - 2))}${RESET}` : "─".repeat(Math.max(0, width - 2)))
+    lines.push(row("모델", model, t.title))
+    lines.push(row("에이전트", agent))
+    lines.push(row("작업", cwd))
+    lines.push(row("세션", session))
+    if (xl) lines.push("")
+    lines.push(paint(t.title, " 최근", BOLD))
+    if (recent.length === 0) {
+      const empty = "   없음 — /sessions 로 이어갈 수 있다"
+      lines.push(state.color ? `${DIM}${empty}${RESET}` : empty)
+    } else {
+      for (const item of recent) lines.push(`   › ${item.label}`)
+    }
+    lines.push("")
+    const hint = " ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송"
+    lines.push(state.color ? `${DIM}${hint}${RESET}` : hint)
     return lines.map((line) => truncate(line, width))
   }
 
@@ -563,7 +612,9 @@ export function createTui(
     } else {
       const mentionRows = state.mention?.items.length ?? 0
       const slashRows = state.slash?.items.length ?? 0
-      const bodyHeight = Math.max(0, height - 3 - mentionRows - slashRows)
+      // 여유 레이아웃은 입력 박스가 상단·입력·힌트 3줄이라 본문에 한 줄이 더 필요하다.
+      const chrome = isSpacious() ? 4 : 3
+      const bodyHeight = Math.max(0, height - chrome - mentionRows - slashRows)
       const homeLines =
         state.home && state.log.every((line) => line.text.startsWith("세션 시작:"))
           ? launchpadLines(mainWidth)
@@ -611,13 +662,36 @@ export function createTui(
           rows.push(state.color && i === state.slash.selected ? `${REVERSE}${text}${RESET}` : text)
         }
       }
-      const promptText = "> "
-      const room = Math.max(0, mainWidth - displayWidth(promptText))
-      const input = truncate(state.input, room)
-      const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
-      rows.push(`${prompt}${input}`)
+      if (isSpacious()) {
+        // 여유 레이아웃에서는 입력을 테두리 박스로 감싼다. 상·하 테두리와
+        // 한 줄짜리 입력 본문을 쌓아 스크롤 힌트 앞에 둔다.
+        const border = state.color ? DIM : ""
+        const off = state.color ? RESET : ""
+        const boxWidth = Math.max(4, mainWidth - 2)
+        const empty = state.input === ""
+        const label = truncate(empty ? "─ ❯ " : "─ ❯ ", boxWidth)
+        const top = `╭${label}${"─".repeat(Math.max(0, boxWidth - displayWidth(label)))}╮`
+        const inner = truncate(state.input, Math.max(0, boxWidth - 2))
+        const filler = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(inner)))
+        rows.push(`${border}${truncate(top, mainWidth)}${off}`)
+        if (empty) {
+          const hintText = truncate("메시지를 입력하세요", Math.max(0, boxWidth - 2))
+          const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - displayWidth(hintText)))
+          const hint = state.color ? `${DIM}${hintText}${RESET}` : hintText
+          rows.push(`${border}│${off} ${hint}${hintPad}${border}│${off}`)
+        } else {
+          rows.push(`${border}│${off} ${inner}${filler}${border}│${off}`)
+        }
+        // 힌트 줄은 입력 박스의 하단 테두리로 그린다.
+      } else {
+        const promptText = "> "
+        const room = Math.max(0, mainWidth - displayWidth(promptText))
+        const input = truncate(state.input, room)
+        const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
+        rows.push(`${prompt}${input}`)
+      }
       const attached = state.session?.attachments().length ?? 0
-      const attachRaw = attached > 0 ? ` · 이미지 ${attached}` : ""
+      const attachRaw = attached > 0 ? ` · 대기 ${attached}` : ""
       const scrollHint = state.logScroll > 0 ? `↓ 새 메시지 ${state.logScroll} · End 최신 · ` : ""
       const baseHint = state.slash
         ? "↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기"
@@ -626,7 +700,18 @@ export function createTui(
           : s.activity === "busy"
             ? `Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`
             : `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`
-      rows.push(`${DIM}${truncate(` ${scrollHint}${baseHint}`, mainWidth)}${RESET}`)
+      const hintText = truncate(` ${scrollHint}${baseHint}`, mainWidth)
+      if (isSpacious()) {
+        // 입력 박스 상단·입력 줄과 같은 테두리 폭(boxWidth)으로 닫는다.
+        const border = state.color ? DIM : ""
+        const off = state.color ? RESET : ""
+        const boxWidth = Math.max(4, mainWidth - 2)
+        const label = truncate(`─ ${baseHint}`, boxWidth)
+        const fill = "─".repeat(Math.max(0, boxWidth - displayWidth(label)))
+        rows.push(`${border}╰${off}${label}${fill}${border}╯${off}`)
+      } else {
+        rows.push(state.color ? `${DIM}${hintText}${RESET}` : hintText)
+      }
       if (state.sidebar) {
         const lines = sidebarLines()
         const contentRows = Math.max(0, height - 2)
@@ -656,9 +741,12 @@ export function createTui(
     const frame = visibleRows.map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
     write(`${HOME}${CLEAR}${frame}`)
     if (!state.viewer && !state.whichKey && !state.dialog) {
-      const inputRow = height - 1
+      // 여유 레이아웃은 입력이 상단 테두리(height-3)·입력 줄(height-2)·
+      // 힌트(height-1) 세 줄이라 커서를 입력 줄로 올린다.
+      const inputRow = isSpacious() ? height - 2 : height - 1
       const before = state.input.slice(0, state.cursor)
-      const col = Math.min(width, sideWidth + displayWidth("> ") + displayWidth(before) + 1)
+      const base = isSpacious() ? 3 : displayWidth("> ")
+      const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
       write(`${ESC}${inputRow};${col}H`)
     } else {
       write(`${ESC}${height};1H`)
@@ -1440,7 +1528,8 @@ export function createTui(
         return
       }
       state.session.attach([image])
-      addLog(`[이미지 첨부] ${describeImage(image)}`)
+      const total = state.session.attachments().length
+      addLog(`[이미지 첨부] ${describeImage(image)}${total > 0 ? ` · 대기 ${total}` : ""}`)
     } catch (error) {
       addLog(`이미지 첨부 실패: ${(error as Error).message}`)
     }
@@ -2190,7 +2279,6 @@ function renderLine(
   role?: LogRole,
 ): string {
   const prefixWidth = displayWidth(prefix)
-  const text = truncate(line, Math.max(0, width - prefixWidth))
   const prefixColor =
     role === "user"
       ? theme.prompt
@@ -2201,10 +2289,29 @@ function renderLine(
           : role === "error"
             ? theme.diffDel
             : theme.diffMeta
+  // 역할별 세로 표식. assistant 출력이 가장 눈에 띄어야 해서 밝은 막대를 쓴다.
+  const roleMark =
+    role === "user"
+      ? "▌ "
+      : role === "assistant"
+        ? "│ "
+        : role === "tool"
+          ? "· "
+          : role === "error"
+            ? "! "
+            : role === "system"
+              ? "· "
+              : ""
+  // 역할 머리 줄에는 역할 표식을, 이어지는 줄에도 같은 표식을 두어
+  // 긴 출력이 한 덩어리로 읽히게 한다. (도구는 ·, 오류는 !)
+  const markChar = roleMark
+  const markWidth = displayWidth(markChar)
+  const text = truncate(line, Math.max(0, width - prefixWidth - markWidth))
+  const styledMark = color && markChar ? `${FG(prefixColor)}${role === "assistant" && !prefix ? DIM : ""}${markChar}${RESET}` : markChar
   const styledPrefix = color && prefix ? `${FG(prefixColor)}${prefix}${RESET}` : prefix
   if (diff) {
     const code = diffColor(line, color, theme)
-    return `${styledPrefix}${code ? `${code}${text}${RESET}` : text}`
+    return `${styledMark}${styledPrefix}${code ? `${code}${text}${RESET}` : text}`
   }
   let rendered = text
   switch (tone) {
@@ -2241,7 +2348,7 @@ function renderLine(
     default:
       rendered = inlineMarkdown(text, color, theme)
   }
-  return `${styledPrefix}${rendered}`
+  return `${styledMark}${styledPrefix}${rendered}`
 }
 
 function clamp(value: number, min: number, max: number): number {
