@@ -2353,6 +2353,39 @@ describe("config permission", () => {
     expect(existsSync(join(root, "blocked.txt"))).toBe(false)
   })
 
+  test("/permissions deny 는 프로젝트 deny 규칙을 저장하고 도구를 막는다", async () => {
+    writeFileSync(join(root, "blocked-project.txt"), "막아야 한다")
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const approvals: ApprovalRequest[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("read", { filePath: "blocked-project.txt" })
+        : textEvents("차단 완료"),
+    )
+    const session = await openWith("permission-deny-command", out, {
+      gate,
+      approve: async (request) => {
+        approvals.push(request)
+        return "once"
+      },
+    })
+
+    await session.handleLine("/permissions deny read blocked-project.txt")
+    expect(out.join("")).toContain("deny 규칙을 저장했다")
+    expect(listApprovalRules(root)).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "blocked-project.txt", action: "deny" }),
+    )
+
+    out.length = 0
+    await session.handleLine("파일 읽어줘")
+
+    expect(approvals).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "설정 권한이 read 도구를 금지한다",
+    )
+  })
+
   test("permission ask 는 승인 후 도구를 실행한다", async () => {
     writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
     writeFileSync(join(root, "permission-read.txt"), "읽을 수 있다")
@@ -2743,6 +2776,50 @@ describe("config permission", () => {
       "설정 권한이 write 도구를 금지한다",
     )
     expect(existsSync(join(root, "blocked-project.txt"))).toBe(false)
+  })
+
+  test("승인 대화상자의 always-deny-project 는 프로젝트 deny 규칙을 저장한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "deny-forever.txt"), "다시는 읽지 않는다")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("read", { filePath: "deny-forever.txt" })
+        : textEvents("차단 완료"),
+    )
+    const session = await openWith("approval-deny-project", [], {
+      gate,
+      approve: async () => "always-deny-project",
+    })
+
+    await session.handleLine("파일 읽어줘")
+
+    expect(listApprovalRules(root)).toContainEqual(
+      expect.objectContaining({ permission: "read", pattern: "deny-forever.txt", action: "deny" }),
+    )
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "사용자가 read 도구 실행을 거부했다",
+    )
+
+    const nextBodies: CapturedBody[] = []
+    const nextApprovals: ApprovalRequest[] = []
+    const next = await openWith("approval-deny-project-next", [], {
+      gate: permitScriptGate(nextBodies, (_body, index) =>
+        index === 0
+          ? tool("read", { filePath: "deny-forever.txt" })
+          : textEvents("여전히 차단"),
+      ),
+      approve: async (request) => {
+        nextApprovals.push(request)
+        return "once"
+      },
+    })
+
+    await next.handleLine("파일 읽어줘")
+    expect(nextApprovals).toEqual([])
+    expect(nextBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      "설정 권한이 read 도구를 금지한다",
+    )
   })
 
   test("/permissions 는 프로젝트 승인 규칙을 보여주고 지운다", async () => {

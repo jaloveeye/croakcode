@@ -1146,6 +1146,56 @@ describe("tui 대화상자", () => {
     expect(open.frame()).not.toContain("한 번 허용")
   })
 
+  test("승인 대화상자는 프로젝트·워크스페이스·전역 deny 규칙 선택을 제공한다", async () => {
+    open = harness()
+    const decision = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "거부 규칙 승인",
+      detail: "read · secret.txt",
+      patterns: ["secret.txt"],
+      rule: { permission: "read", patterns: ["secret.txt"] },
+      workspace: { id: "1", name: "app", directory: "/tmp/app" },
+      prompt: "거부 규칙 승인",
+    })
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("이 프로젝트에서 항상 거부")
+    expect(frame).toContain("이 워크스페이스에서 항상 거부")
+    expect(frame).toContain("모든 프로젝트에서 항상 거부")
+    open.send("\x1b[A")
+    open.send("\x1b[A")
+    open.send("\x1b[A")
+    open.send("\r")
+    expect(await decision).toBe("always-deny-project")
+  })
+
+  test("/permissions 대화상자는 규칙을 지우고 deny 추가 입력을 채운다", async () => {
+    open = harness({
+      choices: {
+        permissions: {
+          items: [
+            { value: "remove:3", label: "#3 [프로젝트] read secret.txt", description: "거부 규칙 · 선택하면 지운다", current: true },
+            { value: "add-deny", label: "+ deny 규칙 추가", description: "입력줄에 /permissions deny 를 채운다" },
+          ],
+        },
+      },
+    })
+    open.send("/permissions\r")
+    await sleep(30)
+    expect(open.frame()).toContain("#3 [프로젝트] read secret.txt")
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/permissions remove 3"])
+
+    open.send("/permissions\r")
+    await sleep(30)
+    open.send("\x1b[B")
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).toContain("/permissions deny ")
+  })
+
   test("승인 대화상자는 프로젝트 전체 허용 선택을 제공한다", async () => {
     open = harness()
     const decision = open.tui.approve({

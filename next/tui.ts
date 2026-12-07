@@ -727,6 +727,23 @@ export function createTui(
           value: "always-global",
           description: "모든 프로젝트에 적용되는 전역 승인 규칙으로 저장",
         })
+        items.push({
+          label: "이 프로젝트에서 항상 거부",
+          value: "always-deny-project",
+          description: "이 프로젝트의 다음 세션에도 적용되는 거부 규칙으로 저장",
+        })
+        if (request.workspace) {
+          items.push({
+            label: "이 워크스페이스에서 항상 거부",
+            value: "always-deny-workspace",
+            description: `${request.workspace.name} 워크스페이스에만 적용되는 거부 규칙으로 저장`,
+          })
+        }
+        items.push({
+          label: "모든 프로젝트에서 항상 거부",
+          value: "always-deny-global",
+          description: "모든 프로젝트에 적용되는 전역 거부 규칙으로 저장",
+        })
       }
     }
     quick.n = items.length
@@ -741,7 +758,10 @@ export function createTui(
           value === "always" ||
           value === "always-project" ||
           value === "always-workspace" ||
-          value === "always-global"
+          value === "always-global" ||
+          value === "always-deny-project" ||
+          value === "always-deny-workspace" ||
+          value === "always-deny-global"
             ? value
             : "deny",
         )
@@ -889,7 +909,7 @@ export function createTui(
     { name: "login", summary: "croak-gate에 로그인한다" },
     { name: "logout", summary: "로그인 세션을 지운다" },
     { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
-    { name: "permissions", summary: "저장된 프로젝트/워크스페이스/전역 승인 규칙을 본다" },
+    { name: "permissions", summary: "저장된 승인 규칙을 지우거나 deny 규칙을 추가한다" },
     { name: "projects", summary: "프로젝트를 고르고 그 작업 디렉터리에서 새 세션을 연다" },
     { name: "workspaces", summary: "현재 프로젝트의 워크스페이스를 관리한다" },
     { name: "share", summary: "세션 공유를 요청한다" },
@@ -1034,6 +1054,19 @@ export function createTui(
           return
         }
         void state.session.switchProject(value)
+      })
+      return
+    }
+    if (command === "/permissions") {
+      void showChoices("permissions", "승인 규칙", (value) => {
+        if (value === "add-deny") {
+          const text = "/permissions deny "
+          setInput(text, text.length)
+          return
+        }
+        if (value.startsWith("remove:")) {
+          void state.session?.handleLine(`/permissions remove ${value.slice("remove:".length)}`)
+        }
       })
       return
     }

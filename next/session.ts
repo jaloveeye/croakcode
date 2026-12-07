@@ -263,7 +263,16 @@ import type { Tui } from "./tui"
 
 /** 사용자 승인이 필요한 도구 실행 종류. */
 export type ApprovalKind = "shell" | "tool" | "mcp" | "plugin" | "authority"
-export type ApprovalDecision = "once" | "always" | "always-project" | "always-workspace" | "always-global" | "deny"
+export type ApprovalDecision =
+  | "once"
+  | "always"
+  | "always-project"
+  | "always-workspace"
+  | "always-global"
+  | "always-deny-project"
+  | "always-deny-workspace"
+  | "always-deny-global"
+  | "deny"
 
 /**
  * 전용 승인 UI에 넘기는 요청. `patterns`는 이번 승인이 적용되는 범위이고,
@@ -793,7 +802,7 @@ export type SessionChoice = {
   description?: string
   current?: boolean
 }
-export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions" | "tasks" | "projects"
+export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions" | "tasks" | "projects" | "permissions"
 export type SessionChoices = { items: SessionChoice[]; note?: string }
 
 export type Session = {
@@ -1105,7 +1114,30 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       } catch {
         return "deny"
       }
-      if (decision === "deny") return "deny"
+      if (decision === "deny" || decision.startsWith("always-deny-")) {
+        if (decision !== "deny" && alwaysAllowed && request.rule) {
+          const scope =
+            decision === "always-deny-global"
+              ? "global"
+              : decision === "always-deny-workspace" && registeredWorkspace?.directory
+                ? "workspace"
+                : "project"
+          if (decision === "always-deny-workspace" && !registeredWorkspace?.directory) return "deny"
+          try {
+            for (const pattern of request.rule.patterns) {
+              if (!pattern) continue
+              if (scope === "global") addGlobalApprovalRule(request.rule.permission, pattern, "deny")
+              else if (scope === "workspace" && registeredWorkspace?.directory)
+                addWorkspaceApprovalRule(registeredWorkspace.directory, request.rule.permission, pattern, "deny")
+              else addApprovalRule(cwd, request.rule.permission, pattern, "deny")
+            }
+            storedApprovalRules = loadStoredApprovals()
+          } catch (error) {
+            emit(`승인 규칙을 저장하지 못했다: ${(error as Error).message}`)
+          }
+        }
+        return "deny"
+      }
       if (
         (decision === "always-project" || decision === "always-workspace" || decision === "always-global") &&
         alwaysAllowed
@@ -3715,7 +3747,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emit(`${tool}: ${denied ? "껐다" : "켰다"} (이 세션에만 적용)`)
   }
 
-  /** 프로젝트/전역 승인 규칙을 조회·삭제한다. 규칙 추가는 승인 대화상자의 허용 옵션으로만 한다. */
+  /** 프로젝트/워크스페이스/전역 승인 규칙을 조회·삭제하고 deny 규칙을 추가한다. */
   const permissionsCommand = (argText: string): void => {
     const args = argText.trim().split(/\s+/).filter(Boolean)
     const refresh = () => {
@@ -3724,6 +3756,40 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const workspace = workspaceDirectory()
     const label = (scope: "project" | "workspace" | "global") =>
       scope === "global" ? "전역" : scope === "workspace" ? "워크스페이스" : "프로젝트"
+    if (args[0] === "deny") {
+      const last = args.at(-1)
+      const scoped = last === "--global" || last === "--workspace" || last === "--project"
+      const scope: "project" | "workspace" | "global" =
+        last === "--global" ? "global" : last === "--workspace" ? "workspace" : "project"
+      const permission = args[1] ?? ""
+      const pattern = args.slice(2, scoped ? -1 : undefined).join(" ").trim()
+      if (!permission || !pattern) {
+        emit("사용법: /permissions deny <권한> <패턴> [--project|--workspace|--global]")
+        return
+      }
+      if (!/^[A-Za-z0-9_.:-]+$/.test(permission)) {
+        emit("권한 이름에는 영문·숫자·'_'·'.'·':'·'-'만 쓸 수 있다.")
+        return
+      }
+      if (pattern.length > 500) {
+        emit("패턴은 500자 이하여야 한다.")
+        return
+      }
+      if (scope === "workspace" && !workspace) {
+        emit("현재 세션에 워크스페이스가 없어 --workspace 규칙을 저장할 수 없다.")
+        return
+      }
+      try {
+        if (scope === "global") addGlobalApprovalRule(permission, pattern, "deny")
+        else if (scope === "workspace" && workspace) addWorkspaceApprovalRule(workspace, permission, pattern, "deny")
+        else addApprovalRule(cwd, permission, pattern, "deny")
+        refresh()
+        emit(`[${label(scope)}] ${permission} ${pattern} deny 규칙을 저장했다.`)
+      } catch (error) {
+        emit(`승인 규칙을 저장하지 못했다: ${(error as Error).message}`)
+      }
+      return
+    }
     if (args[0] === "clear") {
       const scope =
         args[1] === "global" || args[1] === "--global"
@@ -3749,11 +3815,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     if (args.length > 0 && args[0] !== "list") {
-      emit("사용법: /permissions [list|remove <id>|clear [project|workspace|global]]")
+      emit("사용법: /permissions [list|deny <권한> <패턴> [--project|--workspace|--global]|remove <id>|clear [project|workspace|global]]")
       return
     }
     if (storedApprovalRules.length === 0) {
-      emit("저장된 승인 규칙이 없다. 승인 대화상자에서 프로젝트/워크스페이스/전역 범위의 '항상 허용'을 고르면 저장된다.")
+      emit("저장된 승인 규칙이 없다. `/permissions deny <권한> <패턴>` 또는 승인 대화상자의 '항상 허용/거부'로 저장한다.")
       return
     }
     emit(`승인 규칙 (프로젝트 ${resolve(cwd)}${workspace ? `, 워크스페이스 ${workspace}` : ""}):`)
@@ -3980,6 +4046,33 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return {
         items,
         note: items.length === 0 ? "위임 태스크가 없다." : "선택하면 태스크 상태·결과·감사를 본다.",
+      }
+    }
+    if (kind === "permissions") {
+      try {
+        storedApprovalRules = loadStoredApprovals()
+      } catch {
+        // 저장소를 읽지 못하면 마지막으로 읽은 목록을 보여 준다.
+      }
+      const scopeLabel = (scope: "project" | "workspace" | "global") =>
+        scope === "global" ? "전역" : scope === "workspace" ? "워크스페이스" : "프로젝트"
+      const items = storedApprovalRules.map((rule) => ({
+        value: `remove:${rule.id}`,
+        label: `#${rule.id} [${scopeLabel(rule.scope)}] ${rule.permission} ${rule.pattern}`,
+        description: `${rule.action === "deny" ? "거부" : "허용"} 규칙 · 선택하면 지운다`,
+        current: rule.action === "deny",
+      }))
+      items.push({
+        value: "add-deny",
+        label: "+ deny 규칙 추가",
+        description: "입력줄에 /permissions deny 를 채운다",
+      })
+      return {
+        items,
+        note:
+          items.length === 1
+            ? "저장된 승인 규칙이 없다. deny 규칙을 추가할 수 있다."
+            : "선택한 규칙은 지운다. deny 추가는 마지막 항목을 고른다.",
       }
     }
     if (kind === "projects") {
@@ -5006,7 +5099,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("대화: /share, /unshare — 외부 공유 서버 업로드는 정책상 거부된다")
         emit("대화: /thinking — 모델의 사고 본문을 펼치거나 접는다")
         emit("인증: /login [코드], /logout, /whoami, /agent-perm [도구]")
-        emit("승인: /permissions [list|remove <id>|clear [global]] — 프로젝트/전역에 저장된 승인 규칙")
+        emit("승인: /permissions [list|deny <권한> <패턴>|remove <id>|clear [global]] — 프로젝트/워크스페이스/전역 승인 규칙")
         emit("프로젝트: /projects — 등록된 프로젝트와 현재 프로젝트")
         emit("워크스페이스: /workspaces [list|add <디렉터리>|remove <id>] — 현재 프로젝트의 추가 작업 디렉터리")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
