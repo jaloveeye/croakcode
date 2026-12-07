@@ -4,6 +4,7 @@ import { copyFile, cp, mkdtemp, open, readFile, rename, rm, stat } from "node:fs
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { caFile, configDir, requireAuthUrl } from "./auth"
+import { VERSION } from "./version"
 
 export const CHECK_INTERVAL_MS = 60 * 60 * 1000
 const LOCK_TIMEOUT_MS = 1_000
@@ -153,7 +154,7 @@ async function systemDownload(url: string, timeout: number, ca?: string): Promis
 export async function check(options: CheckOptions = {}): Promise<UpdateStatus> {
   const gate = gateUrl(options.gate)
   const now = options.now ?? Date.now()
-  const version = options.version ?? "0.1.0-next"
+  const version = options.version ?? VERSION
   const path = options.cachePath ?? cacheFile()
   let cache: Cache | undefined
   try {

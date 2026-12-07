@@ -14,6 +14,8 @@
     "test": "node --test 'tests/*.test.mjs'",
     "test:bun": "bun test tests",
     "build:next": "bun build --compile ./next/cli.ts --outfile ./dist/croakcode-next",
+    "package:next": "python3 scripts/package-next-release.py",
+    "install:next": "bash scripts/install-next.sh",
     "test:next": "bun test ./next/cli.test.ts ./next/github.test.ts ./next/chat.test.ts ./next/scan.test.ts ./next/store.test.ts ./next/fsafe.test.ts ./next/session.test.ts ./next/project.test.ts ./next/share.test.ts ./next/uninstall.test.ts ./next/update.test.ts ./next/thinking.test.ts ./next/tui.test.ts ./next/tui-config.test.ts ./next/tui-plugins.test.ts ./next/image.test.ts ./next/shell.test.ts ./next/patch.test.ts ./next/edit-context.test.ts ./next/auth.test.ts ./next/policy.test.ts ./next/agents.test.ts ./next/config.test.ts ./next/jsonc-edit.test.ts ./next/plugin-install.test.ts ./next/permissions.test.ts ./next/instructions.test.ts ./next/todo.test.ts ./next/webfetch.test.ts ./next/skills.test.ts ./next/overview.test.ts ./next/timeline.test.ts ./next/question.test.ts ./next/gate.test.ts ./next/websearch.test.ts ./next/repo_clone.test.ts ./next/lsp.test.ts ./next/commands.test.ts ./next/plugins.test.ts ./next/mcp.test.ts ./next/server.test.ts ./next/attach.test.ts ./next/acp.test.ts ./next/snapshot.test.ts ./next/cli-parity.test.ts",
     "test:e2e-tui": "python3 next/e2e-tui.py --bin ./dist/croakcode-next"
   }

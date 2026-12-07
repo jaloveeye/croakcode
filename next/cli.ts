@@ -51,6 +51,7 @@ import {
 } from "./auth"
 import { configFile, dataDir, dbFile, legacyDbFiles, peersDir, repoCacheDir, socketDir, tuiFile } from "./paths"
 import { loadSettings } from "./settings"
+import { VERSION } from "./version"
 import { discoverSkills } from "./skills"
 import { startServer, type ServeHandle } from "./server"
 import { openapiDocument, withCodeSamples } from "./openapi"
@@ -257,7 +258,6 @@ const USAGE = `사용법: croakcode-next [project] [options]
 
 Linux 전용 프로토타입이다.`
 
-const VERSION = "0.1.0-next"
 const DEFAULT_PROMPT = "이 파일의 내용을 한국어로 요약해 주세요."
 const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
 const MAX_PROMPT_BYTES = 8 * 1024
