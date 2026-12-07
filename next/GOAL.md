@@ -49,11 +49,11 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-07 |
-| 기준 커밋 | `dc71f56` |
-| 비교 대상 | `next/` (standalone, `build:next` → `dist/croakcode-next`) vs `upstream/` (기존 `croakcode`) |
-| `next` 테스트 기록 | 764 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. ACP 구조화 승인·웹 승인 API·TUI `/revert`·`@` 파일 첨부/심볼릭 링크 차단·MCP roots/sampling(stdio/HTTP/SSE)·워크스페이스 설정 상속 테스트 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행). next 릴리스 패키징/설치 테스트 통과(`node --test tests/next-release.test.mjs`) |
-| 루트 테스트 기록 | 180 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-07 재실행) |
-| 배포 상태 | 기존 릴리스는 여전히 `upstream` 기반. `next/`는 별도 `croakcode-next` 시제품이며, `package:next`·`install-next.sh`·`next release` CI로 비파괴 릴리스 경로를 갖는다. 기존 `croakcode` 배포 교체는 아직 |
+| 기준 커밋 | `dcb8a5c` |
+| 비교 대상 | `next/` (배포 소스, `package:release` → `dist/release/<version>`) vs `upstream/` (이전 `croakcode`) |
+| `next` 테스트 기록 | 773 pass / 0 fail (`bun run test:next`, 2026-12-07 재실행). `bun run build:next` 통과. ACP 구조화 승인·웹 승인 API·TUI `/revert`·`@` 파일 첨부/심볼릭 링크 차단·MCP roots/sampling(stdio/HTTP/SSE)·roots 변경 알림·워크스페이스 설정 상속·deny 규칙 편집·기존 `~/.croakcode` 전역 설정·에이전트 정의 로드 테스트 통과. 로컬 경로 플러그인 `plugin` 설치→로더 e2e와 `tui.json` TUI 플러그인 로드 테스트 통과. e2e TUI 전체 통과(무인자 기본 TUI 포함, 2026-12-07 재실행). 기존 `croakcode` 레이아웃 릴리스 패키징/설치 테스트 통과(`node --test tests/next-release.test.mjs`) |
+| 루트 테스트 기록 | 181 pass / 0 fail (`bun run test`, `scripts/phase1-headless-check.sh` 선행 후 2026-12-07 재실행) |
+| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. 별도 `croakcode-next` 채널도 유지한다. 실제 공개 릴리스 태그 게시는 아직 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
 
 ## 3. 실행 모델 / 에이전트
@@ -81,14 +81,14 @@
 | `write` / `edit` | 범용, 크기 제한 완화 | session 전용, 64 KiB/16 KiB, permit | 부분 | `run` 불가, 대용량 파일 불가 |
 | `apply_patch` | upstream 형식 | 동일 형식·다중 파일·permit | 부분 | cwd 밖·대용량 제한 |
 | `glob` / `grep` | ripgrep 기반 범용 | cwd 한정, grep은 대소문자 무시 부분 문자열 | 부분 | 정규식·복잡한 include/탐색 범위 제한 |
-| `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성. 프로젝트/워크스페이스/전역 단위 승인 규칙을 저장하고 `/permissions`로 조회·삭제 | 부분~동등 | deny 규칙 편집 UI 없음 |
+| `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성. 프로젝트/워크스페이스/전역 단위 승인 규칙을 저장하고 `/permissions`로 조회·삭제·deny 추가 | 부분~동등 | 세부 규칙 차이 |
 | `task` | 영속·감사·백그라운드 위임 | 영속 태스크·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 목록/상세/취소 API, principal 발급·폐기·capability/만료, permit nonce·정책 리비전 감사, run-id 기반 결과 전달 가드, run/grant 레지스트리 영속·감사 연결, 세션 루트 run(1세션 1활성)과 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability(pattern/action)와 grant scope/constraint 상승 차단, 위임 권한 전용 승인 대화상자 | 부분~동등 | 업스트림 delegation 레지스트리·조직 정책 레이어와 세부 구조 차이 |
 | `todowrite` | todo 도구 | 세션별 JSON, `/todos` | 부분 | 영속·표시는 충분, 모델/서버 연동 차이 |
 | `skill` | 스킬 도구 + 슬래시 명령 | 스킬 도구 + `/skills` + `/<스킬명>` 실행 | 동등 | — |
 | `lsp` | 다중 서버 | 확장자·설정·루트 자동 감지, 세션 재사용 | 부분~동등 | 일부 서버/기능 차이 |
 | `webfetch` | 범용 | http(s), 5MiB, 사설망 차단 | 부분 | 인증서/프록시는 Bun 기본값 |
 | `websearch` | Exa/Parallel | Exa/Parallel MCP | 부분 | 제공자·옵션 차이 |
-| MCP 도구/리소스/프롬프트 | 일반화 | local/remote, OAuth, SSE 폴백, roots, `/mcp`, `mcp` CLI | 부분~동등 | 샘플링·roots 변경 알림 등 고급 기능 |
+| MCP 도구/리소스/프롬프트 | 일반화 | local/remote, OAuth, SSE 폴백, roots·roots 변경 알림, sampling, `/mcp`, `mcp` CLI | 동등 | — |
 | `repo_overview` | 로컬 요약 | cwd 로컬만 | 부분 | 원격은 `repo_clone` 후 탐색 |
 | `repo_clone` | 관리 캐시 | 잠금·heartbeat·breaker·reset 정렬 | 부분~동등 | SSH/프록시 DNS 고정 잔여 위험 |
 | `ListAgents` / `SendMessage` | 없음 | 세션 간 메시징 | 신규 | 기존에 없던 기능 |
@@ -219,7 +219,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | gate 로그인/로그아웃/whoami | 있음 | PKCE, 토큰 자동 갱신 | 부분~동등 | gate 한정 |
 | 다중 공급자 인증 | 있음 | `/auth` API로 API/OAuth/well-known 자격 증명을 저장·삭제하지만 모델 라우팅은 게이트 단일 공급자 범위 고정 | 의도적 | 임의 공급자 모델 호출·공급자별 설정 없음 |
 | 정책(전역/세션 deny, 패턴) | 있음 | `deny`, `sessions[*]`, `prefix*`, `/agent-perm` | 부분~동등 | 세부 규칙 차이 |
-| 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 전용 승인 대화상자 뒤 permit, 세션·프로젝트·워크스페이스·전역 한정 항상 허용 지원 | 부분~동등 | deny 규칙 편집 UI 없음 |
+| 서명 permit | 있음 | read/lsp/edit/glob/shell 등. 셸 임의 argv는 전용 승인 대화상자 뒤 permit, 세션·프로젝트·워크스페이스·전역 한정 항상 허용·항상 거부와 `/permissions deny` 편집 지원 | 부분~동등 | 세부 규칙 차이 |
 | 프로젝트 신뢰 옵트인 | 있음 | MCP/LSP/plugin trust env | 부분~동등 | — |
 | 경로/비밀/네트워크 차단 | 있음 | cwd·비밀 경로·사설망·symlink 차단 | 동등 이상 | 안전 측면은 강화 |
 | 감사/관측 | 위임 감사 포함 | `tasks`·`task_audit` 영속. 실행 시작/종료/취소, 하위 도구 allow/deny/ask 결정, 검증된 permit nonce(`permit.verified`), 실행 principal, 정책 리비전, 실행 run·부모 run·허용 grant를 기록하며 프롬프트·도구 인자·출력은 저장하지 않는다(AU-INV-3) | 부분~동등 | 업스트림 grant id·run registry 대비 구조 차이 |
@@ -231,7 +231,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | CLI + 설정 + OAuth + 도구/리소스/프롬프트 + roots + sampling | 부분~동등 | roots 변경 알림 |
+| MCP | CLI + 설정 + OAuth + 도구/리소스/프롬프트 | CLI + 설정 + OAuth + 도구/리소스/프롬프트 + roots + sampling + roots 변경 알림 | 동등 | — |
 | LSP | 다중 서버·설정 | 자동 감지·설정·세션 재사용 | 부분~동등 | 일부 서버/기능 |
 | 플러그인 | 로더 + 전체 훅 + CLI 설치 | 로더 + 훅 + 도구 + `auth`/`provider` 훅 + `plugin` 설치 CLI + `tui.json` TUI 플러그인 로더(슬래시 명령·텍스트 슬롯·kv/event/state/client/route(register/navigate)/lifecycle API) | 부분~동등 | npm 설치는 bun/npm CLI 필요, 공급자 모델 라우팅 없음, TUI JSX 슬롯 미지원 |
 | 스킬 | 발견 + 도구 + 명령 | 발견 + 도구 + `/skills` + `/<스킬명>` | 동등 | — |
@@ -243,15 +243,15 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 항목 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| 바이너리 | `croakcode` (upstream release) | `croakcode-next` (Bun compile, 5개 타깃) | 부분 | 기존 배포 대체 아님, 게이트 `/download`에 연결되지 않음 |
-| 릴리스 패키징 | `build-release.sh` + `package-release.py` | `package-next-release.py`(tar.gz/zip, `SHA256SUMS`, `croakcode-next` manifest) + `install-next.sh` + `next release` CI | 신규 | next 전용 비파괴 경로. 태그 시 GitHub Release에 prerelease로 첨부, Windows 설치 스크립트 없음 |
-| upgrade/uninstall | 있음 | `upgrade`·`uninstall` 지원 | 부분~동등 | 업그레이드는 upstream 릴리스 설치본 전용, Windows zip 미지원. next 릴리스는 `install-next.sh`로 재설치 |
+| 바이너리 | `croakcode` (upstream release) | `croakcode` (Bun compile, 5개 타깃, 게이트 `/download`) + 별도 `croakcode-next` 채널 | 동등 | `v0.7.0` 첫 태그 게시 전 |
+| 릴리스 패키징 | `build-release.sh` + `package-release.py` | `package:release`가 `next/cli.ts`를 `bin/croakcode`+`config/`+`SHA256SUMS`+`manifest.json`으로 묶고 `release` CI가 `v*` 태그에 게시. `package:next`/`install-next.sh`는 별도 채널 | 동등 | 첫 `v0.7.0` 태그 CI 실행 전 |
+| upgrade/uninstall | 있음 | `upgrade`·`uninstall` 지원, `uninstall`은 `~/.local/share/croakcode` 기존 배포 경로도 제거 | 부분~동등 | Windows 자동 업데이트/설치 경로는 미검증 |
 | generate/console | 있음 | OpenAPI 3.1 JSON(+`x-codeSamples`) / 계정·조직 콘솔 CLI | 부분~동등 | prettier 포맷·SDK 생성 파이프라인 없음, 콘솔 저장소는 JSON |
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 180 pass / 0 fail | next 761 pass / 0 fail, 루트 180 pass / 0 fail, e2e TUI 통과 (2026-12-07 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
-| 소스 결합 | — | 없음. `next/templates/`의 내장 명령 템플릿 사용 | 동등 | 배포 바이너리 교체는 별도 |
+| 테스트 | 루트 테스트 | next 773 pass / 0 fail, 루트 181 pass / 0 fail, e2e TUI 통과 (2026-12-07, 릴리스 바이너리로 재실행) | 동등 | `scripts/phase1-headless-check.sh` 선행 후 루트 테스트 통과 |
+| 소스 결합 | — | 없음. `next/templates/`의 내장 명령 템플릿 사용 | 동등 | — |
 
 `next/`는 런타임과 소스 모두 독립적이다. `next/commands.ts`의 내장 `init`/`review` 템플릿은
 `next/templates/initialize.txt`·`review.txt`에 포함되어 `build:next`만으로 바이너리에 들어간다.
@@ -310,8 +310,9 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] run/grant 레지스트리: 위임마다 run과 grant를 발급하고 부모 run에 연결하며, 종료·재개 상태와 감사 run/grant 링크를 태스크 상세·원격 API에 노출한다 — `next/tasks.ts`, `next/store.ts`, `next/session.ts`, `next/server.ts`, 테스트
 - [x] 위임 principal·grant 수명주기: `agent_principals`를 발급하고 owner 사슬을 검증하며, grant에 capability·만료·부모 grant를 기록한다. `/tasks revoke`와 `revokeTaskPrincipal`이 principal·하위 grant·실행 run을 연쇄 폐기하고, 실행 직전 `taskAuthorityDenial`이 principal 상태·grant 만료·capability를 검사한다 — `next/tasks.ts`, `next/store.ts`, `next/session.ts`, 테스트
 - [x] 위임 후속: 1세션 1활성 run 규칙 — `startSession`이 루트 run을 시작·종료하고, `beginSessionRun`이 중복 활성 run을 닫는다. 실행 직전 `taskAuthorityDecision`이 정책·principal·부모 run·모든 grant 경로·scope를 교집합하고, grant 발급 시 규칙 기반 capability와 scope/constraint 상승을 거부한다 — `next/tasks.ts`, `next/session.ts`, `next/session.test.ts`
-- [x] MCP roots: `initialize`에서 `roots.listChanged=false` 능력을 알리고, 서버의 `roots/list` 요청에 기본 cwd(또는 `ConnectMcpOptions.roots`)를 돌려준다. stdio·Streamable HTTP·레거시 SSE 모두 응답하고 `ping`도 처리한다 (`next/mcp.ts`, 테스트)
+- [x] MCP roots: `initialize`에서 `roots.listChanged=true` 능력을 알리고, 서버의 `roots/list` 요청에 기본 cwd(또는 `ConnectMcpOptions.roots`)를 돌려준다. `/workspaces add|remove`로 root가 바뀌면 연결된 모든 서버에 `notifications/roots/list_changed`를 보내고, 서버가 다시 요청하면 갱신된 목록을 준다. stdio·Streamable HTTP·레거시 SSE 모두 응답하고 `ping`도 처리한다 (`next/mcp.ts`, `next/session.ts`, 테스트)
 - [x] MCP sampling: `initialize`에 `sampling` 능력을 알리고 서버의 `sampling/createMessage`를 세션 모델 호출로 처리해 텍스트 응답·모델명을 돌려준다. `systemPrompt`·메시지 content·`maxTokens`를 전달하고, 콜백이 없으면 `-32601`로 거부한다. stdio·Streamable HTTP·레거시 SSE 공통 (`next/mcp.ts`, `next/session.ts`, `next/chat.ts`, 테스트)
+- [x] deny 규칙 편집 UI: 승인 대화상자에서 프로젝트·워크스페이스·전역 `always-deny-*`를 고르면 같은 범위의 `deny` 규칙을 저장하고, `/permissions deny <권한> <패턴> [--project|--workspace|--global]`와 TUI `/permissions` 목록의 `+ deny 규칙 추가`로 편집한다 (`next/session.ts`, `next/tui.ts`, 테스트)
 - [x] 워크스페이스 설정 상속: 일반 설정을 cwd→repo root(`.git`) 상위 디렉터리에서도 읽어 워크스페이스 공통값을 상속하고, 가까운 디렉터리 설정이 상위 설정을 덮는다. repo root나 홈 디렉터리에서 멈춰 상위 시스템 경로를 읽지 않는다 (`next/config.ts`, 테스트)
 - [x] CLI `plugin <module>`: npm/로컬 경로 설치, `plugin` 설정(JSONC) 등록, `--global`/`--force`, 설정 항목을 로더가 해석. 로컬 경로 설치→로더 e2e 확인
 - [x] CLI `agent create`: 설명·이름·모드·권한으로 프로젝트 에이전트 markdown을 만들고 upstream `permission` frontmatter를 읽는다 (`next/agents.ts`, `next/cli.ts`, 테스트)
@@ -329,7 +330,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 - [x] upstream 템플릿 import 제거: `init`/`review` 템플릿을 `next/templates/`로 복사해 `build:next`가 `upstream/` 없이 동작한다 (`next/commands.ts`, `next/templates/`)
 - [ ] `next`를 실제 `croakcode` 배포로 전환
   - [x] `next` 전용 비파괴 릴리스 경로: `package:next`, `install-next.sh`, `next release` CI(태그 시 GitHub Release prerelease)
-  - [ ] 기존 `croakcode` 배포/설치 경로를 `next`로 교체
+  - [x] 기존 `croakcode` 배포/설치 경로를 `next`로 교체: `build-release.sh`/`package-release.py`가 `next/cli.ts`를 `bin/croakcode`+`config/`로 패키징하고 `release` CI가 `v*` 태그에 게시한다. `install.sh`·`install.ps1`·`upgrade`·`uninstall`·`~/.croakcode` 전역 설정 경로를 로컬 검증했다. 남음: 첫 `v0.7.0` 태그 릴리스 게시
 - [x] ACP 승인 범위 확장, 웹 승인 배너·세션 중단/삭제, MCP roots
 - [x] 워크스페이스별 일반 설정, MCP 샘플링
 
@@ -347,6 +348,9 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-07 | distribution-switch | 기존 `croakcode` 배포를 `next/`로 전환한다. `next/version.ts`를 `0.7.0`으로 올리고 `build-release.sh`가 5개 타깃 `bin/croakcode[.exe]`를 만들며 `package-release.py`가 `config/`·`SHA256SUMS`·`manifest.json`(product `croakcode`)을 묶는다. `package:release`와 `v*` 태그 `release` CI를 추가하고, 설치본 `~/.croakcode` 전역 설정과 에이전트 정의를 읽으며 `uninstall`이 기존 `~/.local/share/croakcode` 실행 파일도 지운다(`next/version.ts`, `next/config.ts`, `next/agents.ts`, `next/uninstall.ts`, `scripts/build-release.sh`, `scripts/package-release.py`, `.github/workflows/release.yml`, `bunfig.toml`, `next/test-setup.ts`, `README.md`, 테스트) | `bun run test:next` 773 pass / 0 fail, `bun run test` 181 pass / 0 fail, `node --test tests/next-release.test.mjs` 2 pass / 0 fail, `package:release` 5개 아카이브 생성, 임시 HOME `install.sh`로 linux-x64 설치 후 `--version`=`0.7.0`·설정 파일 생성, 설치본 `~/.croakcode` 설정·에이전트 정의 로드 확인, 릴리스 바이너리 e2e TUI 전체 통과 |
+| 2026-12-07 | dcb8a5c | deny 승인 규칙 편집 UI를 추가한다. 승인 대화상자의 프로젝트/워크스페이스/전역 항상 거부를 `approval_rules` deny로 저장하고, `/permissions deny <권한> <패턴> [--project\|--workspace\|--global]`와 TUI `/permissions` 대화상자에서 규칙을 지우거나 deny 추가 입력을 채운다(`next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 770 pass / 0 fail, `bun run build:next` 통과, deny 명령·승인 대화상자·TUI 대화상자 테스트 통과 |
+| 2026-12-07 | 77270a0 | MCP roots 변경 알림을 추가한다. `roots.listChanged=true`를 알리고 `/workspaces add/remove` 뒤 연결된 모든 서버에 `notifications/roots/list_changed`를 보내며, 서버의 재요청에 갱신된 cwd·워크스페이스 목록을 돌려준다(`next/mcp.ts`, `next/session.ts`, 테스트) | `bun run test:next` 766 pass / 0 fail, `bun run build:next` 통과, stdio/HTTP/SSE 알림·roots 재요청 테스트 통과 |
 | 2026-12-07 | dc71f56 | MCP sampling과 워크스페이스 설정 상속을 추가한다. MCP는 `sampling` 능력을 알리고 서버의 `sampling/createMessage`를 `ConnectMcpOptions.sample`→세션 `chat/completions` 호출로 처리해 텍스트·모델명·`endTurn`을 돌려주며, `systemPrompt`·메시지 content·`maxTokens`를 전달하고 콜백이 없으면 `-32601`로 거부한다. 일반 설정은 cwd→repo root(`.git`)까지 상위 디렉터리에서 읽어 상속하고 가까운 설정이 이긴다(`next/mcp.ts`, `next/session.ts`, `next/chat.ts`, `next/config.ts`, 테스트) | `bun run test:next` 764 pass / 0 fail, `bun run build:next` 통과, stdio/Streamable HTTP sampling 응답·sampling 능력·`maxTokens` 전달·워크스페이스 설정 상속/우선순위 테스트 통과 |
 | 2026-12-07 | working | ACP 구조화 승인, 웹 승인 배너·세션 중단/삭제, TUI `/revert`, `@경로` 파일 내용 첨부, MCP roots를 추가한다. ACP는 한 번/세션/프로젝트/워크스페이스/전역/거부 선택지를 보내고 저장 가능한 규칙은 기존 승인 저장소에 영속한다. 웹은 대기 승인을 배너로 보여 주고 `/permission/:id/reply`·`/session/:id/abort`·`DELETE /session/:id`를 호출한다. TUI `/revert`는 `Session.turns()`/`revertTo()`로 선택한 사용자 턴까지만 남기고, `@파일`은 제출 시 내용 블록으로 확장하되 작업 디렉터리 밖을 가리키는 심볼릭 링크는 첨부하지 않는다. MCP는 `initialize`에 roots 능력을 알리고 stdio·Streamable HTTP·SSE에서 `roots/list`·`ping`에 응답하며 기본 루트는 cwd다(`next/acp.ts`, `next/web.ts`, `next/session.ts`, `next/tui.ts`, `next/mcp.ts`, 테스트) | `bun run test:next` 761 pass / 0 fail, `bun run build:next` 통과, ACP 승인 선택지/영속·웹 승인 API·`/revert` 턴 목록/선택·`@` 파일 첨부/심볼릭 링크 차단·stdio/HTTP/SSE roots 응답 테스트 통과 |
 | 2026-12-07 | v0.1.0-next | `v0.1.0-next` 태그로 실제 릴리스를 공개하고, next 채널이 기존 릴리스의 latest를 가리지 않도록 GitHub Release를 prerelease로 만든다(`.github/workflows/next-release.yml`, 문서) | `next release` run 47728535947 성공(39s), 5개 아카이브+`SHA256SUMS`+`manifest.json` 첨부, 게시본 linux-x64 체크섬 OK·설치 후 `--version` = `0.1.0-next`, 기존 `croakcode` 보존. `v0.1.0-next`를 `gh release edit --prerelease`로 재분류 |

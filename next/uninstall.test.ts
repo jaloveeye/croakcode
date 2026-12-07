@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { formatSize, planUninstall, removeUninstallTargets, sizeOf, uninstallTargets } from "./uninstall"
 
 function fixture() {
@@ -38,6 +38,26 @@ describe("uninstall", () => {
       })
       expect(targets.map((target) => target.kind)).toEqual(["data", "config", "cache", "state", "binary"])
       expect(targets.find((target) => target.kind === "config")?.keep).toBe(true)
+      expect(targets.find((target) => target.kind === "binary")?.path).toBe(binary)
+    } finally {
+      rmSync(f.root, { recursive: true, force: true })
+    }
+  })
+
+  test("croakcode 배포 경로에 설치된 실행 파일도 제거 대상에 넣는다", () => {
+    const f = fixture()
+    try {
+      const binary = join(f.home, ".local", "share", "croakcode", "croakcode")
+      mkdirSync(dirname(binary), { recursive: true })
+      writeFileSync(binary, "bin")
+      const targets = uninstallTargets({
+        home: f.home,
+        data: f.data,
+        config: f.config,
+        cache: f.cache,
+        state: f.state,
+        execPath: binary,
+      })
       expect(targets.find((target) => target.kind === "binary")?.path).toBe(binary)
     } finally {
       rmSync(f.root, { recursive: true, force: true })

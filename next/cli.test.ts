@@ -598,7 +598,7 @@ describe("croakcode-next cli", () => {
     const workspace = makeWorkspace()
     const result = await runCli(workspace, ["--version"])
     expect(result.code).toBe(0)
-    expect(result.stdout.trim()).toBe("0.1.0-next")
+    expect(result.stdout.trim()).toBe("0.7.0")
   })
 
   test("debug paths/info 는 인증 없이 경로와 환경을 출력한다", async () => {
@@ -612,7 +612,7 @@ describe("croakcode-next cli", () => {
 
     const info = await runCli(workspace, ["debug", "info"])
     expect(info.code).toBe(0)
-    expect(info.stdout).toContain("croakcode-next version: 0.1.0-next")
+    expect(info.stdout).toContain("croakcode-next version: 0.7.0")
     expect(info.stdout).toContain("os: ")
     expect(info.stdout).toContain("terminal: ")
     expect(info.stdout).toContain(`gate: ${baseUrl}`)

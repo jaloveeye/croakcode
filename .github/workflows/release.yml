@@ -1,0 +1,53 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      minimum:
+        description: "minimum usable version (older installs require this update)"
+        required: false
+        default: "0.7.0"
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    # The croakcode-next prerelease channel uses v*-next* tags.
+    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Build and package croakcode
+        run: >
+          python3 scripts/package-release.py
+          --minimum "${{ github.event.inputs.minimum || '0.7.0' }}"
+          --notes "croakcode ${GITHUB_REF_NAME}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: croakcode-${{ github.sha }}
+          path: dist/release/*
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(dist/release/*/*)
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+            --title "croakcode $GITHUB_REF_NAME" \
+            --generate-notes

@@ -47,6 +47,7 @@ curl.exe -fsSLk --proto =https https://게이트주소:8443/download/install.ps1
 
 - 로그인 정보는 `~/.config/croak/`에 둔다. 설치를 다시 해도 그대로 남는다.
 - 기존 `~/.croakcode` 설정과 실행 명령은 이름에 시각을 붙여 보관한다.
+- 설치본은 `~/.croakcode/croakcode.jsonc`를 전역 설정으로, `~/.croakcode/agent/*.md`를 전역 역할로 읽는다.
 - 업데이트는 `croakcode upgrade`로 한다. 자세한 내용은 `docs/update-release.md`에 있다.
 - HWP 도구(rhwp)는 따로 설치한다.
 - Windows 기본 콘솔에서는 화면을 그릴 수 없다. 그 콘솔에서 실행하면 Windows Terminal 새 창으로 다시 연다. 새 창은 croakcode가 끝난 뒤에도 종료 화면(`croakcode -s <세션 ID>`)이 보이도록 열린 상태로 남는다. 기본 콘솔에서 연 WSL은 `CROAKCODE_WSL_RELAUNCH=1`을 설정하면 같게 동작한다. Windows Terminal이 없으면 설치 방법을 알린다.

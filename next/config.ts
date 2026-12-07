@@ -277,6 +277,12 @@ function ancestorDirs(root: string): string[] {
   return dirs
 }
 
+/** 설치 스크립트가 쓰는 기존 전역 설정 디렉터리. 테스트에서 `CROAKCODE_LEGACY_CONFIG_DIR`로 바꾼다. */
+export function legacyConfigDir(): string {
+  const explicit = process.env.CROAKCODE_LEGACY_CONFIG_DIR?.trim()
+  return explicit ? resolve(explicit) : resolve(homedir(), ".croakcode")
+}
+
 /**
  * 전역 데이터 디렉터리 설정과 프로젝트 설정을 합친다. 뒤에 읽는 프로젝트 파일이 이긴다.
  * 프로젝트 설정은 cwd 부터 repo root(`.git`)까지 상위 디렉터리를 순서대로 읽어 워크스페이스 공통값을 상속한다.
@@ -285,8 +291,11 @@ function ancestorDirs(root: string): string[] {
 export function loadConfig(cwd: string = process.cwd()): CroakConfig {
   const root = resolve(cwd)
   let config: CroakConfig = {}
-  for (const name of ["config.json", "croakcode.jsonc", "croakcode.json", "opencode.json"]) {
-    config = merge(config, resolve(dataDir(), name), "global")
+  // 설치 스크립트가 쓰는 기존 전역 설정(`~/.croakcode`)을 먼저 읽고, next 데이터 디렉터리 설정이 덮는다.
+  for (const dir of [legacyConfigDir(), dataDir()]) {
+    for (const name of ["config.json", "croakcode.jsonc", "croakcode.json", "opencode.json"]) {
+      config = merge(config, resolve(dir, name), "global")
+    }
   }
   for (const dir of ancestorDirs(root).reverse()) {
     for (const name of CANDIDATES) config = merge(config, resolve(dir, name), "project")

@@ -39,7 +39,9 @@ function installedBinary(home: string, execPath: string): string | undefined {
   const value = resolve(execPath)
   const candidates = [
     join(home, ".local", "share", "croakcode-next", process.platform === "win32" ? "croakcode-next.exe" : "croakcode-next"),
+    join(home, ".local", "share", "croakcode", process.platform === "win32" ? "croakcode.exe" : "croakcode"),
     join(home, ".local", "bin", process.platform === "win32" ? "croakcode-next.exe" : "croakcode-next"),
+    join(home, ".local", "bin", process.platform === "win32" ? "croakcode.exe" : "croakcode"),
   ]
   return candidates.some((candidate) => resolve(candidate) === value) ? value : undefined
 }

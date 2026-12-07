@@ -6,16 +6,21 @@ import { loadConfig } from "./config"
 
 let root = ""
 let savedData: string | undefined
+let savedLegacy: string | undefined
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "croak-config-"))
   savedData = process.env.XDG_DATA_HOME
+  savedLegacy = process.env.CROAKCODE_LEGACY_CONFIG_DIR
   process.env.XDG_DATA_HOME = join(root, "data")
+  process.env.CROAKCODE_LEGACY_CONFIG_DIR = join(root, "legacy")
 })
 
 afterEach(() => {
   if (savedData === undefined) delete process.env.XDG_DATA_HOME
   else process.env.XDG_DATA_HOME = savedData
+  if (savedLegacy === undefined) delete process.env.CROAKCODE_LEGACY_CONFIG_DIR
+  else process.env.CROAKCODE_LEGACY_CONFIG_DIR = savedLegacy
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -49,6 +54,17 @@ describe("config", () => {
     expect(config.provider).toEqual({ croak: { timeout: 10 } })
     expect(config.agents?.shared?.description).toBe("프로젝트")
     expect(config.agents?.extra?.mode).toBe("subagent")
+  })
+
+  test("설치 스크립트의 기존 전역 설정을 읽고 next 데이터 디렉터리 설정이 덮는다", () => {
+    const legacy = join(root, "legacy", "croakcode.jsonc")
+    const next = join(root, "data", "croakcode-next", "config.json")
+    const project = join(root, "project")
+    write(legacy, { model: "legacy-model", instructions: ["LEGACY.md"] })
+    write(next, { model: "next-model" })
+    const config = loadConfig(project)
+    expect(config.model).toBe("next-model")
+    expect(config.instructions).toEqual(["LEGACY.md"])
   })
 
   test("permission 은 키별로 병합하고 command 는 template 이 있는 항목만 읽는다", () => {

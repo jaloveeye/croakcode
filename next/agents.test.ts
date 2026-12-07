@@ -186,6 +186,22 @@ describe("custom agents", () => {
     expect(listAgents(root).some((item) => item.name === "custom")).toBe(true)
   })
 
+  test("설치본 ~/.croakcode/agent 정의를 읽고 프로젝트 정의가 같은 이름을 덮는다", () => {
+    const saved = process.env.CROAKCODE_LEGACY_CONFIG_DIR
+    try {
+      const legacy = join(root, "legacy")
+      process.env.CROAKCODE_LEGACY_CONFIG_DIR = legacy
+      mkdirSync(join(legacy, "agent"), { recursive: true })
+      writeFileSync(join(legacy, "agent", "shared.md"), "---\ndescription: 전역\n---\nGLOBAL PROMPT\n")
+      mkdirSync(join(root, ".croakcode", "agent"), { recursive: true })
+      writeFileSync(join(root, ".croakcode", "agent", "shared.md"), "---\ndescription: 프로젝트\n---\nPROJECT PROMPT\n")
+      expect(resolveAgent("shared", root).prompt).toBe("PROJECT PROMPT")
+    } finally {
+      if (saved === undefined) delete process.env.CROAKCODE_LEGACY_CONFIG_DIR
+      else process.env.CROAKCODE_LEGACY_CONFIG_DIR = saved
+    }
+  })
+
   test("croakcode.json agent 정의도 역할로 읽고 파일 정의보다 우선한다", () => {
     const dir = join(root, ".croakcode", "agent")
     mkdirSync(dir, { recursive: true })

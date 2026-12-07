@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { basename, extname, join, resolve } from "node:path"
-import { loadConfig } from "./config"
+import { legacyConfigDir, loadConfig } from "./config"
 import { dataDir } from "./paths"
 
 export type AgentMode = "primary" | "all" | "subagent"
@@ -375,9 +375,10 @@ function markdownFiles(dir: string): string[] {
 export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefinition[] {
   const found = new Map<string, AgentDefinition>()
   const roots = [
+    legacyConfigDir(),
+    resolve(dataDir()),
     resolve(cwd, ".croakcode"),
     resolve(cwd, ".opencode"),
-    resolve(dataDir()),
   ]
   for (const root of roots) {
     for (const dir of CUSTOM_AGENT_DIRS) {

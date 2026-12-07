@@ -9,7 +9,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const PYTHON = process.env.PYTHON ?? "python3";
 const PACKAGE = join(ROOT, "scripts", "package-next-release.py");
 const INSTALL = join(ROOT, "scripts", "install-next.sh");
-const VERSION = "0.1.0-next";
+const VERSION = "0.7.0";
 
 function run(file, args, options = {}) {
   return spawnSync(file, args, { cwd: ROOT, encoding: "utf8", ...options });
@@ -36,7 +36,7 @@ test("next release packages and installs without touching croakcode", () => {
     assert.equal(manifest.files["linux-x64"].file, `croakcode-next-${VERSION}-linux-x64.tar.gz`);
     assert.match(manifest.files["linux-x64"].sha256, /^[0-9a-f]{64}$/);
     assert.ok(existsSync(archive));
-    assert.match(readFileSync(join(out, "SHA256SUMS"), "utf8"), /croakcode-next-0\.1\.0-next-linux-x64\.tar\.gz/);
+    assert.match(readFileSync(join(out, "SHA256SUMS"), "utf8"), new RegExp(`croakcode-next-${VERSION.replace(/\./g, "\\.")}-linux-x64\\.tar\\.gz`));
 
     const home = join(tmp, "home");
     mkdirSync(join(home, ".local", "bin"), { recursive: true });
@@ -60,6 +60,41 @@ test("next release packages and installs without touching croakcode", () => {
     assert.notEqual(rejected.status, 0);
     assert.match(rejected.stderr, /SHA-256/);
     assert.equal(readFileSync(existing, "utf8"), "#!/bin/sh\nprintf 'existing croakcode\\n'\n");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("legacy release script packages next as croakcode", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "croak-release-"));
+  try {
+    const binRoot = join(tmp, "bins");
+    const binary = join(binRoot, "croakcode-linux-x64", "bin", "croakcode");
+    mkdirSync(join(binRoot, "croakcode-linux-x64", "bin"), { recursive: true });
+    writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' ${VERSION}\n`);
+    chmodSync(binary, 0o755);
+
+    const out = join(tmp, "release");
+    const packaged = run(PYTHON, [
+      join(ROOT, "scripts", "package-release.py"),
+      "--no-build", "--bin-root", binRoot, "--out-dir", out,
+      "--minimum", "0.6.16", "--notes", "test", "linux-x64",
+    ]);
+    assert.equal(packaged.status, 0, packaged.stderr);
+    assert.match(packaged.stdout, new RegExp(`version ${VERSION}`));
+
+    const archive = join(out, `croakcode-${VERSION}-linux-x64.tar.gz`);
+    const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+    assert.equal(manifest.product, "croakcode");
+    assert.equal(manifest.latest, VERSION);
+    assert.equal(manifest.minimum, "0.6.16");
+    assert.equal(manifest.files["linux-x64"].file, `croakcode-${VERSION}-linux-x64.tar.gz`);
+    assert.match(manifest.files["linux-x64"].sha256, /^[0-9a-f]{64}$/);
+    assert.ok(existsSync(archive));
+    const listing = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
+    assert.equal(listing.status, 0, listing.stderr);
+    assert.match(listing.stdout, /^bin\/croakcode$/m);
+    assert.match(listing.stdout, /^config\/croakcode\.jsonc$/m);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
