@@ -9,6 +9,7 @@ import {
   loadTuiPlugins,
   tuiCommandMatch,
   tuiSlotLines,
+  type TuiPluginApi,
   type TuiPluginCommand,
   type TuiPluginToast,
 } from "./tui-plugins"
@@ -31,8 +32,14 @@ afterEach(() => {
   else process.env.CROAKCODE_TUI_CONFIG = previousTuiConfig
   if (previousTrust === undefined) delete process.env.CROAKCODE_TRUST_PROJECT_PLUGINS
   else process.env.CROAKCODE_TRUST_PROJECT_PLUGINS = previousTrust
-  delete (globalThis as Record<string, unknown>).__croakTuiPluginRuns
+  for (const key of ["__croakTuiPluginRuns", "__croakKv", "__croakEvents", "__croakApi", "__croakLife"]) {
+    delete (globalThis as Record<string, unknown>)[key]
+  }
 })
+
+function globalValue<T>(key: string): T {
+  return (globalThis as Record<string, unknown>)[key] as T
+}
 
 function write(file: string, value: string): void {
   mkdirSync(dirname(file), { recursive: true })
@@ -144,6 +151,126 @@ describe("tui plugin loader", () => {
 
     const discovered = await loadTuiPlugins({ cwd: root })
     expect(discovered.errors[0]?.file).toBe(broken)
+  })
+
+  test("api.kv 는 플러그인 id 별로 값을 영속한다", async () => {
+    const kvFile = join(root, "kv.json")
+    const first = join(root, "kv-first.mjs")
+    write(first, `export default { id: "kv-demo", tui(api) { api.kv.set("token", { value: "abc" }) } }`)
+    const loaded = await loadTuiPlugins({ entries: [entry(first)], kvFile })
+    expect(loaded.errors).toEqual([])
+
+    const second = join(root, "kv-second.mjs")
+    write(
+      second,
+      `export default { id: "kv-demo", tui(api) {
+  (globalThis.__croakKv ??= []).push(api.kv.get("token", null), api.kv.get("missing", "fallback"), api.kv.ready)
+} }`,
+    )
+    await loadTuiPlugins({ entries: [entry(second)], kvFile })
+    expect(globalValue<unknown[]>("__croakKv")).toEqual([{ value: "abc" }, "fallback", true])
+  })
+
+  test("api.event 는 세션 이벤트를 타입별/전체 구독으로 전달한다", async () => {
+    const file = join(root, "events.mjs")
+    write(
+      file,
+      `export default { id: "events", tui(api) {
+  api.event.on("session.status", (event) => { (globalThis.__croakEvents ??= []).push("status:" + event.properties.status.type) })
+  const off = api.event.on("*", (event) => { (globalThis.__croakEvents ??= []).push("all:" + event.type) })
+  api.event.on("session.error", () => { (globalThis.__croakEvents ??= []).push("error") })
+  ;(globalThis.__croakApi = { api, off })
+} }`,
+    )
+    const loaded = await loadTuiPlugins({ entries: [entry(file)] })
+    expect(loaded.errors).toEqual([])
+
+    loaded.emitEvent({ type: "session.status", properties: { status: { type: "busy" } } })
+    loaded.emitEvent({ type: "session.idle", properties: {} })
+    const state = globalValue<{ api: { event: { on: (type: string, fn: () => void) => () => void } }; off: () => void }>("__croakApi")
+    state.off()
+    loaded.emitEvent({ type: "session.error", properties: {} })
+    expect(globalValue<string[]>("__croakEvents")).toEqual([
+      "status:busy",
+      "all:session.status",
+      "all:session.idle",
+      "error",
+    ])
+  })
+
+  test("bindState 로 세션 상태·프롬프트·라우트를 연결한다", async () => {
+    const file = join(root, "state.mjs")
+    write(file, `export default { id: "state", tui(api) { (globalThis.__croakApi = api) } }`)
+    const loaded = await loadTuiPlugins({ entries: [entry(file)] })
+    const api = globalValue<TuiPluginApi>("__croakApi")
+    expect(api.state.ready).toBe(false)
+    expect(api.route.current).toEqual({ name: "home", params: {} })
+
+    let prompted = ""
+    let aborted = 0
+    loaded.bindState({
+      sessionID: "s1",
+      title: () => "제목",
+      cwd: () => "/work",
+      status: () => "busy",
+      messages: () => [{ info: { id: "m1" } }],
+      todo: () => [{ status: "completed", content: "할 일" }],
+      lsp: () => [{ id: "ts", status: "connected" }],
+      prompt: (text) => {
+        prompted = text
+      },
+      abort: () => {
+        aborted += 1
+        return true
+      },
+    })
+
+    expect(api.state.ready).toBe(true)
+    expect(api.route.current).toEqual({ name: "session", params: { sessionID: "s1" } })
+    expect(api.state.session.count()).toBe(1)
+    expect(api.state.session.get("s1")).toMatchObject({ id: "s1", title: "제목", directory: "/work" })
+    expect(api.state.session.get("other")).toBeUndefined()
+    expect(api.state.session.messages("s1")).toHaveLength(1)
+    expect(api.state.session.status("s1")).toEqual({ type: "busy" })
+    expect(api.state.session.status("other")).toBeUndefined()
+    expect(api.state.session.todo()).toEqual([{ status: "completed", content: "할 일" }])
+    expect(api.state.lsp()).toEqual([{ id: "ts", status: "connected" }])
+    expect(api.state.part("m1")).toEqual([])
+    expect(api.state.path).toMatchObject({ worktree: "/work", directory: "/work" })
+    const unregister = api.route.register([{ name: "demo" }])
+    unregister()
+    api.route.navigate("home")
+    expect(api.route.current).toEqual({ name: "home", params: {} })
+    api.ui.dialog.replace(() => null)
+    api.ui.dialog.clear()
+    expect(api.client.session.children({ sessionID: "s1" })).toEqual({ data: [] })
+    await api.client.session.promptAsync({ sessionID: "s1", parts: [{ type: "text", text: "안녕" }] })
+    expect(prompted).toBe("안녕")
+    await expect(api.client.session.abort({ sessionID: "s1" })).resolves.toBe(true)
+    expect(aborted).toBe(1)
+
+    loaded.bindState(null)
+    expect(api.state.ready).toBe(false)
+    expect(api.route.current).toEqual({ name: "home", params: {} })
+  })
+
+  test("dispose 는 lifecycle.signal 을 abort 하고 onDispose 해제를 지원한다", async () => {
+    const file = join(root, "life.mjs")
+    write(file, `export default { id: "life", tui(api) { (globalThis.__croakLife = api) } }`)
+    const loaded = await loadTuiPlugins({ entries: [entry(file)] })
+    const api = globalValue<TuiPluginApi>("__croakLife")
+    let cleaned = 0
+    const off = api.lifecycle.onDispose(() => {
+      cleaned += 1
+    })
+    off()
+    api.lifecycle.onDispose(() => {
+      cleaned += 1
+    })
+    expect(api.lifecycle.signal.aborted).toBe(false)
+    await loaded.dispose()
+    expect(api.lifecycle.signal.aborted).toBe(true)
+    expect(cleaned).toBe(1)
   })
 })
 

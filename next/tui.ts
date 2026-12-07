@@ -1708,6 +1708,30 @@ export function createTui(
     approve,
     start(session: Session) {
       state.session = session
+      // TUI 플러그인 api.state/api.client 가 현재 세션을 읽도록 연결한다.
+      options.plugins?.bindState({
+        sessionID: session.id,
+        title: () => state.status.title ?? session.name,
+        cwd: () => state.status.cwd,
+        status: () => state.status.activity,
+        messages: () => session.tuiState?.().messages ?? [],
+        part: (messageID) => session.tuiState?.().parts?.[messageID] ?? [],
+        todo: () => session.tuiState?.().todo ?? [],
+        diff: () => session.tuiState?.().diff ?? [],
+        permission: () =>
+          approvalQueue.map((item, index) => ({
+            id: `approval-${index}`,
+            sessionID: session.id,
+            permission: item.request.rule?.permission ?? item.request.tool,
+            patterns: item.request.patterns ?? [],
+            metadata: { title: item.request.title },
+          })),
+        question: () => session.tuiState?.().question ?? [],
+        lsp: () => state.status.lsp ?? [],
+        mcp: () => state.status.mcp ?? [],
+        prompt: (text) => session.handleLine(text),
+        abort: () => session.abort(),
+      })
       write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
       if (stdin.isTTY) stdin.setRawMode(true)
       stdin.on("data", onData)

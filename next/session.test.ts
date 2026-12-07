@@ -8,6 +8,7 @@ import { dirname, join } from "node:path"
 import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
 import type { Gate } from "./gate"
 import type { Message } from "./chat"
+import type { PluginEvent } from "./plugins"
 import type { Ask } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
@@ -4322,5 +4323,54 @@ describe("chat abort", () => {
     expect(aborted).toBe(1)
     expect(out.join("")).toContain("(중단됨)")
     expect(session.abort()).toBe(false)
+  })
+})
+
+describe("TUI 플러그인 이벤트", () => {
+  test("세션 상태·이벤트·스냅샷을 외부 구독자에게 전달한다", async () => {
+    const events: PluginEvent[] = []
+    const out: string[] = []
+    const tui = {
+      writeLine(line: string) {
+        out.push(line)
+      },
+      writeDiff() {},
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      approve: async () => "allow" as const,
+      start() {},
+      close() {},
+    }
+    const session = await startSession({
+      name: "plugin-events",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate: textGate("응답"),
+      tui: tui as never,
+      onPluginEvent: (event) => events.push(event),
+    })
+    opened.push(session)
+    await session.handleLine("안녕")
+
+    const types = events.map((event) => event.type)
+    expect(types).toContain("session.status")
+    expect(types).toContain("message.updated")
+    expect(types).toContain("message.part.updated")
+    expect(types).toContain("session.idle")
+    const statuses = events
+      .filter((event) => event.type === "session.status")
+      .map((event) => event.properties.status)
+    expect(statuses).toEqual(expect.arrayContaining([{ type: "busy" }, { type: "idle" }]))
+
+    const snapshot = session.tuiState?.()
+    expect(snapshot?.messages?.length).toBeGreaterThan(0)
+    expect(snapshot?.messages?.[0]).toMatchObject({ role: "user" })
+    expect(snapshot?.parts?.[String(snapshot?.messages?.[0]?.id)]).toEqual([
+      expect.objectContaining({ type: "text", text: "안녕" }),
+    ])
+    expect(snapshot?.status).toBe("idle")
+    await session.interrupt()
   })
 })

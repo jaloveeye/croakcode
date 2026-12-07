@@ -150,7 +150,9 @@ import {
   type ChatPluginContext,
   type LoadedPlugins,
   type PluginConfig,
+  type PluginEvent,
 } from "./plugins"
+import type { TuiSessionSnapshot } from "./tui-plugins"
 import { applyPatch, parsePatch } from "./patch"
 import { diffContext, diffStat, patchContext } from "./edit-context"
 import { shareSession, unshareSession } from "./share"
@@ -318,6 +320,8 @@ export type SessionOptions = {
   ask?: Ask
   /** 전용 승인 UI. 없으면 기존 텍스트 질문으로 되돌아간다. */
   approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
+  /** TUI 플러그인 등 외부 구독자에게 세션 이벤트를 전달한다(동기, 예외는 격리). */
+  onPluginEvent?: (event: PluginEvent) => void
   /** 이전 실행에서 남긴 /undo 되돌리기 스택. 서버가 세션을 다시 열 때 넘긴다. */
   redoStack?: RedoEntry[]
   /** /undo·/redo 로 되돌리기 스택이 바뀔 때 호출된다. */
@@ -807,6 +811,8 @@ export type Session = {
   attachments(): ImageAttachment[]
   /** 현재까지 표시된 출력 버퍼(테스트용). */
   transcript(): string[]
+  /** TUI 플러그인 `api.state`에 노출할 현재 대화 스냅샷. */
+  tuiState?(): TuiSessionSnapshot
   /** 다음/이전 primary 역할로 바꾼다(기본 다음). */
   cycleAgent(direction?: 1 | -1): void
   /** TUI 대화상자용 선택 목록. 모델 목록은 게이트 조회 때문에 비동기다. */
@@ -1140,6 +1146,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return pluginModels.find((model) => model.id === id)?.cost ?? null
   }
 
+  const notifyPluginEvent = (event: PluginEvent) => {
+    try {
+      options.onPluginEvent?.(event)
+    } catch {
+      // 외부 구독자 실패가 세션을 막지 않는다.
+    }
+  }
+
+  let lastActivity: "idle" | "busy" = "idle"
+
   const syncStatus = (activity?: "idle" | "busy") => {
     if (!options.tui) return
     const lspStatus = lsp.status(cwd)
@@ -1149,11 +1165,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     } catch {
       peers = 0
     }
+    const nextActivity = activity ?? (inbox.info.status === "busy" ? "busy" : "idle")
     options.tui.setStatus({
       name: heldName,
       title: sessionTitle || undefined,
       inbound,
-      activity: activity ?? (inbox.info.status === "busy" ? "busy" : "idle"),
+      activity: nextActivity,
       peers,
       todos: todoSummary(todos),
       todoItems: todos.map((todo) => ({ status: todo.status, content: todo.content })),
@@ -1173,6 +1190,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           ? [...changedFiles.values()].sort((a, b) => a.file.localeCompare(b.file))
           : undefined,
     })
+    if (nextActivity !== lastActivity) {
+      lastActivity = nextActivity
+      const event: PluginEvent = {
+        type: "session.status",
+        properties: { sessionID: inbox.info.id, status: { type: nextActivity } },
+      }
+      notifyPluginEvent(event)
+      void runEvent(plugins, event).catch(() => {})
+    }
   }
 
   /** 진행 중인 턴에서 도구가 처음 건드리는 파일의 이전 상태를 보관한다. */
@@ -1392,7 +1418,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     agent: agent.name,
     baseURL: process.env.LITELLM_BASE_URL,
     connection: "gate",
-    onEvent: (event) => runEvent(plugins, event),
+    onEvent: async (event) => {
+      await runEvent(plugins, event)
+      notifyPluginEvent(event)
+    },
     costFor: (usage, model) => estimateCost(usage, modelCost(model)),
   })
 
@@ -3163,6 +3192,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       else {
         const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
         emit(`(오류) ${reason}`)
+        const event: PluginEvent = {
+          type: "session.error",
+          properties: { sessionID: inbox.info.id, error: { name: "SessionError", message: reason } },
+        }
+        notifyPluginEvent(event)
+        void runEvent(plugins, event).catch(() => {})
       }
     } finally {
       // 이력에 남은 턴만 스냅샷으로 저장한다. 중단된 턴은 /undo 대상이 아니다.
@@ -3181,7 +3216,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       inbox.setStatus("idle")
       syncStatus("idle")
       await announceIdle()
-      await runEvent(plugins, { type: "session.idle", properties: { sessionID: inbox.info.id } })
+      const idleEvent: PluginEvent = { type: "session.idle", properties: { sessionID: inbox.info.id } }
+      await runEvent(plugins, idleEvent)
+      notifyPluginEvent(idleEvent)
       if (succeeded) await maybeAutoCompact()
     }
     return succeeded
@@ -4087,7 +4124,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     lineQueue?.close()
     endSessionRun(taskParentID, "completed")
     saveHeld(heldName, held)
-    await runEvent(plugins, { type: "session.deleted", properties: { info: { id: inbox.info.id } } })
+    const deletedEvent: PluginEvent = {
+      type: "session.deleted",
+      properties: { info: { id: inbox.info.id } },
+    }
+    await runEvent(plugins, deletedEvent)
+    notifyPluginEvent(deletedEvent)
     await runDispose(plugins)
     await lsp.dispose()
     await mcp.close()
@@ -5131,6 +5173,62 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     },
     attachments: () => [...pendingImages],
     transcript: () => [...lines],
+    tuiState() {
+      const cwd = inbox.info.cwd ?? process.cwd()
+      const messages: Array<Record<string, unknown>> = []
+      const parts: Record<string, readonly unknown[]> = {}
+      history.forEach((message, index) => {
+        const id = `msg_${index}`
+        const textParts =
+          typeof message.content === "string" && message.content
+            ? [{ id: `part_${index}_text`, sessionID: inbox.info.id, messageID: id, type: "text", text: message.content }]
+            : []
+        const toolParts = (message.tool_calls ?? []).map((call, callIndex) => ({
+          id: `part_${index}_tool_${callIndex}`,
+          sessionID: inbox.info.id,
+          messageID: id,
+          type: "tool",
+          tool: call.function.name,
+          callID: call.id,
+          state: { status: "completed", input: call.function.arguments },
+        }))
+        parts[id] = [...textParts, ...toolParts]
+        if (message.role === "assistant") {
+          messages.push({
+            id,
+            sessionID: inbox.info.id,
+            role: "assistant",
+            time: { created: 0, completed: 0 },
+            parentID: index > 0 ? `msg_${index - 1}` : id,
+            modelID: message.model ?? "",
+            providerID: "",
+            mode: "",
+            path: { cwd, root: cwd },
+            cost: message.cost ?? 0,
+            tokens: message.usage ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            finish: "stop",
+          })
+        } else {
+          messages.push({
+            id,
+            sessionID: inbox.info.id,
+            role: message.role,
+            time: { created: 0 },
+            agent: "",
+            model: { providerID: "", modelID: message.model ?? "" },
+          })
+        }
+      })
+      return {
+        messages,
+        parts,
+        todo: todos.map((todo) => ({ status: todo.status, content: todo.content })),
+        diff: [...changedFiles.values()],
+        permission: [],
+        question: pendingQuestion ? [{ id: "pending-question" }] : [],
+        status: inbox.info.status === "busy" ? ("busy" as const) : ("idle" as const),
+      }
+    },
     cycleAgent,
     choices,
     croakView() {

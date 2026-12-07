@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { basename, dirname, extname, join, resolve } from "node:path"
 import { configPlugin, type ConfigPlugin } from "./config"
-import { tuiFile } from "./paths"
+import { dataDir, tuiFile } from "./paths"
 import { installedPluginDirectory, isPathPluginSpec, pluginEntrypoint } from "./plugin-spec"
 import { stripJsonComments } from "./tui-config"
 
@@ -39,18 +39,95 @@ export type TuiSlotRegistration = {
   slots: Record<string, TuiSlot>
 }
 
+/** 플러그인 이벤트. 서버 `PluginEvent`와 같은 모양(type + properties)을 쓴다. */
+export type TuiPluginEvent = { type: string; properties: Record<string, unknown> }
+
+/** 플러그인별 영속 키-값 저장소. 값은 JSON으로 직렬화한다. */
+export type TuiPluginKV = {
+  ready: boolean
+  get<T = unknown>(key: string, fallback?: T): T | undefined
+  set(key: string, value: unknown): void
+}
+
+/** 세션이 TUI 플러그인에 노출하는 현재 스냅샷. */
+export type TuiSessionSnapshot = {
+  /** 업스트림 TUI Message 모양(id·role·time·model/tokens)으로 편 message 목록. */
+  messages?: readonly Record<string, unknown>[]
+  /** 메시지 id 별 Part 목록. `api.state.part(messageID)`가 읽는다. */
+  parts?: Readonly<Record<string, readonly unknown[]>>
+  todo?: readonly unknown[]
+  diff?: readonly unknown[]
+  permission?: readonly unknown[]
+  question?: readonly unknown[]
+  status?: "idle" | "busy"
+}
+
+/** `bindState`로 TUI가 넘기는 현재 세션 접근자. 값은 그릴 때마다 읽는다. */
+export type TuiPluginStateBinding = {
+  sessionID?: string
+  title?: () => string | undefined
+  cwd?: () => string | undefined
+  status?: () => "idle" | "busy"
+  messages?: () => readonly unknown[]
+  part?: (messageID: string) => readonly unknown[]
+  todo?: () => readonly unknown[]
+  diff?: () => readonly unknown[]
+  permission?: () => readonly unknown[]
+  question?: () => readonly unknown[]
+  lsp?: () => readonly unknown[]
+  mcp?: () => readonly unknown[]
+  prompt?: (text: string) => void | Promise<void>
+  abort?: () => boolean | void
+}
+
+export type TuiPluginState = {
+  /** 세션 상태가 연결됐는지. `bindState` 전에는 false. */
+  readonly ready: boolean
+  config: Record<string, unknown>
+  provider: readonly unknown[]
+  path: Record<string, unknown>
+  vcs: unknown
+  part(messageID: string): readonly unknown[]
+  session: {
+    count(): number
+    get(id?: string): Record<string, unknown> | undefined
+    messages(id?: string): readonly unknown[]
+    status(id?: string): { type: "idle" | "busy" | "retry" } | undefined
+    diff(id?: string): readonly unknown[]
+    todo(id?: string): readonly unknown[]
+    permission(id?: string): readonly unknown[]
+    question(id?: string): readonly unknown[]
+  }
+  lsp(): readonly unknown[]
+  mcp(): readonly unknown[]
+}
+
 export type TuiPluginApi = {
   client: {
     tui: {
       showToast(input: { body: TuiPluginToast & { variant?: "info" | "warning" | "error" } }): void | Promise<void>
     }
+    session: {
+      /** 자식 세션 목록. next/ 줄 TUI는 자식 세션을 노출하지 않아 빈 배열이다. */
+      children(input?: { sessionID?: string }): { data: unknown[] }
+      abort(input?: { sessionID?: string }): Promise<boolean>
+      prompt(input?: { sessionID?: string; parts?: unknown }): Promise<void>
+      promptAsync(input?: { sessionID?: string; parts?: unknown }): Promise<void>
+    }
   }
   ui: {
     toast(input: TuiPluginToast | string): void
-    dialog: Record<string, unknown>
+    /** next/에는 JSX 렌더러가 없어 다이얼로그는 받기만 하고 그리지 않는다. */
+    dialog: {
+      replace(view: unknown): () => void
+      push(view: unknown): () => void
+      pop(): void
+      clear(): void
+    }
     DialogPrompt: unknown
     DialogAlert: unknown
     DialogSelect: unknown
+    DialogConfirm: unknown
   }
   slots: {
     register(registration: TuiSlotRegistration): string
@@ -64,17 +141,32 @@ export type TuiPluginApi = {
     mode(): string
   }
   event: {
-    on(...args: unknown[]): () => void
+    /** `type`이 일치하는 이벤트(또는 `*`)를 구독한다. 해제 함수를 돌려준다. */
+    on(type: string, handler: (event: TuiPluginEvent) => void): () => void
   }
   route: {
-    current: Record<string, unknown>
+    readonly current: Record<string, unknown>
+    /** next/ 줄 TUI에는 라우트 화면이 없어 등록만 받고 해제 함수를 돌려준다. */
+    register(routes: ReadonlyArray<Record<string, unknown>>): () => void
+    navigate(name: string, params?: Record<string, unknown>): void
   }
   lifecycle: {
-    onDispose(fn: () => void | Promise<void>): void
+    /** 플러그인 정리 시(dispose) abort 된다. */
+    signal: AbortSignal
+    onDispose(fn: () => void | Promise<void>): () => void
   }
+  state: TuiPluginState
+  kv: TuiPluginKV
   theme: {
     current: Record<string, unknown>
   }
+}
+
+type TuiPluginShared = {
+  state: { binding: TuiPluginStateBinding | null }
+  route: { current: Record<string, unknown> }
+  events: Array<{ type: string; handler: (event: TuiPluginEvent) => void }>
+  lifecycle: AbortController
 }
 
 export type TuiPluginError = { file: string; message: string }
@@ -86,6 +178,10 @@ export type LoadedTuiPlugins = {
   files: string[]
   errors: TuiPluginError[]
   skipped: TuiPluginSkip[]
+  /** 세션 이벤트를 구독 중인 플러그인에 전달한다(동기, 예외는 격리). */
+  emitEvent(event: TuiPluginEvent): void
+  /** 현재 세션 상태를 연결한다. TUI 종료 시 null로 해제한다. */
+  bindState(binding: TuiPluginStateBinding | null): void
   dispose(): Promise<void>
 }
 
@@ -97,6 +193,8 @@ export type LoadTuiPluginsOptions = {
   toast?: (toast: TuiPluginToast) => void
   /** `api.permission.mode()`가 돌려줄 값. 기본 `ask`. */
   permissionMode?: () => string
+  /** `api.kv` 저장 파일. 테스트에서 임시 경로를 주입한다. */
+  kvFile?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -198,14 +296,103 @@ function pluginOptions(mod: unknown): Record<string, unknown> | undefined {
   return isRecord(options) ? (options as Record<string, unknown>) : undefined
 }
 
+type TuiKvFile = Record<string, Record<string, unknown>>
+
+function readKvFile(file: string): TuiKvFile {
+  if (!existsSync(file)) return {}
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8")) as unknown
+    return isRecord(value) ? (value as TuiKvFile) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeKvFile(file: string, value: TuiKvFile): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  // 같은 디렉터리에 쓴 뒤 rename 해 중간에 깨진 JSON 이 남지 않게 한다.
+  const temporary = `${file}.${process.pid}.tmp`
+  writeFileSync(temporary, JSON.stringify(value), { encoding: "utf8", mode: 0o600 })
+  renameSync(temporary, file)
+}
+
+function unsafeKvKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype"
+}
+
+/** 플러그인 id 별로 분리된 작은 JSON 키-값 저장소. */
+function createKv(file: string, identity: string): TuiPluginKV {
+  // id 자체가 프로토타입 키여도 안전하도록 네임스페이스를 붙인다.
+  const namespace = `plugin:${identity}`
+  return {
+    ready: true,
+    get<T = unknown>(key: string, fallback?: T): T | undefined {
+      if (!key || unsafeKvKey(key)) return fallback
+      const data = readKvFile(file)
+      const bucket = data[namespace]
+      if (!isRecord(bucket)) return fallback
+      const value = bucket[key]
+      return value === undefined ? fallback : (value as T)
+    },
+    set(key: string, value: unknown): void {
+      if (!key || unsafeKvKey(key)) return
+      // 직렬화할 수 없는 값은 플러그인 실수이므로 그대로 알린다.
+      if (value !== undefined) JSON.stringify(value)
+      const data = readKvFile(file)
+      const existing = data[namespace]
+      const bucket = isRecord(existing) ? existing : Object.create(null)
+      if (value === undefined) delete bucket[key]
+      else bucket[key] = value
+      if (Object.keys(bucket).length === 0) delete data[namespace]
+      else data[namespace] = bucket
+      writeKvFile(file, data)
+    },
+  }
+}
+
+/** prompt/promptAsync 인자에서 텍스트 파트만 뽑는다. */
+function promptText(input: { parts?: unknown; text?: unknown } | undefined): string {
+  if (!input) return ""
+  if (typeof input.text === "string") return input.text
+  if (typeof input.parts === "string") return input.parts
+  if (!Array.isArray(input.parts)) return ""
+  return input.parts
+    .map((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : ""))
+    .filter(Boolean)
+    .join("\n")
+}
+
 function createApi(
   out: LoadedTuiPlugins,
   cleanups: Array<() => void | Promise<void>>,
   options: LoadTuiPluginsOptions,
+  shared: TuiPluginShared,
+  identity: string,
 ): TuiPluginApi {
   const dispatch = async (name: string, args = ""): Promise<void> => {
     const command = out.commands.find((item) => item.name === name)
     if (command) await command.run(args)
+  }
+  const bindingFor = (id?: string): TuiPluginStateBinding | null => {
+    const binding = shared.state.binding
+    if (!binding) return null
+    if (id && binding.sessionID && id !== binding.sessionID) return null
+    return binding
+  }
+  const sessionState = (): Record<string, unknown> | undefined => {
+    const binding = shared.state.binding
+    if (!binding?.sessionID) return undefined
+    return {
+      id: binding.sessionID,
+      title: binding.title?.(),
+      directory: binding.cwd?.(),
+    }
+  }
+  const sendPrompt = async (input?: { sessionID?: string; parts?: unknown; text?: unknown }) => {
+    const binding = bindingFor(input?.sessionID)
+    const text = promptText(input)
+    if (!binding?.prompt || !text) return
+    await binding.prompt(text)
   }
   return {
     client: {
@@ -214,16 +401,38 @@ function createApi(
           if (input?.body?.message) options.toast?.(input.body)
         },
       },
+      session: {
+        children() {
+          return { data: [] }
+        },
+        async abort(input) {
+          const binding = bindingFor(input?.sessionID)
+          if (!binding?.abort) return false
+          return Boolean(await binding.abort())
+        },
+        prompt: sendPrompt,
+        promptAsync: sendPrompt,
+      },
     },
     ui: {
       toast(input) {
         const toast = typeof input === "string" ? { message: input } : input
         if (toast?.message) options.toast?.(toast)
       },
-      dialog: {},
+      dialog: {
+        replace() {
+          return () => {}
+        },
+        push() {
+          return () => {}
+        },
+        pop() {},
+        clear() {},
+      },
       DialogPrompt: undefined,
       DialogAlert: undefined,
       DialogSelect: undefined,
+      DialogConfirm: undefined,
     },
     slots: {
       register(registration) {
@@ -258,32 +467,136 @@ function createApi(
       },
     },
     event: {
-      on() {
+      on(type, handler) {
+        if (typeof handler !== "function") return () => {}
+        const entry = { type, handler }
+        shared.events.push(entry)
+        return () => {
+          const index = shared.events.indexOf(entry)
+          if (index >= 0) shared.events.splice(index, 1)
+        }
+      },
+    },
+    route: {
+      get current() {
+        return shared.route.current
+      },
+      register() {
         return () => {}
       },
-    },
-    route: { current: {} },
-    lifecycle: {
-      onDispose(fn) {
-        if (typeof fn === "function") cleanups.push(fn)
+      navigate(name, params) {
+        shared.route.current = { name, params: params ?? {} }
       },
     },
-    theme: { current: {} },
+    lifecycle: {
+      signal: shared.lifecycle.signal,
+      onDispose(fn) {
+        if (typeof fn !== "function") return () => {}
+        cleanups.push(fn)
+        return () => {
+          const index = cleanups.indexOf(fn)
+          if (index >= 0) cleanups.splice(index, 1)
+        }
+      },
+    },
+    state: {
+      get ready() {
+        return Boolean(shared.state.binding)
+      },
+      config: {},
+      provider: [],
+      get path() {
+        const cwd = shared.state.binding?.cwd?.() ?? ""
+        return { state: dataDir(), config: dirname(tuiFile()), worktree: cwd, directory: cwd }
+      },
+      vcs: undefined,
+      part(messageID) {
+        return shared.state.binding?.part?.(messageID) ?? []
+      },
+      session: {
+        count() {
+          return shared.state.binding?.sessionID ? 1 : 0
+        },
+        get(id) {
+          const session = sessionState()
+          if (!session || (id && id !== session.id)) return undefined
+          return session
+        },
+        messages(id) {
+          return bindingFor(id)?.messages?.() ?? []
+        },
+        status(id) {
+          const binding = bindingFor(id)
+          if (!binding) return undefined
+          return { type: binding.status?.() ?? "idle" }
+        },
+        diff(id) {
+          return bindingFor(id)?.diff?.() ?? []
+        },
+        todo(id) {
+          return bindingFor(id)?.todo?.() ?? []
+        },
+        permission(id) {
+          return bindingFor(id)?.permission?.() ?? []
+        },
+        question(id) {
+          return bindingFor(id)?.question?.() ?? []
+        },
+      },
+      lsp() {
+        return shared.state.binding?.lsp?.() ?? []
+      },
+      mcp() {
+        return shared.state.binding?.mcp?.() ?? []
+      },
+    },
+    kv: createKv(options.kvFile ?? join(dataDir(), "tui-plugin-kv.json"), identity),
+    theme: {
+      get current() {
+        return { name: "croakcode", text: "#e6e6e6", textMuted: "#8a8a8a", background: "#101010", primary: "#5ac8fa" }
+      },
+    },
   }
 }
 
 /** `tui.json` plugin 항목을 import하고 `tui(api, options)`를 호출한다. */
 export async function loadTuiPlugins(options: LoadTuiPluginsOptions = {}): Promise<LoadedTuiPlugins> {
   const cwd = resolve(options.cwd ?? process.cwd())
+  const shared: TuiPluginShared = {
+    state: { binding: null },
+    route: { current: { name: "home", params: {} } },
+    events: [],
+    lifecycle: new AbortController(),
+  }
+  const cleanups: Array<() => void | Promise<void>> = []
   const out: LoadedTuiPlugins = {
     commands: [],
     slots: [],
     files: [],
     errors: [],
     skipped: [],
+    emitEvent(event) {
+      for (const entry of [...shared.events]) {
+        if (entry.type !== "*" && entry.type !== event.type) continue
+        try {
+          const result = entry.handler(event) as unknown
+          // async 핸들러의 거부도 삼켜 unhandled rejection 을 만들지 않는다.
+          if (result && typeof (result as Promise<unknown>).catch === "function") {
+            void (result as Promise<unknown>).catch(() => {})
+          }
+        } catch {
+          // 이벤트 하나가 실패해도 나머지 플러그인과 TUI는 계속한다.
+        }
+      }
+    },
+    bindState(binding) {
+      shared.state.binding = binding
+      shared.route.current = binding?.sessionID
+        ? { name: "session", params: { sessionID: binding.sessionID } }
+        : { name: "home", params: {} }
+    },
     dispose: async () => {},
   }
-  const cleanups: Array<() => void | Promise<void>> = []
   const entries = options.entries ?? discoverTuiPlugins(cwd, { errors: out.errors })
   const trustProject = projectTrusted()
   const seen = new Set<string>()
@@ -318,7 +631,7 @@ export async function loadTuiPlugins(options: LoadTuiPluginsOptions = {}): Promi
         out.errors.push({ file: entrypoint, message: "tui 함수를 내보내지 않는다" })
         continue
       }
-      await tui(createApi(out, cleanups, options), entry.options ?? pluginOptions(mod))
+      await tui(createApi(out, cleanups, options, shared, identity), entry.options ?? pluginOptions(mod))
       out.files.push(entrypoint)
     } catch (error) {
       out.errors.push({ file, message: messageOf(error) })
@@ -326,6 +639,7 @@ export async function loadTuiPlugins(options: LoadTuiPluginsOptions = {}): Promi
   }
 
   out.dispose = async () => {
+    shared.lifecycle.abort()
     for (const cleanup of cleanups.reverse()) {
       try {
         await cleanup()
@@ -334,6 +648,8 @@ export async function loadTuiPlugins(options: LoadTuiPluginsOptions = {}): Promi
       }
     }
     cleanups.length = 0
+    shared.events.length = 0
+    shared.state.binding = null
   }
   return out
 }

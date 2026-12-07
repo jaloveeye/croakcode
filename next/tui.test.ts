@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
 import { createTui } from "./tui"
 import { defaultKeybinds, resolveTheme, type TuiConfig } from "./tui-config"
-import type { LoadedTuiPlugins } from "./tui-plugins"
+import type { LoadedTuiPlugins, TuiPluginStateBinding } from "./tui-plugins"
 import type { Session, SessionChoiceKind, SessionChoices } from "./session"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -1315,6 +1315,8 @@ describe("tui 플러그인", () => {
     files: ["demo.mjs"],
     errors: [],
     skipped: [],
+    emitEvent: () => {},
+    bindState: () => {},
     dispose: async () => {},
   })
 
@@ -1376,5 +1378,21 @@ describe("tui 플러그인", () => {
     open.send("ab")
     await sleep(30)
     expect(calls).toBe(1)
+  })
+
+  test("start 는 현재 세션 상태를 플러그인에 연결한다", () => {
+    let bound: TuiPluginStateBinding | null | undefined
+    const opened = harness({
+      plugins: {
+        ...plugins([]),
+        bindState: (binding) => {
+          bound = binding
+        },
+      },
+    })
+    open = opened
+    expect(bound?.sessionID).toBe(opened.session.id)
+    expect(bound?.status?.()).toBe("idle")
+    expect(bound?.messages?.()).toEqual([])
   })
 })
