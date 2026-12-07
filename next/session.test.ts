@@ -5,6 +5,7 @@ import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
 import type { Gate } from "./gate"
 import type { Message } from "./chat"
@@ -4107,17 +4108,26 @@ describe("mcp", () => {
     writeFileSync(
       script,
       `
+import { appendFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 function send(message) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n") }
 const rl = createInterface({ input: process.stdin })
 rl.on("line", (line) => {
   if (!line.trim()) return
   const message = JSON.parse(line)
+  if (message.id === 9001 && !message.method) {
+    appendFileSync(new URL("./roots-requests.json", import.meta.url), JSON.stringify(message) + "\\n")
+    return
+  }
   if (message.method === "initialize") {
     send({ id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } })
     return
   }
   if (message.method === "notifications/initialized") return
+  if (message.method === "notifications/roots/list_changed") {
+    send({ id: 9001, method: "roots/list" })
+    return
+  }
   if (message.method === "tools/list") {
     send({ id: message.id, result: { tools: [{ name: "echo", description: "메아리", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } })
     return
@@ -4196,6 +4206,26 @@ rl.on("close", () => process.exit(0))
     const promptBody = bodies.at(-1)?.messages.findLast((message) => message.role === "user")?.content
     expect(promptBody).toBe("MCP 리뷰: src")
     expect(out.join("")).toContain("끝")
+  })
+
+  test("워크스페이스를 추가하면 MCP roots 목록을 다시 알린다", async () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    install()
+    const extra = join(root, "mcp-workspace")
+    mkdirSync(extra, { recursive: true })
+    const out: string[] = []
+    const session = await open("mcp-roots", out)
+
+    await session.handleLine(`/workspaces add ${extra}`)
+    const log = join(root, "roots-requests.json")
+    await waitFor(() => existsSync(log))
+    const roots = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .at(-1)?.result?.roots as Array<{ uri: string }>
+
+    expect(roots.map((root) => root.uri)).toEqual([pathToFileURL(root).href, pathToFileURL(extra).href])
   })
 
   test("연결한 MCP 서버 상태를 사이드바 상태에 싣는다", async () => {

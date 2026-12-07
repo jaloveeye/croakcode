@@ -104,6 +104,10 @@ rl.on("line", (line) => {
     send({ id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } })
     return
   }
+  if (message.method === "notifications/roots/list_changed") {
+    if (process.env.FAKE_MCP_ROOTS_NOTIFY_OUT) writeFileSync(process.env.FAKE_MCP_ROOTS_NOTIFY_OUT, JSON.stringify(message))
+    return
+  }
   if (message.method === "notifications/initialized") {
     if (process.env.FAKE_MCP_ROOTS_OUT) send({ id: 1000, method: "roots/list" })
     if (process.env.FAKE_MCP_SAMPLE_OUT) {
@@ -508,7 +512,7 @@ describe("mcp local", () => {
     })
     try {
       const init = JSON.parse(readFileSync(initOut, "utf8")) as any
-      expect(init.params.capabilities).toEqual({ roots: { listChanged: false } })
+      expect(init.params.capabilities).toEqual({ roots: { listChanged: true } })
       let response: any
       for (let attempt = 0; attempt < 50; attempt++) {
         if (existsSync(rootsOut)) {
@@ -523,6 +527,34 @@ describe("mcp local", () => {
         result: { roots: [{ uri: pathToFileURL(dir).href }] },
       })
       expect(response.result.roots[0].name).toBe(dir.split("/").pop())
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test("roots가 바뀌면 연결된 서버에 list_changed 알림을 보낸다", async () => {
+    const dir = tempDir()
+    const server = fakeServer(dir)
+    const notifyOut = join(dir, "roots-notify.json")
+    const roots = [{ uri: pathToFileURL(dir).href, name: "root-one" }]
+    const runtime = await connectMcp({
+      cwd: dir,
+      roots: () => roots,
+      config: localConfig(dir, server, { FAKE_MCP_ROOTS_NOTIFY_OUT: notifyOut }),
+    })
+    try {
+      roots.push({ uri: pathToFileURL(join(dir, "second")).href, name: "root-two" })
+      await runtime.notifyRootsChanged()
+      let message: any
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (existsSync(notifyOut)) {
+          message = JSON.parse(readFileSync(notifyOut, "utf8"))
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(message).toEqual({ jsonrpc: "2.0", method: "notifications/roots/list_changed", params: {} })
+      expect(runtime.errors).toEqual([])
     } finally {
       await runtime.close()
     }
@@ -549,7 +581,7 @@ describe("mcp local", () => {
     })
     try {
       const init = JSON.parse(readFileSync(initOut, "utf8")) as any
-      expect(init.params.capabilities).toEqual({ roots: { listChanged: false }, sampling: {} })
+      expect(init.params.capabilities).toEqual({ roots: { listChanged: true }, sampling: {} })
       let response: any
       for (let attempt = 0; attempt < 50; attempt++) {
         if (existsSync(sampleOut)) {
@@ -808,7 +840,7 @@ describe("mcp remote", () => {
       },
     })
     try {
-      expect(initCapabilities).toEqual({ roots: { listChanged: false }, sampling: {} })
+      expect(initCapabilities).toEqual({ roots: { listChanged: true }, sampling: {} })
       for (let attempt = 0; attempt < 50 && (!rootsResponse || !sampleResponse); attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 20))
       }

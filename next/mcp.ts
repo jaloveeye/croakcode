@@ -148,6 +148,8 @@ export type McpRuntime = {
   getPrompt(server: string, name: string, args?: Record<string, string>): Promise<string>
   /** 설정이 바뀌었거나 OAuth 인증 뒤 서버 하나를 다시 연결한다. */
   reconnect(server: string): Promise<void>
+  /** roots 목록이 바뀌었음을 연결된 서버에 알린다. */
+  notifyRootsChanged(): Promise<void>
   close(): Promise<void>
 }
 
@@ -173,6 +175,7 @@ export function emptyMcpRuntime(): McpRuntime {
     async reconnect(server) {
       throw new McpError("config_invalid", `MCP 서버 설정을 찾을 수 없다: ${server}`)
     },
+    async notifyRootsChanged() {},
     async close() {},
   }
 }
@@ -2379,7 +2382,7 @@ type RawTool = { name: string; description: string; inputSchema: Record<string, 
 
 async function initialize(client: Client, timeout: number, options?: ClientOptions): Promise<void> {
   const capabilities: Record<string, unknown> = {}
-  if (options?.roots) capabilities.roots = { listChanged: false }
+  if (options?.roots) capabilities.roots = { listChanged: true }
   if (options?.sample) capabilities.sampling = {}
   const result = await client.request(
     "initialize",
@@ -2815,6 +2818,19 @@ export async function connectMcp(options: ConnectMcpOptions = {}): Promise<McpRu
       }
       applyConnected(item)
       sortRuntime()
+    },
+    async notifyRootsChanged() {
+      // 알림은 서버별로 보내고, 한 서버 실패가 다른 서버 알림을 막지 않는다.
+      await Promise.allSettled(
+        [...connections.entries()].map(([name, connection]) =>
+          connection.client
+            .notify("notifications/roots/list_changed", {}, connection.timeout)
+            .catch((error: unknown) => {
+              runtime.errors.push({ server: name, message: `roots 변경 알림: ${messageOf(error)}` })
+              throw error
+            }),
+        ),
+      )
     },
     async close() {
       await Promise.all([...connections.values()].map((connection) => connection.client.close()))

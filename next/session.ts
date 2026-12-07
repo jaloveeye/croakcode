@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { existsSync } from "node:fs"
-import { isAbsolute, join, resolve } from "node:path"
+import { basename, isAbsolute, join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { authorizeTool, openGate, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
@@ -80,6 +81,7 @@ import {
   mcpToolSchema,
   McpError,
   removeMcpAuth,
+  type McpRoot,
   type McpRuntime,
 } from "./mcp"
 import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } from "./skills"
@@ -1397,8 +1399,27 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return ""
   }
 
+  /** MCP roots에는 세션 cwd와 현재 프로젝트에 등록한 추가 워크스페이스를 싣는다. */
+  const mcpRoots = (): McpRoot[] => {
+    const directories = [cwd]
+    try {
+      if (registeredProject) {
+        for (const workspace of listWorkspaces(registeredProject.id)) {
+          if (workspace.directory) directories.push(workspace.directory)
+        }
+      }
+    } catch {
+      // 프로젝트 기록을 읽지 못해도 기본 cwd 루트는 돌려준다.
+    }
+    return [...new Set(directories)].map((directory) => ({
+      uri: pathToFileURL(directory).href,
+      name: basename(directory) || directory,
+    }))
+  }
+
   mcp = await connectMcp({
     cwd,
+    roots: mcpRoots,
     reservedTools: [...SESSION_TOOLS.map(toolName).filter(Boolean), ...Object.keys(plugins.tools)],
     sample: async (request) => {
       const system = samplingText(request.systemPrompt)
@@ -3813,6 +3834,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       try {
         const workspace = addWorkspace(project.id, raw)
         emit(`워크스페이스 #${workspace.id} ${workspace.name} — ${workspace.directory ?? "-"}`)
+        void mcp.notifyRootsChanged().catch((error) => emit(`MCP roots 알림 실패: ${(error as Error).message}`))
       } catch (error) {
         emit(`워크스페이스를 추가하지 못했다: ${(error as Error).message}`)
       }
@@ -3824,7 +3846,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("사용법: /workspaces remove <id>")
         return
       }
-      emit(removeWorkspace(project.id, id) ? `워크스페이스 #${id}를 지웠다.` : `워크스페이스 #${id}를 찾지 못했다.`)
+      const removed = removeWorkspace(project.id, id)
+      emit(removed ? `워크스페이스 #${id}를 지웠다.` : `워크스페이스 #${id}를 찾지 못했다.`)
+      if (removed) void mcp.notifyRootsChanged().catch((error) => emit(`MCP roots 알림 실패: ${(error as Error).message}`))
       return
     }
     if (args.length > 0 && args[0] !== "list") {
