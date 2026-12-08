@@ -1610,7 +1610,6 @@ export function createTui(
       schedule()
       return true
     }
-    if (key === "\t") return acceptSlash(false)
     if (key === "\r" || key === "\n") return acceptSlash(true)
     if (key === "\x1b") {
       state.slash = null
@@ -1653,12 +1652,22 @@ export function createTui(
       schedule()
       return true
     }
-    if (key === "\t" || key === "\r" || key === "\n") return acceptMention()
+    if (key === "\r" || key === "\n") return acceptMention()
     if (key === "\x1b") {
       state.mention = null
       schedule()
       return true
     }
+    return false
+  }
+
+  /**
+   * 입력줄에 열린 자동완성 제안을 수락한다. 슬래시 명령은 실행하지 않고
+   * 입력만 채워, Enter 로 실행하는 흐름을 유지한다. 제안이 없으면 false.
+   */
+  const acceptCompletion = (): boolean => {
+    if (acceptSlash(false)) return true
+    if (acceptMention()) return true
     return false
   }
 
@@ -1807,6 +1816,9 @@ export function createTui(
         return
       case "messages_page_down":
         state.logScroll = Math.max(0, state.logScroll - Math.max(1, state.height - 3))
+        return
+      case "completion_accept":
+        acceptCompletion()
         return
       case "agent_cycle":
         state.session?.cycleAgent()

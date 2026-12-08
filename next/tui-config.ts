@@ -200,7 +200,8 @@ const KEYBIND_DEFINITIONS = {
   history_next: { default: "down", description: "다음 입력으로 돌아간다" },
   messages_page_up: { default: "pageup", description: "로그를 한 페이지 위로 스크롤한다" },
   messages_page_down: { default: "pagedown", description: "로그를 한 페이지 아래로 스크롤한다" },
-  agent_cycle: { default: "tab", description: "다음 에이전트 역할로 바꾼다" },
+  completion_accept: { default: "tab", description: "입력줄의 자동완성 제안을 수락한다" },
+  agent_cycle: { default: "none", description: "다음 에이전트 역할로 바꾼다(기본 미바인딩)" },
   session_share: { default: "none", description: "세션 공유를 요청한다(외부 업로드는 거부된다)" },
   session_unshare: { default: "none", description: "세션 공유 해제를 요청한다" },
   messages_copy: { default: "none", description: "마지막 assistant 메시지를 클립보드에 복사한다" },
@@ -272,7 +273,7 @@ export type TuiConfig = {
   themes?: Record<string, ThemeColors>
   /** 마우스 캡처 사용 여부(기본 true). */
   mouse?: boolean
-  /** Tab 등 `agent_cycle` 키로 역할을 바꿀지 여부(기본 true). */
+  /** `agent_cycle` 키바인드를 눌렀을 때 역할을 바꿀지 여부(기본 true). 기본 키바인드는 `none`이다. */
   agentCycle?: boolean
   /** 빈 세션에서 시작 안내(런치패드)를 보여 줄지 여부(기본 true). */
   launchpad?: boolean

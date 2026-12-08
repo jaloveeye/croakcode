@@ -78,11 +78,13 @@ describe("tui-config 키바인드", () => {
     expect("no_such_action" in config.keybinds).toBe(false)
   })
 
-  test("에이전트 역할 전환은 기본 Tab이며 agentCycle 로 끌 수 있다", () => {
-    expect(defaultKeybinds().agent_cycle).toBe("tab")
+  test("Tab 은 자동완성 수락이고 에이전트 역할 전환은 기본 미바인딩이다", () => {
+    expect(defaultKeybinds().completion_accept).toBe("tab")
+    expect(defaultKeybinds().agent_cycle).toBe("none")
     expect(parseTuiConfig({}).agentCycle).toBe(true)
     expect(parseTuiConfig({ agentCycle: false }).agentCycle).toBe(false)
-    expect(parseTuiConfig({ keybinds: { agent_cycle: "none" } }).keybinds.agent_cycle).toBe("none")
+    expect(parseTuiConfig({ keybinds: { agent_cycle: "ctrl+alt+a" } }).keybinds.agent_cycle).toBe("ctrl+alt+a")
+    expect(parseTuiConfig({ keybinds: { completion_accept: "none" } }).keybinds.completion_accept).toBe("none")
   })
 })
 

@@ -818,28 +818,48 @@ describe("tui 설정", () => {
     expect(open.session.lines).toEqual(["/thinking"])
   })
 
-  test("Tab 은 다음 에이전트 역할로 바꾼다", async () => {
+  test("Tab 은 자동완성 제안이 없으면 에이전트 역할도 바꾸지 않고 탭 문자도 넣지 않는다", async () => {
     open = harness()
     open.send("\t")
+    open.send("x")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.cycles).toEqual([])
+    expect(open.session.lines).toEqual(["x"])
+  })
+
+  test("Tab 은 열린 멘션 제안을 수락하고 에이전트 역할은 바꾸지 않는다", async () => {
+    open = harness({ listFiles: () => ["src/index.ts"] })
+    open.send("@in")
+    await sleep(30)
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("> @src/index.ts ")
+    expect(open.session.cycles).toEqual([])
+  })
+
+  test("agent_cycle 키바인드를 지정하면 그 키로 역할을 바꾼다", async () => {
+    open = harness({
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), agent_cycle: "ctrl+alt+a" } },
+    })
+    open.send("\x1b\x01")
     await sleep(10)
     expect(open.session.cycles).toEqual([1])
     expect(open.session.lines).toEqual([])
   })
 
-  test("agentCycle=false 면 Tab 은 역할을 바꾸지 않고 입력에 들어간다", async () => {
+  test("agentCycle=false 면 지정한 agent_cycle 키도 역할을 바꾸지 않는다", async () => {
     open = harness({
-      config: { theme: "opencode", keybinds: defaultKeybinds(), agentCycle: false },
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), agent_cycle: "ctrl+alt+a" }, agentCycle: false },
     })
-    open.send("\tx")
-    open.send("\r")
+    open.send("\x1b\x01")
     await sleep(10)
     expect(open.session.cycles).toEqual([])
-    expect(open.session.lines).toEqual(["\tx"])
   })
 
-  test("agent_cycle 키바인드를 none 으로 두면 Tab 은 입력에 들어간다", async () => {
+  test("completion_accept 키바인드를 none 으로 두면 Tab 은 입력에 들어간다", async () => {
     open = harness({
-      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), agent_cycle: "none" } },
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), completion_accept: "none" } },
     })
     open.send("\tx")
     open.send("\r")
