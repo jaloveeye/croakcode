@@ -340,12 +340,13 @@ export function createTui(
       let text = line
       let prefix: string | undefined
       let role: LogRole | undefined
+      // 역할 접두사는 프로토콜에서만 쓰고 화면에는 표식(▌ │ · !)만 남긴다.
       for (const [pattern, nextRole, label] of [
-        [/^\(나\)\s?/, "assistant", "(나) "],
-        [/^\(사용자\)\s?/, "user", "(사용자) "],
-        [/^\(도구\)\s?/, "tool", "(도구) "],
-        [/^\(시스템\)\s?/, "system", "(시스템) "],
-        [/^\(오류\)\s?/, "error", "(오류) "],
+        [/^\(나\)\s?/, "assistant", ""],
+        [/^\(사용자\)\s?/, "user", ""],
+        [/^\(도구\)\s?/, "tool", ""],
+        [/^\(시스템\)\s?/, "system", ""],
+        [/^\(오류\)\s?/, "error", ""],
       ] as Array<[RegExp, LogRole, string]>) {
         const match = pattern.exec(text)
         if (!match) continue
@@ -2513,7 +2514,7 @@ function renderLine(
   const markChar = roleMark
   const markWidth = displayWidth(markChar)
   const text = truncate(line, Math.max(0, width - prefixWidth - markWidth))
-  const styledMark = color && markChar ? `${FG(prefixColor)}${role === "assistant" && !prefix ? DIM : ""}${markChar}${RESET}` : markChar
+  const styledMark = color && markChar ? `${FG(prefixColor)}${markChar}${RESET}` : markChar
   const styledPrefix = color && prefix ? `${FG(prefixColor)}${prefix}${RESET}` : prefix
   if (diff) {
     const code = diffColor(line, color, theme)

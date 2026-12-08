@@ -509,7 +509,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
    `/diff` 뷰어, 프롬프트 stash(Ctrl+S/P/O), 이미지 첨부(`/image`, Ctrl+V), 편집 도구 diff 컨텍스트,
    `tui.json` 테마/키바인드 설정, `themes/*.json` 사용자 테마(업스트림 `defs`+`theme` 형식),
    마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(`?`/Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`),
-   런치패드 시작 안내(80×24 이상 여유 레이아웃: 왼쪽 정렬 카드·`╭─ ❯` 3줄 입력 박스·커서 위치·역할 표식 유지), busy 요청/응답/도구 단계·Esc 중단, 인라인 `/` 명령 메뉴,
+   런치패드 시작 안내(80×24 이상 여유 레이아웃: 왼쪽 정렬 카드·`╭─ ❯` 3줄 입력 박스·커서 위치·역할 표식 `▌`/`│`/`·`/`!` 유지, 라벨 텍스트 없음), busy 요청/응답/도구 단계·Esc 중단, 인라인 `/` 명령 메뉴,
    사이드바(Ctrl+B)·Context(토큰/맥락 비율·누적 비용)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤, 마우스 드래그 선택/복사, 메시지 복사(`/copy`·키바인드)까지 완료.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/

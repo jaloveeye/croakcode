@@ -302,7 +302,7 @@ describe("tui 입력 편집", () => {
     open = harness()
     open.send("hello\r")
     await sleep(30)
-    expect(open.frame()).toContain("(사용자) hello")
+    expect(open.frame()).toContain("▌ hello")
   })
 
   test("@ 파일 멘션은 후보를 보여주고 Tab 으로 경로를 삽입한다", async () => {
@@ -331,7 +331,7 @@ describe("tui 입력 편집", () => {
       expect(sent).toContain('<file path="note.ts">')
       expect(sent).toContain("export const answer = 42")
       expect(sent).toContain("</file>")
-      expect(open.screen()).toContain("(사용자) @note.ts 이 파일을 봐")
+      expect(open.screen()).toContain("▌ @note.ts 이 파일을 봐")
       expect(open.screen()).not.toContain("export const answer = 42")
     } finally {
       rmSync(cwd, { recursive: true, force: true })
@@ -545,7 +545,7 @@ describe("tui markdown", () => {
     open.tui.writeLine("(나) ## 제목 **굵게** `코드`")
     await sleep(30)
     const frame = open.frame()
-    expect(frame).toContain("(나) 제목 굵게 코드")
+    expect(frame).toContain("│ 제목 굵게 코드")
     expect(frame).not.toContain("**")
     expect(frame).not.toContain("`")
   })
@@ -1805,9 +1805,9 @@ describe("tui P0 orientation", () => {
     open.tui.writeLine("(도구) 실행\n도구 출력 둘째 줄")
     await sleep(30)
     const screen = open.frame()
-    expect(screen).toContain("│ (나) 답")
-    expect(screen).toContain("│ (나) 이어지는 둘째 줄")
-    expect(screen).toContain("· (도구) 도구 출력 둘째 줄")
+    expect(screen).toContain("│ 답")
+    expect(screen).toContain("│ 이어지는 둘째 줄")
+    expect(screen).toContain("· 도구 출력 둘째 줄")
   })
 
   test("좁은 터미널은 기존 밀도 레이아웃을 유지한다", async () => {
@@ -1819,14 +1819,16 @@ describe("tui P0 orientation", () => {
     expect(screen).not.toContain("▄▀▀▄▄▀▀▄")
   })
 
-  test("역할별 접두사에 세로 표식을 붙인다", async () => {
+  test("역할 라벨은 숨기고 세로 표식만 붙인다", async () => {
     open = harness()
     open.tui.writeLine("(사용자) 질문")
     open.tui.writeLine("(나) 답")
     await sleep(30)
     const screen = open.frame()
-    expect(screen).toContain("▌ (사용자) 질문")
-    expect(screen).toContain("│ (나) 답")
+    expect(screen).toContain("▌ 질문")
+    expect(screen).toContain("│ 답")
+    expect(screen).not.toContain("(사용자)")
+    expect(screen).not.toContain("(나)")
   })
 
   test("세션 시작 로그만 있으면 런치패드를 유지하고 다른 로그가 오면 숨긴다", async () => {
@@ -1837,7 +1839,7 @@ describe("tui P0 orientation", () => {
     open.tui.writeLine("(시스템) 알림")
     await sleep(30)
     expect(open.frame()).not.toContain(" croakcode")
-    expect(open.frame()).toContain("(시스템) 알림")
+    expect(open.frame()).toContain("· 알림")
   })
 
   test("/ 입력은 인라인 명령 메뉴를 열고 Tab·Enter 로 실행한다", async () => {
