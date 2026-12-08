@@ -16,6 +16,10 @@ export type ThemeColors = {
   diffHunk: number
   diffAdd: number
   diffDel: number
+  /** 사용자 입력 로그 줄 배경. */
+  userBg: number
+  /** 입력창 본문/메타 줄 배경. */
+  inputBg: number
 }
 
 export type Theme = ThemeColors & { name: string }
@@ -33,6 +37,8 @@ export const THEME_COLOR_KEYS = [
   "diffHunk",
   "diffAdd",
   "diffDel",
+  "userBg",
+  "inputBg",
 ] as const satisfies readonly (keyof ThemeColors)[]
 
 const DEFAULT_THEME: ThemeColors = {
@@ -48,6 +54,8 @@ const DEFAULT_THEME: ThemeColors = {
   diffHunk: 81,
   diffAdd: 114,
   diffDel: 203,
+  userBg: 236,
+  inputBg: 235,
 }
 
 /** 내장 테마. 이름은 기존 croakcode 테마와 맞추되 256색 팔레트로 근사한다. */
@@ -164,6 +172,8 @@ export const THEMES: Record<string, ThemeColors> = {
     diffHunk: 25,
     diffAdd: 28,
     diffDel: 160,
+    userBg: 254,
+    inputBg: 253,
   },
 }
 
@@ -180,7 +190,7 @@ export function resolveTheme(
   custom: Record<string, ThemeColors> = {},
 ): Theme {
   const key = name && (custom[name] || THEMES[name]) ? name : "opencode"
-  return { name: key, ...(custom[key] ?? THEMES[key]!), ...readColors(overrides) }
+  return { ...DEFAULT_THEME, ...(custom[key] ?? THEMES[key]!), ...readColors(overrides), name: key }
 }
 
 const KEYBIND_DEFINITIONS = {
@@ -207,7 +217,7 @@ const KEYBIND_DEFINITIONS = {
   session_unshare: { default: "none", description: "세션 공유 해제를 요청한다" },
   messages_copy: { default: "none", description: "마지막 assistant 메시지를 클립보드에 복사한다" },
   session_copy: { default: "none", description: "세션 트랜스크립트를 클립보드에 복사한다" },
-  display_thinking: { default: "none", description: "모델의 사고 본문을 펼치거나 접는다" },
+  display_thinking: { default: "ctrl+r", description: "AI 작업 내역(사고)을 펼치거나 접는다" },
   sidebar_toggle: { default: "ctrl+b", description: "사이드바를 열고 닫는다" },
   which_key_toggle: { default: "ctrl+alt+k", description: "which-key 키바인드 패널을 열고 닫는다" },
   which_key_close: { default: "escape,q", description: "which-key 패널을 닫는다" },
@@ -268,6 +278,8 @@ export function defaultKeybinds(): Keybinds {
 export type TuiConfig = {
   theme: string
   mode?: ThemeMode
+  /** UI 언어. 없으면 CROAKCODE_TUI_LANG/로캘을 보고 한국어로 기본 설정한다. */
+  language?: "ko" | "en"
   colors?: Partial<ThemeColors>
   keybinds: Keybinds
   /** `themes/*.json`에서 읽은 사용자 테마. 내장 테마를 같은 이름으로 덮어쓸 수 있다. */
@@ -455,6 +467,9 @@ export function parseTuiConfig(raw: unknown): TuiConfig {
   if (!isRecord(raw)) return config
 
   if (raw.mode === "dark" || raw.mode === "light") config.mode = raw.mode
+  if (raw.language === "ko" || raw.language === "en") config.language = raw.language
+  else if (raw.language === "korean" || raw.language === "kr") config.language = "ko"
+  else if (raw.language === "english" || raw.language === "en-US" || raw.language === "en_US") config.language = "en"
 
   const themeValue = raw.theme
   if (typeof themeValue === "string") {

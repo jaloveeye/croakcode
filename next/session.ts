@@ -186,7 +186,7 @@ import {
   saveCroak,
   type CroakRequest,
 } from "./croak"
-import type { Inbound } from "./paths"
+import { toLocalPath, type Inbound } from "./paths"
 
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_NAME_LEN = 64
@@ -220,6 +220,24 @@ const PERMISSION_TOOLS = [
   "lsp",
   "mcp",
 ]
+
+/** 작업 시간을 Claude Code처럼 `4m`, `1m 23s`, `12s`로 줄인다. */
+function formatWorkDuration(ms: number): string {
+  const secs = Math.max(0, Math.round(ms / 1000))
+  if (secs < 60) return `${secs}s`
+  if (secs < 3600) {
+    const mins = Math.floor(secs / 60)
+    const rest = secs % 60
+    return rest > 0 ? `${mins}m ${rest}s` : `${mins}m`
+  }
+  const hours = Math.floor(secs / 3600)
+  const rest = Math.floor((secs % 3600) / 60)
+  return rest > 0 ? `${hours}h ${rest}m` : `${hours}h`
+}
+
+function formatClock(date: Date): string {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
+}
 
 /** 로그인 주소를 기본 브라우저로 연다. 실패해도 주소는 따로 출력한다. */
 function openBrowser(url: string): boolean {
@@ -1061,13 +1079,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     } else options.output.write(block.map((line) => `${line}\n`).join(""))
   }
 
-  /** 추론 요약을 업스트림처럼 제목 헤더와 본문으로 나눠 보여준다. */
-  const emitReasoning = (text: string) => {
+  /**
+   * 한 턴의 작업 시간과 추론 본문을 보여준다. TUI는 본문을 항상 보내
+   * 화면에서 접고 펼 수 있게 하고, REPL은 기존 사고 표시 설정을 따른다.
+   */
+  const emitReasoning = (text: string, elapsedMs: number, finishedAt: Date) => {
     // OpenRouter 는 일부 추론 블록을 암호화해 [REDACTED] 자리표시자만 보낸다.
     const content = text.replace("[REDACTED]", "").trim()
-    if (!content) return
-    const summary = reasoningSummary(content)
-    emit(summary.title ? `(사고: ${summary.title})` : "(사고)")
+    const summary = content ? reasoningSummary(content) : { title: "", body: "" }
+    const title = summary.title ? ` · ${summary.title}` : ""
+    emit(`(작업: Worked for ${formatWorkDuration(elapsedMs)} | ${formatClock(finishedAt)}${title})`)
+    if (options.tui) {
+      if (!summary.body) return
+      for (const line of summary.body.split("\n")) emit(`(작업 본문) ${line}`)
+      return
+    }
     if (thinkingMode !== "show" || !summary.body) return
     for (const line of summary.body.split("\n")) emit(line)
   }
@@ -3251,6 +3277,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     currentTurnFiles = new Map()
     const controller = new AbortController()
     activeAbort = controller
+    const workStartedAt = Date.now()
+    let sawTool = false
     inbox.setStatus("busy")
     syncStatus("busy")
     options.tui?.setStatus({ phase: "requesting" })
@@ -3285,7 +3313,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         pluginContext(activeAgent),
         (call) => call.function.name === "task",
         controller.signal,
-        (phase) => options.tui?.setStatus({ phase }),
+        (phase) => {
+          if (phase === "tool") sawTool = true
+          options.tui?.setStatus({ phase })
+        },
       )
       if (result.usage) {
         lastUsage = result.usage
@@ -3302,7 +3333,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           }
         }
       }
-      if (result.reasoning.trim()) emitReasoning(result.reasoning)
+      if (result.reasoning.trim() || sawTool) {
+        emitReasoning(result.reasoning, Date.now() - workStartedAt, new Date())
+      }
       emit(`(나) ${result.text}`)
       succeeded = true
       // 첫 사용자 턴이 끝나면 제목이 없을 때 첫 요청에서 한 줄 제목을 만든다.
@@ -3608,7 +3641,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     try {
-      const file = validateReadTarget(cwd, arg)
+      const file = validateReadTarget(cwd, toLocalPath(arg))
       const image = readImageFile(file)
       addImages([image])
       emit(`이미지 첨부: ${describeImage(image)} · 대기 ${pendingImages.length}/${MAX_ATTACHMENTS}`)

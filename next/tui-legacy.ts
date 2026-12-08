@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import type { Status, Theme } from "./tui-config"
+import { tuiText, type TuiLanguage } from "./tui-i18n"
 import { dataDir } from "./paths"
 
 /** 기존 croakcode 홈 화면의 개구리 아이콘(`upstream/packages/opencode/src/cli/logo.ts`). 초록으로 칠한다. */
@@ -65,15 +66,16 @@ export type LaunchpadInput = {
 }
 
 /** 기존 홈 화면처럼 로고 오른쪽에 모델·에이전트·작업 디렉터리를 라벨 카드로 둔다. */
-export function launchpadCard(input: LaunchpadInput): LaunchpadCard {
+export function launchpadCard(input: LaunchpadInput, language: TuiLanguage = "ko"): LaunchpadCard {
+  const L = (ko: string, en: string) => tuiText(language, ko, en)
   return {
     rows: [
-      { label: "모델", value: input.model, accent: true },
-      { label: "에이전트", value: input.agent, accent: false },
-      { label: "디렉터리", value: input.cwd, accent: false },
-      { label: "세션", value: input.session, accent: false },
+      { label: L("모델", "Model"), value: input.model, accent: true },
+      { label: L("에이전트", "Agent"), value: input.agent, accent: false },
+      { label: L("디렉터리", "Workdir"), value: input.cwd, accent: false },
+      { label: L("세션", "Session"), value: input.session, accent: false },
     ],
-    note: "터미널에서 대화로 코드를 고친다",
+    note: L("터미널에서 대화로 코드를 고친다", "Chat with code in your terminal"),
     footer: "based on opencode",
   }
 }
@@ -109,7 +111,7 @@ export type SidebarRow = { text: string; header?: boolean; muted?: boolean }
  * 세션 사이드바를 기존 croakcode 처럼 구역 제목(대문자·흐림) → 섹션 머리글(굵게) →
  * 들여쓴 값 순서로 만든다. 값이 없는 섹션은 그리지 않는다.
  */
-export function sidebarSections(status: Status): SidebarRow[] {
+export function sidebarSections(status: Status, language: TuiLanguage = "ko"): SidebarRow[] {
   const rows: SidebarRow[] = []
   const section = (title: string, first = false) => {
     if (!first) rows.push({ text: "" })
@@ -127,7 +129,7 @@ export function sidebarSections(status: Status): SidebarRow[] {
     line(`${status.model}${status.reasoning ? `/${status.reasoning}` : ""}`)
   }
   header("Agent")
-  line(status.agent ?? "기본 에이전트")
+  line(status.agent ?? tuiText(language, "기본 에이전트", "default agent"))
   line(`inbound ${status.inbound}`)
   line(`${status.peers} peers`)
   if (status.thinking) line(`thinking ${status.thinking}`)
@@ -207,20 +209,21 @@ export type StatusLineInput = {
   inbound: string
 }
 
-export function statusLeft(input: StatusLineInput): string {
+export function statusLeft(input: StatusLineInput, language: TuiLanguage = "ko"): string {
   const modelRaw = input.model ? ` · ${input.model}${input.reasoning ? `/${input.reasoning}` : ""}` : ""
   return ` ${input.name}${modelRaw}`
 }
 
-export function statusRight(input: StatusLineInput): string {
+export function statusRight(input: StatusLineInput, language: TuiLanguage = "ko"): string {
+  const L = (ko: string, en: string) => tuiText(language, ko, en)
   const phase =
     input.phase === "responding"
-      ? "응답 중"
+      ? L("응답 중", "responding")
       : input.phase === "tool"
-        ? "도구 실행 중"
+        ? L("도구 실행 중", "running tool")
         : input.elapsed >= 2
-          ? "생각 중"
-          : "요청 중"
+          ? L("생각 중", "thinking")
+          : L("요청 중", "requesting")
   const act = input.phase ? `${input.busyFrame} ${phase}${input.elapsed > 0 ? ` ${input.elapsed}s` : ""}` : `○ idle`
   const todoRaw = input.todos && input.todos.total > 0 ? ` · ${input.todos.done}/${input.todos.total} todos` : ""
   return `${act} · ${input.peers} peers · ${input.inbound}${todoRaw} `

@@ -57,6 +57,22 @@ export function configFile(): string {
   return join(dataDir(), "config.json")
 }
 
+/**
+ * Windows에서 붙여넣은 경로를 현재 환경의 경로로 바꾼다.
+ * WSL에서는 `C:\Users\...`를 `/mnt/c/Users/...`로, `\\wsl$\Distro\...`를 `/...`로 옮긴다.
+ */
+export function toLocalPath(raw: string): string {
+  let value = raw.trim()
+  const quoted = /^(['"])(.*)\1$/.exec(value)
+  if (quoted) value = quoted[2] ?? value
+  if (process.platform === "win32") return value
+  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(value)
+  if (drive) return `/mnt/${drive[1]!.toLowerCase()}/${(drive[2] ?? "").replace(/\\/g, "/")}`
+  const unc = /^\\\\wsl(?:\.localhost|\$)\\[^\\]+\\(.*)$/i.exec(value)
+  if (unc) return `/${(unc[1] ?? "").replace(/\\/g, "/")}`
+  return value
+}
+
 /** TUI 테마/키바인드 설정 파일. `CROAKCODE_TUI_CONFIG`로 경로를 바꿀 수 있다. */
 export function tuiFile(): string {
   const explicit = process.env.CROAKCODE_TUI_CONFIG?.trim()

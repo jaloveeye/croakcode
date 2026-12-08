@@ -85,6 +85,9 @@ describe("tui-config 키바인드", () => {
     expect(parseTuiConfig({ agentCycle: false }).agentCycle).toBe(false)
     expect(parseTuiConfig({ keybinds: { agent_cycle: "ctrl+alt+a" } }).keybinds.agent_cycle).toBe("ctrl+alt+a")
     expect(parseTuiConfig({ keybinds: { completion_accept: "none" } }).keybinds.completion_accept).toBe("none")
+    expect(parseTuiConfig({ language: "en" }).language).toBe("en")
+    expect(parseTuiConfig({ language: "korean" }).language).toBe("ko")
+    expect(parseTuiConfig({ language: "de" }).language).toBeUndefined()
   })
 })
 

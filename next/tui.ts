@@ -21,7 +21,7 @@ import {
   type SessionChoiceKind,
 } from "./session"
 import { describeImage, readClipboardImage, type ImageAttachment } from "./image"
-import { dataDir } from "./paths"
+import { dataDir, toLocalPath } from "./paths"
 import { findFiles } from "./scan"
 import {
   DIALOG_ACTIONS,
@@ -38,6 +38,7 @@ import {
   type Theme,
   type TuiConfig,
 } from "./tui-config"
+import { detectTuiLanguage, isTuiLanguage, keybindDescription, tuiText, type TuiLanguage } from "./tui-i18n"
 import { tuiCommandMatch, tuiSlotLines, type LoadedTuiPlugins } from "./tui-plugins"
 import {
   countInstructionFiles,
@@ -84,6 +85,11 @@ const PROMPT_PLACEHOLDERS = [
   "코드베이스의 TODO 하나를 고쳐 줘",
   "이 프로젝트는 어떤 기술 스택을 쓰나?",
   "깨진 테스트를 고쳐 줘",
+]
+const PROMPT_PLACEHOLDERS_EN = [
+  "Fix one TODO in this codebase",
+  "What stack does this project use?",
+  "Fix the failing tests",
 ]
 
 // 256색 팔레트 일부. 색상 코드는 패딩/절단이 끝난 평문 뒤에 감싼다.
@@ -138,8 +144,17 @@ type Dialog = {
   quick?: Record<string, number>
 }
 type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted" | "table" | "tableHeader" | "tableRule"
-type LogRole = "user" | "assistant" | "tool" | "system" | "error"
-type LogLine = { text: string; diff: boolean; prefix?: string; role?: LogRole; tone?: LogTone; lang?: string }
+type LogRole = "user" | "assistant" | "tool" | "system" | "error" | "work" | "workDetail"
+type LogLine = {
+  text: string
+  diff: boolean
+  prefix?: string
+  role?: LogRole
+  tone?: LogTone
+  lang?: string
+  /** 같은 메시지의 이어지는 줄이면 역할 표식을 반복하지 않고 들여쓴다. */
+  continuation?: boolean
+}
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
 type Point = { row: number; col: number }
 type Selection = { start: Point; end: Point }
@@ -330,6 +345,10 @@ export function createTui(
     home: options.launchpad !== false && config.launchpad !== false,
     /** Shift+Tab 자동 승인 모드. 켜면 승인 대화상자 없이 once로 응답한다. */
     autoApprove: options.autoApprove === true,
+    /** UI 언어(메뉴·힌트·상태). 기본은 한국어, tui.json/환경 변수로 바꾼다. */
+    language: detectTuiLanguage(config.language) as TuiLanguage,
+    /** AI 작업 내역(Worked for ...) 접힘/펼침. 기본은 접힘. */
+    workExpanded: false,
     /** 런치패드에 보여 줄 최근 세션. start()에서 비동기로 채운다. */
     recent: [] as DialogItem[],
     /** 런치패드에서 고른 최근 세션(-1이면 선택 없음). */
@@ -366,6 +385,10 @@ export function createTui(
     closed: false,
   }
 
+  /** 현재 언어로 한국어/영어 문구를 고른다. */
+  const L = (ko: string, en: string) => tuiText(state.language, ko, en)
+  const placeholderExamples = () => (state.language === "en" ? PROMPT_PLACEHOLDERS_EN : PROMPT_PLACEHOLDERS)
+
   const write = (s: string) => stdout.write(s)
   const writeClipboard = options.writeClipboard ?? ((text: string) => defaultWriteClipboard(text, write))
   // 하드웨어 커서(=캐럿) 표시 상태. 입력 중에는 깜빡이는 세로 막대를 보여 주고,
@@ -380,9 +403,22 @@ export function createTui(
 
   // 모델 응답의 마크다운 코드 펜스/표 상태. 로그에 들어오는 줄 순서대로 갱신한다.
   const markdown = { code: false, lang: "", table: false }
+  /** 메시지 사이에 한 줄씩 띄운다. 작업 요약과 AI 답변은 한 묶음으로 본다. */
+  const needsMessageGap = (role?: LogRole): boolean => {
+    const previous = state.log.at(-1)
+    if (!previous || !role || (previous.text === "" && !previous.diff)) return false
+    if (role === "user") return previous.role !== "user"
+    if (role === "assistant") {
+      return previous.role !== "assistant" && previous.role !== "work" && previous.role !== "workDetail"
+    }
+    if (role === "work") return previous.role !== "work" && previous.role !== "workDetail"
+    return false
+  }
+
   const addLog = (line: string, diff = false) => {
     // 사용자가 위로 스크롤해 읽는 중이면 보던 줄이 밀리지 않게 앵커를 유지한다.
     let entry: LogLine
+    let gapBefore = false
     if (diff) {
       entry = { text: line, diff }
     } else {
@@ -390,12 +426,16 @@ export function createTui(
       let prefix: string | undefined
       let role: LogRole | undefined
       // 역할 접두사는 프로토콜에서만 쓰고 화면에는 표식(▌ │ · !)만 남긴다.
+      let continuation = false
       for (const [pattern, nextRole, label] of [
         [/^\(나\)\s?/, "assistant", ""],
         [/^\(사용자\)\s?/, "user", ""],
         [/^\(도구\)\s?/, "tool", ""],
         [/^\(시스템\)\s?/, "system", ""],
         [/^\(오류\)\s?/, "error", ""],
+        [/^\(작업 본문\)\s?/, "workDetail", ""],
+        [/^\(작업:\s?/, "work", ""],
+        [/^\(작업\)\s?/, "work", ""],
       ] as Array<[RegExp, LogRole, string]>) {
         const match = pattern.exec(text)
         if (!match) continue
@@ -404,6 +444,7 @@ export function createTui(
         role = nextRole
         break
       }
+      if (role === "work") text = text.replace(/\)\s*$/, "")
       if (role === "user" || role === "assistant") {
         state.home = false
         state.recentSel = -1
@@ -413,6 +454,7 @@ export function createTui(
       if (!role && !diff && previous?.role && previous.role !== "system" && !previous.diff) {
         role = previous.role
         prefix = previous.prefix
+        continuation = true
       }
       const fence = /^\s*```+\s*([\w+#.-]*)/.exec(text)
       let tone: LogTone = "text"
@@ -445,14 +487,19 @@ export function createTui(
           tone = "muted"
         }
       }
-      entry = { text, diff, prefix, role, tone, lang }
+      entry = { text, diff, prefix, role, tone, lang, continuation }
+      if (!continuation && needsMessageGap(role)) {
+        state.log.push({ text: "", diff: false })
+        gapBefore = true
+      }
     }
     state.log.push(entry)
     // 위로 스크롤해 읽는 중이면 새 줄이 들어와도 보던 내용이 밀리지 않게
     // 표시 줄 수만큼 앵커를 내린다. 긴 줄은 여러 표시 줄로 감싸지므로
     // 1이 아니라 실제로 늘어난 줄 수를 더해야 한다.
-    if (state.logScroll > 0) {
+    if (state.logScroll > 0 && (state.workExpanded || entry.role !== "workDetail")) {
       const sideWidth = state.sidebar ? sidebarColumns(state.width, isSpacious()) : 0
+      if (gapBefore) state.logScroll += 1
       state.logScroll += wrapLogLine(entry, Math.max(1, state.width - sideWidth)).length
     }
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
@@ -465,7 +512,7 @@ export function createTui(
       const binding = keybinds[entry.action]
       if (!binding || binding.trim().toLowerCase() === "none") continue
       if (entry.action === "agent_cycle" && !agentCycle) continue
-      lines.push(`${binding.padEnd(18)} ${entry.description}`)
+      lines.push(`${binding.padEnd(18)} ${keybindDescription(state.language, entry.action, entry.description)}`)
     }
     return lines
   }
@@ -498,7 +545,7 @@ export function createTui(
       lines.push({ text: "Plugins", bold: true })
       for (const line of pluginLines) lines.push({ text: line, muted: true })
     }
-    for (const row of sidebarSections(s)) lines.push({ text: row.text, bold: row.header, muted: row.muted })
+    for (const row of sidebarSections(s, state.language)) lines.push({ text: row.text, bold: row.header, muted: row.muted })
     lines.push({ text: "" })
     lines.push({ text: sidebarFooter(VERSION), muted: true })
     return lines
@@ -539,7 +586,9 @@ export function createTui(
       state.slash ? [state.slash.query, state.slash.items.length, state.slash.selected] : null,
       state.mention ? [state.mention.start, state.mention.query, state.mention.items.length, state.mention.selected] : null,
       state.loginCode ? 1 : 0,
+      state.language,
       state.autoApprove ? 1 : 0,
+      state.workExpanded ? 1 : 0,
       state.notice ? [state.notice.text, state.notice.tone] : null,
       state.notices.length,
       state.selection
@@ -570,9 +619,9 @@ export function createTui(
       .map((item) => ({ ...item, label: truncate(item.label, 28) }))
   const launchpadLines = (width: number): string[] => {
     const s = state.status
-    const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : "기본 모델"
-    const agent = s.agent ?? "기본 에이전트"
-    const session = s.sessionId ?? "시작 중"
+    const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : L("기본 모델", "default model")
+    const agent = s.agent ?? L("기본 에이전트", "default agent")
+    const session = s.sessionId ?? L("시작 중", "starting")
     const cwd = shortenPath(s.cwd || process.cwd(), homedir())
     const recent = launchpadRecent()
     if (!isSpacious()) {
@@ -592,25 +641,25 @@ export function createTui(
         logo.push(" croakcode")
       }
       const lines = [
-        ` 모델 ${model} · 에이전트 ${agent}`,
-        ` 세션 ${session}`,
-        ` 작업 ${cwd}`,
-        ` 최근 ${recent.length > 0 ? recent.map((item) => item.label).join(" · ") : "없음 — /sessions"}`,
-        " ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송",
+        ` ${L("모델", "Model")} ${model} · ${L("에이전트", "Agent")} ${agent}`,
+        ` ${L("세션", "Session")} ${session}`,
+        ` ${L("작업", "Workdir")} ${cwd}`,
+        ` ${L("최근", "Recent")} ${recent.length > 0 ? recent.map((item) => item.label).join(" · ") : L("없음 — /sessions", "none — /sessions")}`,
+        L(" ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송", " ? keys · / commands · @ files · ! shell · Enter send"),
       ]
       return [...logo, ...lines.map((line) => truncate(line, width))]
     }
     // 기존 croakcode 홈 화면처럼 초록 개구리 옆에 라벨 카드를 두고,
     // 아래에 지시문 힌트와 디렉터리·브랜치·버전을 상태줄 위에 둔다.
     const t = state.theme
-    const card = launchpadCard({ model, agent, cwd, session })
+    const card = launchpadCard({ model, agent, cwd, session }, state.language)
     const cardWidth = Math.max(...card.rows.map((row) => displayWidth(row.label) + displayWidth(row.value) + 2))
     const offset = Math.max(0, Math.floor((width - (11 + cardWidth)) / 2))
     const lines: string[] = renderLaunchpadHeader(card, state.color, t, offset)
     const center = (text: string) => " ".repeat(Math.max(0, Math.floor((width - displayWidth(text)) / 2))) + text
     if (recent.length > 0) {
       lines.push("")
-      lines.push(paint(t.title, center("최근"), BOLD))
+      lines.push(paint(t.title, center(L("최근", "Recent")), BOLD))
       for (const [index, item] of recent.entries()) {
         const selected = state.recentSel === index
         const body = center(`${selected ? "❯" : "›"} ${item.label}`)
@@ -618,8 +667,11 @@ export function createTui(
       }
     }
     const instructions = countInstructionFiles(s.cwd || process.cwd(), homedir())
-    const baseHint = instructions > 0 ? `지시문 ${instructions}개 적용 · /help 도움말` : "/help 도움말 · @ 파일 · ! 셸 · ? 단축키"
-    const hint = recent.length > 0 ? `↑/↓ 최근 세션 · Enter 이어가기 · ${baseHint}` : baseHint
+    const baseHint =
+      instructions > 0
+        ? L(`지시문 ${instructions}개 적용 · /help 도움말`, `${instructions} instruction files · /help`)
+        : L("/help 도움말 · @ 파일 · ! 셸 · ? 단축키", "/help · @ files · ! shell · ? keys")
+    const hint = recent.length > 0 ? L(`↑/↓ 최근 세션 · Enter 이어가기 · ${baseHint}`, `↑/↓ recent sessions · Enter resume · ${baseHint}`) : baseHint
     lines.push("")
     lines.push(state.color ? `${DIM}${center(hint)}${RESET}` : center(hint))
     return lines.map((line) => truncate(line, width))
@@ -681,28 +733,33 @@ export function createTui(
     let content: string
     let col: number
     if (isSpacious()) {
-      // 박스 상단 테두리(rows[height-3])·내용(rows[height-2])·힌트(rows[height-1])에서
-      // 내용 줄의 화면 행(1-based)은 height-1 이다.
-      row = height - 1
-      const border = state.color ? DIM : ""
-      const off = state.color ? RESET : ""
-      const boxWidth = Math.max(4, mainWidth - 2)
-      const empty = state.input === ""
-      const innerWidth = Math.max(0, boxWidth - 3)
-      if (empty) {
-        const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
-        const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
-        const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
-        const hint = renderInputText(hintText, innerWidth, state.color)
-        const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - hint.disp))
-        content = `${border}│${off} ${hint.styled}${hintPad}${border}│${off}`
-        // 텍스트 앞 2칸(`│ `) + 커서 0칸 + 1 = 3열(placeholder 첫 글자 위).
-        col = 2 + 1
+      // croakcode 입력창: 왼쪽 세로선 + 배경, 그 아래 메타 줄, 마지막 힌트 줄.
+      // 내용 줄은 rows[height-3](1-based height-2)이다.
+      row = height - 2
+      const t = state.theme
+      const border = state.color ? `${FG(t.prompt)}┃${RESET}` : "┃"
+      const bodyWidth = Math.max(0, mainWidth - 2)
+      if (state.input === "") {
+        const example = placeholderExamples()[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
+        const fits = displayWidth(example) <= Math.max(0, bodyWidth - 1)
+        const hintText = state.loginCode
+          ? L("브라우저에 표시된 확인 코드", "Code shown in the browser")
+          : s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits
+            ? example
+            : L("메시지를 입력하세요", "Type a message")
+        const text = truncate(hintText, bodyWidth)
+        const filler = " ".repeat(Math.max(0, bodyWidth - displayWidth(text)))
+        content = state.color
+          ? `${border}${BG(t.inputBg)}${FG(t.barText)}${DIM} ${text}${filler}${RESET}`
+          : `${border} ${text}${filler}`
+        col = 3
       } else {
-        const inner = renderInputText(state.input, innerWidth, false)
-        const filler = " ".repeat(Math.max(0, boxWidth - 2 - inner.disp))
-        content = `${border}│${off} ${inner.styled}${filler}${border}│${off}`
-        col = 2 + displayWidth(state.input.slice(0, state.cursor)) + 1
+        const inner = renderInputText(state.input, bodyWidth, false)
+        const filler = " ".repeat(Math.max(0, bodyWidth - inner.disp))
+        content = state.color
+          ? `${border}${BG(t.inputBg)}${FG(t.barName)} ${inner.styled}${filler}${RESET}`
+          : `${border} ${inner.styled}${filler}`
+        col = 3 + displayWidth(state.input.slice(0, state.cursor))
       }
       if (state.sidebar) {
         const lines = sidebarLines()
@@ -728,6 +785,63 @@ export function createTui(
     return { row, content, col: Math.min(width, sideWidth + col) }
   }
 
+  const clockText = () => {
+    const now = new Date()
+    return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`
+  }
+
+  const activityText = () => {
+    const s = state.status
+    if (s.activity !== "busy") return "○ idle"
+    const phase =
+      s.phase === "tool"
+        ? L("도구 실행 중", "running tool")
+        : s.phase === "responding"
+          ? L("응답 중", "responding")
+          : L("요청 중", "requesting")
+    return `● ${phase}`
+  }
+
+  /** 입력창 아래 메타 줄: 에이전트 · 모델/추론강도, 오른쪽에 현재 시각 · 상태. */
+  const inputMetaMain = (): string => {
+    const { width } = state
+    const sideWidth = state.sidebar ? sidebarColumns(width, isSpacious()) : 0
+    const mainWidth = Math.max(1, width - sideWidth)
+    const t = state.theme
+    const bodyWidth = Math.max(0, mainWidth - 2)
+    const border = state.color ? `${FG(t.prompt)}┃${RESET}` : "┃"
+    const s = state.status
+    const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : L("기본 모델", "default model")
+    const left = state.loginCode ? L("로그인 코드", "Login code") : `${s.agent ?? L("기본 에이전트", "default agent")} · ${model}`
+    const right = `${clockText()} · ${activityText()}`
+    // 좁아져도 오른쪽 시각·상태는 남기고, 왼쪽 에이전트/모델을 먼저 줄인다.
+    const rightWidth = displayWidth(right)
+    let text: string
+    if (rightWidth >= bodyWidth) {
+      text = truncate(right, bodyWidth)
+    } else {
+      const leftRoom = Math.max(0, bodyWidth - rightWidth - 1)
+      const leftText = leftRoom > 0 ? truncate(left, leftRoom) : ""
+      text = `${leftText}${" ".repeat(Math.max(0, leftRoom - displayWidth(leftText)))} ${right}`
+    }
+    return state.color
+      ? `${border}${BG(t.inputBg)}${FG(t.barText)}${DIM} ${truncate(text, bodyWidth)}${RESET}`
+      : `${border} ${text}`
+  }
+
+  const inputMetaLine = (): { row: number; content: string } | null => {
+    if (!isSpacious()) return null
+    const row = state.height - 1
+    let content = inputMetaMain()
+    if (state.sidebar) {
+      const sideWidth = sidebarColumns(state.width, isSpacious())
+      const lines = sidebarLines()
+      const side = lines[state.sidebarScroll + row - 1]
+      content = composeSidebar(side, content, sideWidth)
+    }
+    return { row, content }
+  }
+
   const draw = (options: { statusOnly?: boolean; inputOnly?: boolean } = {}) => {
     if (state.closed || state.suspended) return
     const { width, height } = state
@@ -741,16 +855,16 @@ export function createTui(
     // 기존 croakcode 하단 배치: 왼쪽은 디렉터리(+브랜치), 오른쪽은 버전·상태.
     const footer = legacyFooter()
     // 왼쪽은 세션 이름(+모델), 오른쪽 끝에 디렉터리(:브랜치)·버전을 둔다.
-    let left = statusLeft(footer)
+    let left = statusLeft(footer, state.language)
     const where = directoryLabel(s.cwd || process.cwd(), homedir(), readGitBranch(s.cwd || process.cwd()))
     // 오른쪽은 `상태 · 디렉터리 · 버전`. 좁은 터미널에서는 디렉터리와 왼쪽 모델 정보를
     // 먼저 버려 세션 이름·상태·버전이 남게 한다.
     const auto = state.autoApprove ? "· auto " : ""
-    let right = ` ${statusRight(footer)}${auto}· ${where} ${VERSION} `
+    let right = ` ${statusRight(footer, state.language)}${auto}· ${where} ${VERSION} `
     const fits = () => displayWidth(left) + displayWidth(right) <= width
-    if (!fits()) right = ` ${statusRight(footer)}${auto}${VERSION} `
+    if (!fits()) right = ` ${statusRight(footer, state.language)}${auto}${VERSION} `
     if (!fits()) {
-      right = ` ${statusRight(footer)}${auto}`
+      right = ` ${statusRight(footer, state.language)}${auto}`
       if (!fits()) left = footer.model ? ` ${s.name}` : left
       if (!fits()) left = left.slice(0, Math.max(0, width - displayWidth(right) - 1))
     }
@@ -766,20 +880,25 @@ export function createTui(
         write(`${HOME}${CLEAR_LINE}${rows[0]}`)
         return
       }
-      const inputRow = height - 1
+      const inputRow = isSpacious() ? height - 2 : height - 1
       const before = state.input.slice(0, state.cursor)
       const base = 2 // `│ `(여유)·`> `(밀도) 모두 입력 텍스트 앞 2칸
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
+      const meta = inputMetaLine()
       // setCursor 를 위치 이동보다 먼저 써야 마지막 시퀀스가 커서 위치가 된다.
       setCursor(true)
-      write(`${HOME}${CLEAR_LINE}${rows[0]}${ESC}${inputRow};${col}H`)
+      write(`${HOME}${CLEAR_LINE}${rows[0]}`)
+      if (meta) write(`${ESC}${meta.row};1H${CLEAR_LINE}${meta.content}`)
+      write(`${ESC}${inputRow};${col}H`)
       return
     }
     if (options.inputOnly) {
       // 커서를 1;1로 옮기지 않고 입력 줄만 다시 그린다. 한글 IME 조합 글자가
       // 상태줄에 잠깐 나타나던 현상을 막는다.
       const line = inputLine()
+      const meta = inputMetaLine()
       setCursor(true)
+      if (meta) write(`${ESC}${meta.row};1H${CLEAR_LINE}${meta.content}`)
       write(`${ESC}${line.row};1H${CLEAR_LINE}${line.content}${ESC}${line.row};${line.col}H`)
       return
     }
@@ -788,13 +907,13 @@ export function createTui(
       const lines = whichKeyLines()
       const bodyHeight = height - 3
       state.whichKey.scroll = clamp(state.whichKey.scroll, 0, Math.max(0, lines.length - bodyHeight))
-      const title = truncate(" which-key — 키바인드", width)
+      const title = truncate(L(" which-key — 키바인드", " which-key — keybinds"), width)
       rows.push(state.color ? `${BOLD}${FG(state.theme.title)}${title}${RESET}` : `${BOLD}${title}${RESET}`)
       for (let i = 0; i < bodyHeight; i++) {
         rows.push(renderLine(lines[state.whichKey.scroll + i] ?? "", width, state.color, false, state.theme))
       }
       rows.push(
-        `${DIM}${truncate(` ${keybinds.which_key_toggle} 닫기 · ↑/↓ j/k · PgUp/PgDn 스크롤`, width)}${RESET}`,
+        `${DIM}${truncate(L(` ${keybinds.which_key_toggle} 닫기 · ↑/↓ j/k · PgUp/PgDn 스크롤`, ` ${keybinds.which_key_toggle} close · ↑/↓ j/k · PgUp/PgDn scroll`), width)}${RESET}`,
       )
     } else if (state.dialog) {
       const dialog = state.dialog
@@ -817,7 +936,7 @@ export function createTui(
         const text = truncate(` ${selected ? ">" : " "} ${mark} ${item.label}${description}`, width)
         rows.push(state.color && selected ? `${REVERSE}${text}${RESET}` : text)
       }
-      rows.push(`${DIM}${truncate(" ↑/↓·j/k 이동 · Enter 선택 · q/esc 닫기", width)}${RESET}`)
+      rows.push(`${DIM}${truncate(L(" ↑/↓·j/k 이동 · Enter 선택 · q/esc 닫기", " ↑/↓·j/k move · Enter select · q/esc close"), width)}${RESET}`)
     } else if (state.viewer) {
       const v = state.viewer
       const bodyHeight = height - 3
@@ -827,7 +946,7 @@ export function createTui(
       for (let i = 0; i < bodyHeight; i++) {
         rows.push(renderLine(v.lines[v.scroll + i] ?? "", width, state.color, v.diff, state.theme))
       }
-      rows.push(`${DIM}${truncate(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", width)}${RESET}`)
+      rows.push(`${DIM}${truncate(L(" j/k 스크롤 · PgUp/PgDn · q/esc 닫기", " j/k scroll · PgUp/PgDn · q/esc close"), width)}${RESET}`)
     } else {
       const mentionRows = state.mention?.items.length ?? 0
       const slashRows = state.slash?.items.length ?? 0
@@ -852,12 +971,16 @@ export function createTui(
       } else {
         // 로그를 현재 본문 폭에 맞춰 감싼 뒤 화면에 보이는 줄만 그린다. 매 프레임
         // 다시 계산하므로 터미널 폭이 바뀌어도 곧바로 재배치된다.
-        const wrapped = state.log.flatMap((line) => wrapLogLine(line, mainWidth))
-        const maxScroll = Math.max(0, wrapped.length - bodyHeight)
+        const wrapped = state.log
+          .filter((line) => state.workExpanded || line.role !== "workDetail")
+          .flatMap((line) => wrapLogLine(line, mainWidth))
+        // 대화 본문 위아래에 한 줄씩 여백을 둔다.
+        const padded = [{ text: "", diff: false }, ...wrapped, { text: "", diff: false }]
+        const maxScroll = Math.max(0, padded.length - bodyHeight)
         state.logScroll = clamp(state.logScroll, 0, maxScroll)
-        const end = wrapped.length - state.logScroll
+        const end = padded.length - state.logScroll
         const start = Math.max(0, end - bodyHeight)
-        const visible = wrapped.slice(start, end)
+        const visible = padded.slice(start, end)
         for (let i = 0; i < bodyHeight; i++) {
           const line = visible[i]
           rows.push(
@@ -871,6 +994,8 @@ export function createTui(
               line?.tone,
               line?.lang,
               line?.role,
+              line?.continuation ?? false,
+              state.workExpanded,
             ),
           )
         }
@@ -894,35 +1019,35 @@ export function createTui(
         }
       }
       if (isSpacious()) {
-        // 여유 레이아웃에서는 입력을 테두리 박스로 감싼다. 상·하 테두리와
-        // 한 줄짜리 입력 본문을 쌓아 스크롤 힌트 앞에 둔다.
-        const border = state.color ? DIM : ""
-        const off = state.color ? RESET : ""
-        const boxWidth = Math.max(4, mainWidth - 2)
-        const empty = state.input === ""
-        // 기존 croakcode 입력 박스의 제목은 대문자 한 단어다.
-        const label = state.loginCode ? "─ 로그인 코드 " : "─ 입력 "
-        const top = `╭${label}${"─".repeat(Math.max(0, boxWidth - displayWidth(label)))}╮`
-        // 두 칸 테두리가 들어간 80칸 터미널에서 마지막 글자까지 보이도록 폭을 줄여 잡는다.
-        const innerWidth = Math.max(0, boxWidth - 3)
-        rows.push(`${border}${truncate(top, mainWidth)}${off}`)
-        if (empty) {
-          const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
-          const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
+        // 기존 croakcode 입력창: 왼쪽 세로선 + 배경색, 입력 내용 아래 메타 줄.
+        const t = state.theme
+        const bodyWidth = Math.max(0, mainWidth - 2)
+        const border = state.color ? `${FG(t.prompt)}┃${RESET}` : "┃"
+        if (state.input === "") {
+          const example = placeholderExamples()[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
+          const fits = displayWidth(example) <= Math.max(0, bodyWidth - 1)
           const hintText = state.loginCode
-            ? "브라우저에 표시된 확인 코드"
+            ? L("브라우저에 표시된 확인 코드", "Code shown in the browser")
             : s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits
               ? example
-              : "메시지를 입력하세요"
-          const hint = renderInputText(hintText, innerWidth, state.color)
-          const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - hint.disp))
-          rows.push(`${border}│${off} ${hint.styled}${hintPad}${border}│${off}`)
+              : L("메시지를 입력하세요", "Type a message")
+          const text = truncate(hintText, bodyWidth)
+          const filler = " ".repeat(Math.max(0, bodyWidth - displayWidth(text)))
+          rows.push(
+            state.color
+              ? `${border}${BG(t.inputBg)}${FG(t.barText)}${DIM} ${text}${filler}${RESET}`
+              : `${border} ${text}${filler}`,
+          )
         } else {
-          const inner = renderInputText(state.input, innerWidth, false)
-          const filler = " ".repeat(Math.max(0, boxWidth - 2 - inner.disp))
-          rows.push(`${border}│${off} ${inner.styled}${filler}${border}│${off}`)
+          const inner = renderInputText(state.input, bodyWidth, false)
+          const filler = " ".repeat(Math.max(0, bodyWidth - inner.disp))
+          rows.push(
+            state.color
+              ? `${border}${BG(t.inputBg)}${FG(t.barName)} ${inner.styled}${filler}${RESET}`
+              : `${border} ${inner.styled}${filler}`,
+          )
         }
-        // 힌트 줄은 입력 박스의 하단 테두리로 그린다.
+        rows.push(inputMetaMain())
       } else {
         const promptText = "> "
         const room = Math.max(0, mainWidth - displayWidth(promptText))
@@ -931,30 +1056,36 @@ export function createTui(
         rows.push(`${prompt}${input.styled}`)
       }
       const attached = state.session?.attachments().length ?? 0
-      const attachRaw = attached > 0 ? ` · 대기 ${attached}` : ""
-      const scrollHint = state.logScroll > 0 ? `↓ 새 메시지 ${state.logScroll} · End 최신 · ` : ""
+      const attachRaw = attached > 0 ? L(` · 대기 ${attached}`, ` · ${attached} pending`) : ""
+      const scrollHint =
+        state.logScroll > 0
+          ? L(`↓ 새 메시지 ${state.logScroll} · End 최신 · `, `↓ ${state.logScroll} new · End latest · `)
+          : ""
       const baseHint = state.loginCode
-        ? "확인 코드 입력 · Enter 로그인 · Esc 취소"
+        ? L("확인 코드 입력 · Enter 로그인 · Esc 취소", "Enter code · Enter login · Esc cancel")
         : state.slash
-          ? "↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기"
+          ? L("↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기", "↑/↓ select · Tab fill · Enter run · Esc close")
           : state.mention
-            ? "↑/↓ 선택 · Tab 삽입 · Esc 닫기"
+            ? L("↑/↓ 선택 · Tab 삽입 · Esc 닫기", "↑/↓ select · Tab insert · Esc close")
             : s.activity === "busy"
-              ? `Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`
-              : `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`
+              ? L(`Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`, `Esc abort · /help · PgUp/PgDn scroll${attachRaw}`)
+              : L(`Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`, `Enter send${attachRaw} · / commands · @ files · ? keys · PgUp/PgDn`)
       // 시스템 안내가 있으면 입력줄 힌트 자리에 잠깐 보여 준다. 대화 로그에는
       // 넣지 않으므로 사용자가 놓치지 않도록 오류는 눈에 띄는 색을 쓴다.
       const noticeText = state.notice ? `${state.notice.tone === "error" ? "!" : "·"} ${state.notice.text}` : ""
       const hintText = truncate(` ${noticeText || `${scrollHint}${baseHint}`}`, mainWidth)
       if (isSpacious()) {
-        // 입력 박스 상단·입력 줄과 같은 테두리 폭(boxWidth)으로 닫는다.
-        const border = state.color ? DIM : ""
-        const off = state.color ? RESET : ""
-        const boxWidth = Math.max(4, mainWidth - 2)
-        const label = truncate(`─ ${noticeText || baseHint}`, boxWidth)
-        const noticeStyle = state.notice?.tone === "error" && state.color ? `${FG(state.theme.busy)}${BOLD}` : border
-        const fill = "─".repeat(Math.max(0, boxWidth - displayWidth(label)))
-        rows.push(`${border}╰${off}${noticeStyle}${label}${fill}${border}╯${off}`)
+        // croakcode 입력창 아래 힌트 줄. 왼쪽 세로선을 닫고 남는 폭은 배경 블록으로 채운다.
+        const t = state.theme
+        const border = state.color ? `${FG(t.prompt)}╹${RESET}` : "╹"
+        const hint = truncate(` ${noticeText || `${scrollHint}${baseHint}`}`, Math.max(1, mainWidth - 1))
+        const fill = "▀".repeat(Math.max(0, mainWidth - 1 - displayWidth(hint)))
+        const style = state.notice?.tone === "error" && state.color ? `${FG(t.busy)}${BOLD}` : DIM
+        rows.push(
+          state.color
+            ? `${border}${style}${hint}${RESET}${FG(t.inputBg)}${fill}${RESET}`
+            : `${border}${hint}${fill}`,
+        )
       } else {
         const style = state.notice?.tone === "error" && state.color ? `${FG(state.theme.busy)}${BOLD}` : DIM
         rows.push(state.color ? `${style}${hintText}${RESET}` : hintText)
@@ -988,11 +1119,8 @@ export function createTui(
     const frame = visibleRows.map((row) => `${CLEAR_LINE}${row}`).join("\r\n")
     write(`${HOME}${CLEAR}${frame}`)
     if (!state.viewer && !state.whichKey && !state.dialog) {
-      // 여유 레이아웃은 입력이 상단 테두리(height-3)·입력 줄(height-2)·
-      // 힌트(height-1) 세 줄이라 커서를 입력 줄로 올린다.
-      // 입력 내용 줄의 화면 행은 두 레이아웃 모두 height-1 이다(여유 레이아웃은
-      // 그 위가 박스 상단 테두리, 그 아래가 힌트/하단 테두리).
-      const inputRow = height - 1
+      // 여유 레이아웃은 입력 내용·메타·힌트 세 줄이라 커서를 내용 줄(height-2)로 올린다.
+      const inputRow = isSpacious() ? height - 2 : height - 1
       const before = state.input.slice(0, state.cursor)
       const base = 2 // `│ `(여유)·`> `(밀도) 모두 입력 텍스트 앞 2칸
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
@@ -1006,6 +1134,13 @@ export function createTui(
       write(`${ESC}${height};1H`)
     }
   }
+
+  // 입력창 메타 줄의 현재 시각을 주기적으로 갱신한다(대화상자/뷰어 위에는 그리지 않음).
+  const clockTimer = setInterval(() => {
+    if (state.closed || state.suspended || state.viewer || state.whichKey || state.dialog) return
+    schedule({ inputOnly: true })
+  }, 15_000)
+  clockTimer.unref?.()
 
   let frame: ReturnType<typeof setTimeout> | null = null
   // 다음 프레임 예약. 상태줄만 바뀌면(statusOnly) 그 줄만, 입력만 바뀌면(inputOnly)
@@ -1184,54 +1319,54 @@ export function createTui(
     approvalActive = true
     const { request } = current
     const items: DialogItem[] = [
-      { label: "한 번 허용 (y)", value: "once", description: "이번 호출만 실행" },
+      { label: L("한 번 허용 (y)", "Allow once (y)"), value: "once", description: L("이번 호출만 실행", "Run this call only") },
     ]
     const quick: Record<string, number> = { y: 0 }
     if (request.allowAlways !== false) {
       quick.a = items.length
-      items.push({ label: "이 세션에서 항상 허용 (a)", value: "always", description: "같은 요청은 다시 묻지 않음" })
+      items.push({ label: L("이 세션에서 항상 허용 (a)", "Always allow in this session (a)"), value: "always", description: L("같은 요청은 다시 묻지 않음", "Do not ask again for this request") })
       if (request.rule) {
         quick.p = items.length
         items.push({
-          label: "이 프로젝트에서 항상 허용 (p)",
+          label: L("이 프로젝트에서 항상 허용 (p)", "Always allow in this project (p)"),
           value: "always-project",
-          description: "이 프로젝트의 다음 세션에도 적용되는 규칙으로 저장",
+          description: L("이 프로젝트의 다음 세션에도 적용되는 규칙으로 저장", "Save a rule for future sessions in this project"),
         })
         if (request.workspace) {
           quick.w = items.length
           items.push({
-            label: "이 워크스페이스에서만 항상 허용 (w)",
+            label: L("이 워크스페이스에서만 항상 허용 (w)", "Always allow in this workspace (w)"),
             value: "always-workspace",
-            description: `${request.workspace.name} 워크스페이스에만 적용되는 규칙으로 저장`,
+            description: L(`${request.workspace.name} 워크스페이스에만 적용되는 규칙으로 저장`, `Save a rule only for the ${request.workspace.name} workspace`),
           })
         }
         quick.g = items.length
         items.push({
-          label: "모든 프로젝트에서 항상 허용 (g)",
+          label: L("모든 프로젝트에서 항상 허용 (g)", "Always allow in all projects (g)"),
           value: "always-global",
-          description: "모든 프로젝트에 적용되는 전역 승인 규칙으로 저장",
+          description: L("모든 프로젝트에 적용되는 전역 승인 규칙으로 저장", "Save a global approval rule"),
         })
         items.push({
-          label: "이 프로젝트에서 항상 거부",
+          label: L("이 프로젝트에서 항상 거부", "Always deny in this project"),
           value: "always-deny-project",
-          description: "이 프로젝트의 다음 세션에도 적용되는 거부 규칙으로 저장",
+          description: L("이 프로젝트의 다음 세션에도 적용되는 거부 규칙으로 저장", "Save a deny rule for future sessions in this project"),
         })
         if (request.workspace) {
           items.push({
-            label: "이 워크스페이스에서 항상 거부",
+            label: L("이 워크스페이스에서 항상 거부", "Always deny in this workspace"),
             value: "always-deny-workspace",
-            description: `${request.workspace.name} 워크스페이스에만 적용되는 거부 규칙으로 저장`,
+            description: L(`${request.workspace.name} 워크스페이스에만 적용되는 거부 규칙으로 저장`, `Save a deny rule only for the ${request.workspace.name} workspace`),
           })
         }
         items.push({
-          label: "모든 프로젝트에서 항상 거부",
+          label: L("모든 프로젝트에서 항상 거부", "Always deny in all projects"),
           value: "always-deny-global",
-          description: "모든 프로젝트에 적용되는 전역 거부 규칙으로 저장",
+          description: L("모든 프로젝트에 적용되는 전역 거부 규칙으로 저장", "Save a global deny rule"),
         })
       }
     }
     quick.n = items.length
-    items.push({ label: "거부 (n)", value: "deny", description: "실행하지 않음" })
+    items.push({ label: L("거부 (n)", "Deny (n)"), value: "deny", description: L("실행하지 않음", "Do not run") })
     openDialog(
       request.title,
       items,
@@ -1289,10 +1424,14 @@ export function createTui(
       }
       for (const item of approvalQueue.splice(0)) item.resolve("once")
     }
-    notice(value ? "자동 승인 켜짐 · 도구를 확인 없이 실행한다" : "자동 승인 꺼짐 · 도구 실행 전에 확인한다")
+    notice(value ? L("자동 승인 켜짐 · 도구를 확인 없이 실행한다", "Auto-approve enabled · tools run without prompts") : L("자동 승인 꺼짐 · 도구 실행 전에 확인한다", "Auto-approve disabled · tools ask before running"))
     schedule()
   }
   const toggleAutoApprove = () => setAutoApprove(!state.autoApprove)
+  const toggleWork = () => {
+    state.workExpanded = !state.workExpanded
+    schedule()
+  }
 
   const showChoices = async (
     kind: SessionChoiceKind,
@@ -1323,7 +1462,7 @@ export function createTui(
 
   const openThemeDialog = () => {
     openDialog(
-      "테마",
+      L("테마", "Theme"),
       themeNames(config.themes).map((name) => ({
         label: name,
         value: name,
@@ -1376,7 +1515,7 @@ export function createTui(
       })),
     ]
     openDialog(
-      "상태",
+      L("상태", "Status"),
       items.map((item) => ({
         label: `${item.label}: ${item.value}`,
         value: item.value,
@@ -1386,53 +1525,55 @@ export function createTui(
     )
   }
 
-  const PALETTE: Array<{ name: string; summary: string }> = [
-    { name: "model", summary: "모델과 추론 수준을 고른다" },
-    { name: "agents", summary: "에이전트 역할을 고른다" },
-    { name: "skills", summary: "스킬 목록을 보고 실행한다" },
-    { name: "mcp", summary: "MCP 서버를 다시 연결한다" },
-    { name: "providers", summary: "공급자와 로그인 상태를 본다" },
-    { name: "sessions", summary: "저장된 세션을 연다" },
-    { name: "tasks", summary: "위임 태스크와 백그라운드 결과를 본다" },
-    { name: "croak", summary: "다른 세션에 질문을 보내고 답변을 모은다" },
-    { name: "status", summary: "세션 상태를 본다" },
-    { name: "theme", summary: "이 세션의 색상 테마를 고른다" },
-    { name: "help", summary: "전체 명령을 본다" },
-    { name: "commands", summary: "사용자 명령·스킬·MCP 프롬프트를 본다" },
-    { name: "todos", summary: "세션 할 일 목록을 본다" },
-    { name: "timeline", summary: "메시지 타임라인을 본다" },
-    { name: "revert", summary: "메시지 단위로 대화를 되돌린다" },
-    { name: "copy", summary: "마지막 assistant 메시지나 전체 트랜스크립트를 복사한다" },
-    { name: "compact", summary: "이전 대화를 요약해 줄인다" },
-    { name: "context", summary: "컨텍스트 한도와 사용률을 본다" },
-    { name: "undo", summary: "마지막 턴을 되돌린다" },
-    { name: "redo", summary: "되돌린 턴을 복구한다" },
-    { name: "fork", summary: "현재 세션을 복제해 새 세션으로 이어간다" },
-    { name: "thinking", summary: "모델 사고 본문을 펼치거나 접는다" },
-    { name: "logs", summary: "시스템 안내와 플러그인 오류를 본다" },
-    { name: "plugins", summary: "로드한 플러그인과 도구를 본다" },
-    { name: "whoami", summary: "로그인 사용자를 본다" },
-    { name: "login", summary: "croak-gate에 로그인한다" },
-    { name: "logout", summary: "로그인 세션을 지운다" },
-    { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
-    { name: "auto", summary: "도구 자동 승인을 켜고 끈다" },
-    { name: "permissions", summary: "저장된 승인 규칙을 지우거나 deny 규칙을 추가한다" },
-    { name: "projects", summary: "프로젝트를 고르고 그 작업 디렉터리에서 새 세션을 연다" },
-    { name: "workspaces", summary: "현재 프로젝트의 워크스페이스를 관리한다" },
-    { name: "share", summary: "세션 공유를 요청한다" },
-    { name: "unshare", summary: "세션 공유를 해제한다" },
+  // 언어를 바꾼 뒤에도 메뉴가 즉시 새 언어로 나오도록 매번 만든다.
+  const paletteItems = (): Array<{ name: string; summary: string }> => [
+    { name: "model", summary: L("모델과 추론 수준을 고른다", "Choose model and reasoning level") },
+    { name: "agents", summary: L("에이전트 역할을 고른다", "Choose an agent role") },
+    { name: "skills", summary: L("스킬 목록을 보고 실행한다", "Browse and run skills") },
+    { name: "mcp", summary: L("MCP 서버를 다시 연결한다", "Reconnect MCP servers") },
+    { name: "providers", summary: L("공급자와 로그인 상태를 본다", "Show providers and login state") },
+    { name: "sessions", summary: L("저장된 세션을 연다", "Open a saved session") },
+    { name: "tasks", summary: L("위임 태스크와 백그라운드 결과를 본다", "View delegated tasks and background results") },
+    { name: "croak", summary: L("다른 세션에 질문을 보내고 답변을 모은다", "Ask other sessions and collect answers") },
+    { name: "status", summary: L("세션 상태를 본다", "Show session status") },
+    { name: "theme", summary: L("이 세션의 색상 테마를 고른다", "Choose the color theme") },
+    { name: "help", summary: L("전체 명령을 본다", "Show all commands") },
+    { name: "commands", summary: L("사용자 명령·스킬·MCP 프롬프트를 본다", "Browse user commands, skills and MCP prompts") },
+    { name: "todos", summary: L("세션 할 일 목록을 본다", "Show the todo list") },
+    { name: "timeline", summary: L("메시지 타임라인을 본다", "Show the message timeline") },
+    { name: "revert", summary: L("메시지 단위로 대화를 되돌린다", "Revert the conversation by message") },
+    { name: "copy", summary: L("마지막 assistant 메시지나 전체 트랜스크립트를 복사한다", "Copy the last assistant message or transcript") },
+    { name: "compact", summary: L("이전 대화를 요약해 줄인다", "Summarize earlier conversation") },
+    { name: "context", summary: L("컨텍스트 한도와 사용률을 본다", "Show context limit and usage") },
+    { name: "undo", summary: L("마지막 턴을 되돌린다", "Undo the last turn") },
+    { name: "redo", summary: L("되돌린 턴을 복구한다", "Restore an undone turn") },
+    { name: "fork", summary: L("현재 세션을 복제해 새 세션으로 이어간다", "Fork this session and continue") },
+    { name: "thinking", summary: L("AI 작업 내역(사고)을 펼치거나 접는다", "Expand or collapse the AI work log") },
+    { name: "logs", summary: L("시스템 안내와 플러그인 오류를 본다", "Show system notices and plugin errors") },
+    { name: "plugins", summary: L("로드한 플러그인과 도구를 본다", "Show loaded plugins and tools") },
+    { name: "whoami", summary: L("로그인 사용자를 본다", "Show the logged-in user") },
+    { name: "login", summary: L("croak-gate에 로그인한다", "Log in to croak-gate") },
+    { name: "logout", summary: L("로그인 세션을 지운다", "Clear the login session") },
+    { name: "agent-perm", summary: L("에이전트 실행 권한을 확인한다", "Show agent tool permissions") },
+    { name: "auto", summary: L("도구 자동 승인을 켜고 끈다", "Toggle automatic tool approval") },
+    { name: "language", summary: L("UI 언어를 한국어/영어로 바꾼다", "Switch UI language between Korean and English") },
+    { name: "permissions", summary: L("저장된 승인 규칙을 지우거나 deny 규칙을 추가한다", "Manage saved approval rules") },
+    { name: "projects", summary: L("프로젝트를 고르고 그 작업 디렉터리에서 새 세션을 연다", "Choose a project and start a new session there") },
+    { name: "workspaces", summary: L("현재 프로젝트의 워크스페이스를 관리한다", "Manage workspaces for this project") },
+    { name: "share", summary: L("세션 공유를 요청한다", "Request session sharing") },
+    { name: "unshare", summary: L("세션 공유를 해제한다", "Stop sharing the session") },
   ]
 
   const openPalette = () => {
     openDialog(
-      "명령 팔레트",
-      PALETTE.map((item) => ({
+      L("명령 팔레트", "Command palette"),
+      paletteItems().map((item) => ({
         label: `/${item.name}`,
         value: item.name,
         description: item.summary,
       })),
       (item) => setInput(`/${item.value}`, item.value.length + 1),
-      "선택하면 입력창에 명령을 채운다. 인자는 이어서 입력하라.",
+      L("선택하면 입력창에 명령을 채운다. 인자는 이어서 입력하라.", "Fill the command into the prompt, then add arguments."),
     )
   }
 
@@ -1534,6 +1675,18 @@ export function createTui(
     void state.session?.handleLine("/login")
   }
 
+  /** 입력 전체가 이미지 파일 경로면 프롬프트 대신 첨부로 보낸다. */
+  const imagePathFromInput = (line: string): string | null => {
+    const value = line.trim()
+    if (!value || value.includes("\n")) return null
+    const unquoted = /^(['"])(.*)\1$/.exec(value)?.[2]?.trim() ?? value
+    // `/image clip.png` 같은 슬래시 명령은 경로가 아니므로 세션 명령으로 보낸다.
+    if (/^\/[a-z][\w-]*\s/i.test(unquoted)) return null
+    if (!/\.(?:png|jpe?g|gif|webp|bmp|tiff?)$/i.test(unquoted)) return null
+    if (!/^(?:[A-Za-z]:[\\/]|\\\\)|^\/|^\.\.?\//.test(unquoted)) return null
+    return toLocalPath(unquoted)
+  }
+
   const submit = () => {
     // 런치패드에서 고른 최근 세션은 Enter로 이어서 연다.
     if (state.home && state.input === "" && state.recentSel >= 0) {
@@ -1548,6 +1701,16 @@ export function createTui(
       return
     }
     const line = state.input
+    const imagePath = imagePathFromInput(line)
+    if (imagePath && state.session) {
+      state.selection = null
+      state.input = ""
+      state.cursor = 0
+      state.historyIdx = -1
+      schedule()
+      void state.session.handleLine(`/image ${JSON.stringify(imagePath)}`)
+      return
+    }
     state.selection = null
     state.input = ""
     state.cursor = 0
@@ -1601,11 +1764,11 @@ export function createTui(
     }
     if (command === "/logs") {
       if (state.notices.length === 0) {
-        notice("시스템 로그가 없다.")
+        notice(L("시스템 로그가 없다.", "No system log entries."))
         return
       }
       state.viewer = {
-        title: `시스템 로그 (${state.notices.length})`,
+        title: L(`시스템 로그 (${state.notices.length})`, `System log (${state.notices.length})`),
         lines: state.notices.map(
           (entry, index) => `${String(index + 1).padStart(3)} ${entry.tone === "error" ? "!" : "·"} ${entry.text}`,
         ),
@@ -1616,23 +1779,23 @@ export function createTui(
       return
     }
     if (command === "/agents") {
-      void showChoices("agents", "에이전트", (value) => void state.session?.handleLine(`/agents ${value}`))
+      void showChoices("agents", L("에이전트", "Agent"), (value) => void state.session?.handleLine(`/agents ${value}`))
       return
     }
     if (command === "/model") {
-      void showChoices("models", "모델", (value) => void state.session?.handleLine(`/model ${value}`))
+      void showChoices("models", L("모델", "Model"), (value) => void state.session?.handleLine(`/model ${value}`))
       return
     }
     if (command === "/skills") {
-      void showChoices("skills", "스킬", (value) => setInput(`/${value} `, value.length + 2))
+      void showChoices("skills", L("스킬", "Skills"), (value) => setInput(`/${value} `, value.length + 2))
       return
     }
     if (command === "/mcp") {
-      void showChoices("mcp", "MCP 서버", (value) => void state.session?.handleLine(`/mcp reconnect ${value}`))
+      void showChoices("mcp", L("MCP 서버", "MCP servers"), (value) => void state.session?.handleLine(`/mcp reconnect ${value}`))
       return
     }
     if (command === "/providers") {
-      void showChoices("providers", "공급자", (value) => {
+      void showChoices("providers", L("공급자", "Providers"), (value) => {
         if (value === "litellm-head") {
           startLogin()
           return
@@ -1642,13 +1805,26 @@ export function createTui(
       return
     }
     if (command === "/projects") {
-      void showChoices("projects", "프로젝트", (value) => {
+      void showChoices("projects", L("프로젝트", "Projects"), (value) => {
         if (!state.session?.switchProject) {
           addLog("이 실행 모드에서는 프로젝트를 바로 전환할 수 없다.")
           return
         }
         void state.session.switchProject(value)
       })
+      return
+    }
+    if (command === "/language" || command.startsWith("/language ")) {
+      const value = command.slice("/language".length).trim().toLowerCase()
+      if (value === "en" || value === "english") state.language = "en"
+      else if (value === "ko" || value === "korean" || value === "kr") state.language = "ko"
+      else state.language = state.language === "en" ? "ko" : "en"
+      notice(state.language === "en" ? "Language: English" : "언어: 한국어")
+      schedule()
+      return
+    }
+    if (command === "/thinking") {
+      toggleWork()
       return
     }
     if (command === "/auto" || command.startsWith("/auto ")) {
@@ -1659,7 +1835,7 @@ export function createTui(
       return
     }
     if (command === "/permissions") {
-      void showChoices("permissions", "승인 규칙", (value) => {
+      void showChoices("permissions", L("승인 규칙", "Approval rules"), (value) => {
         if (value === "add-deny") {
           const text = "/permissions deny "
           setInput(text, text.length)
@@ -1678,7 +1854,7 @@ export function createTui(
         return
       }
       openDialog(
-        "메시지 되돌리기",
+        L("메시지 되돌리기", "Revert messages"),
         turns
           .slice()
           .reverse()
@@ -1701,7 +1877,7 @@ export function createTui(
       return
     }
     if (command === "/sessions") {
-      void showChoices("sessions", "세션", (value) => {
+      void showChoices("sessions", L("세션", "Sessions"), (value) => {
         const text = state.session?.historyView(value)
         if (!text) {
           addLog(`세션을 찾을 수 없다: ${value}`)
@@ -1713,7 +1889,7 @@ export function createTui(
       return
     }
     if (command === "/tasks") {
-      void showChoices("tasks", "태스크", (value) => {
+      void showChoices("tasks", L("태스크", "Tasks"), (value) => {
         const text = state.session?.taskView(value)
         if (!text) {
           addLog(`태스크를 찾을 수 없다: ${value}`)
@@ -1829,7 +2005,7 @@ export function createTui(
     const query = before.slice(1).toLowerCase()
     // 접두사만 맞춘다. 부분 문자열까지 맞추면 `/ls` 같은 실제 명령이
     // `/skills` 로 바뀌어 Enter 가 가로채는 사고가 난다.
-    const items = PALETTE.filter((item) => item.name.startsWith(query)).slice(0, 6)
+    const items = paletteItems().filter((item) => item.name.startsWith(query)).slice(0, 6)
     state.slash = items.length > 0 ? { query, selected: 0, items } : null
   }
 
@@ -1979,14 +2155,14 @@ export function createTui(
     try {
       const image = readClipboard()
       if (!image) {
-        addLog("클립보드에 이미지가 없다.")
+        addLog(L("클립보드에 이미지가 없다.", "No image in the clipboard."))
         return
       }
       state.session.attach([image])
       const total = state.session.attachments().length
-      addLog(`[이미지 첨부] ${describeImage(image)}${total > 0 ? ` · 대기 ${total}` : ""}`)
+      addLog(L(`[이미지 첨부] ${describeImage(image)}${total > 0 ? ` · 대기 ${total}` : ""}`, `[image attached] ${describeImage(image)}${total > 0 ? ` · ${total} pending` : ""}`))
     } catch (error) {
-      addLog(`이미지 첨부 실패: ${(error as Error).message}`)
+      addLog(L(`이미지 첨부 실패: ${(error as Error).message}`, `Image attach failed: ${(error as Error).message}`))
     }
   }
 
@@ -2109,7 +2285,7 @@ export function createTui(
         copySessionTranscript()
         return
       case "display_thinking":
-        void state.session?.handleLine("/thinking")
+        toggleWork()
         return
       case "sidebar_toggle":
         state.sidebar = !state.sidebar
@@ -2219,7 +2395,7 @@ export function createTui(
         return true
       } catch {
         state.selection = null
-        notice("클립보드에 복사하지 못했다.", "error")
+        notice(L("클립보드에 복사하지 못했다.", "Could not copy to the clipboard."), "error")
         schedule()
         return true
       }
@@ -2596,6 +2772,7 @@ export function createTui(
     if (refresh) clearInterval(refresh)
     if (spinner) clearInterval(spinner)
     if (noticeTimer) clearTimeout(noticeTimer)
+    clearInterval(clockTimer)
     stdin.off("data", onData)
     stdout.off("resize", onResize)
     if (stdin.isTTY) stdin.setRawMode(false)
@@ -2832,6 +3009,8 @@ function renderLine(
   tone: LogTone = "text",
   lang = "",
   role?: LogRole,
+  continuation = false,
+  workExpanded = false,
 ): string {
   const prefixWidth = displayWidth(prefix)
   const prefixColor =
@@ -2843,23 +3022,31 @@ function renderLine(
           ? theme.diffHunk
           : role === "error"
             ? theme.diffDel
-            : theme.diffMeta
-  // 역할별 세로 표식. assistant 출력이 가장 눈에 띄어야 해서 밝은 막대를 쓴다.
+            : role === "work"
+              ? theme.title
+              : theme.diffMeta
+  // Codex/Claude Code처럼 사용자는 `>`, AI 답변은 `●`, 작업 내역은 접힘 표식.
   const roleMark =
     role === "user"
-      ? "▌ "
+      ? "> "
       : role === "assistant"
-        ? "│ "
+        ? "● "
         : role === "tool"
           ? "· "
           : role === "error"
             ? "! "
             : role === "system"
               ? "· "
-              : ""
-  // 역할 머리 줄에는 역할 표식을, 이어지는 줄에도 같은 표식을 두어
-  // 긴 출력이 한 덩어리로 읽히게 한다. (도구는 ·, 오류는 !)
-  const markChar = roleMark
+              : role === "work"
+                ? workExpanded
+                  ? "▾ "
+                  : "▸ "
+                : role === "workDetail"
+                  ? "  "
+                  : ""
+  // 이어지는 줄은 표식을 반복하지 않고 같은 폭으로 들여쓴다.
+  const markChar =
+    continuation && (role === "user" || role === "assistant") ? " ".repeat(displayWidth(roleMark)) : roleMark
   const markWidth = displayWidth(markChar)
   const text = truncate(line, Math.max(0, width - prefixWidth - markWidth))
   const styledMark = color && markChar ? `${FG(prefixColor)}${markChar}${RESET}` : markChar
@@ -2902,6 +3089,18 @@ function renderLine(
       break
     default:
       rendered = inlineMarkdown(text, color, theme)
+  }
+  if (role === "user") {
+    // 사용자 입력은 마크다운을 해석하지 않고, 줄 전체에 다른 배경색을 준다.
+    if (!color) return `${markChar}${prefix}${text}`
+    const fill = " ".repeat(Math.max(0, width - prefixWidth - markWidth - displayWidth(text)))
+    return `${BG(theme.userBg)}${FG(theme.barName)}${markChar}${prefix}${text}${fill}${RESET}`
+  }
+  if (role === "work") {
+    return color ? `${BOLD}${FG(theme.title)}${markChar}${prefix}${text}${RESET}` : `${markChar}${prefix}${text}`
+  }
+  if (role === "workDetail") {
+    return color ? `${DIM}${FG(theme.diffMeta)}${markChar}${prefix}${text}${RESET}` : `${markChar}${prefix}${text}`
   }
   return `${styledMark}${styledPrefix}${rendered}`
 }
@@ -3023,8 +3222,9 @@ function wrapLogLine(line: LogLine, width: number): LogLine[] {
   return parts.map((text, index) => ({
     ...line,
     text,
-    // 역할 머리 줄에만 접두사를 붙이고, 이어지는 줄은 표식만 반복한다.
+    // 역할 머리 줄에만 접두사를 붙이고, 이어지는 줄은 표식 대신 들여쓴다.
     prefix: index === 0 ? line.prefix : undefined,
+    continuation: line.continuation === true || index > 0,
   }))
 }
 

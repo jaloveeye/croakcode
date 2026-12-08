@@ -1959,7 +1959,8 @@ describe("thinking", () => {
 
     await session.handleLine("점검해")
     let text = session.transcript().join("\n")
-    expect(text).toContain("(사고: PR 흐름 점검)")
+    expect(text).toContain("(작업: Worked for")
+    expect(text).toContain("· PR 흐름 점검")
     expect(text).not.toContain("비밀 본문")
     expect(text).toContain("(나) 응답")
 
@@ -1970,7 +1971,7 @@ describe("thinking", () => {
     out.length = 0
     await session.handleLine("다시 점검해")
     text = session.transcript().join("\n")
-    expect(text).toContain("(사고: PR 흐름 점검)")
+    expect(text).toContain("· PR 흐름 점검")
     expect(text).toContain("비밀 본문")
   })
 })

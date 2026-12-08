@@ -258,7 +258,7 @@ function harness(
       writeClipboard: options.writeClipboard,
       listFiles: options.listFiles,
       color: options.color,
-      config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
+      config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds(), language: "ko" },
       plugins: options.plugins,
       launchpad: options.launchpad ?? false,
       autoApprove: options.autoApprove,
@@ -321,11 +321,39 @@ describe("tui 입력 편집", () => {
     expect(open.session.lines).toEqual(["hello"])
   })
 
+  test("사용자 입력은 > 표식과 다른 배경으로, AI 답변은 ● 표식으로 보여 준다", async () => {
+    open = harness({ width: 60, height: 12, color: true })
+    open.tui.writeLine("(사용자) hello")
+    open.tui.writeLine("(나) answer")
+    await sleep(30)
+    const frame = open.frame()
+    expect(frame).toContain("> hello")
+    expect(frame).toContain("● answer")
+    expect(open.raw()).toContain("\x1b[48;5;236m")
+    expect(frame).not.toContain("▌")
+    expect(frame).not.toContain("│ hello")
+  })
+
+  test("이미지 경로를 붙여넣으면 프롬프트 대신 /image로 첨부한다", async () => {
+    open = harness()
+    open.send("C:\\Users\\hjkim\\Pictures\\chart.png\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(['/image "/mnt/c/Users/hjkim/Pictures/chart.png"'])
+    expect(open.frame()).not.toContain("C:\\Users")
+  })
+
+  test("/image 명령은 이미지 경로 자동 첨부로 가로채지 않는다", async () => {
+    open = harness()
+    open.send("/image clip.png\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/image clip.png"])
+  })
+
   test("제출한 프롬프트를 로그에 남긴다", async () => {
     open = harness()
     open.send("hello\r")
     await sleep(30)
-    expect(open.frame()).toContain("▌ hello")
+    expect(open.frame()).toContain("> hello")
   })
 
   test("@ 파일 멘션은 후보를 보여주고 Tab 으로 경로를 삽입한다", async () => {
@@ -354,7 +382,7 @@ describe("tui 입력 편집", () => {
       expect(sent).toContain('<file path="note.ts">')
       expect(sent).toContain("export const answer = 42")
       expect(sent).toContain("</file>")
-      expect(open.screen()).toContain("▌ @note.ts 이 파일을 봐")
+      expect(open.screen()).toContain("> @note.ts 이 파일을 봐")
       expect(open.screen()).not.toContain("export const answer = 42")
     } finally {
       rmSync(cwd, { recursive: true, force: true })
@@ -470,13 +498,13 @@ describe("tui 입력 편집", () => {
     const delta = all.slice(all.lastIndexOf(before) + before.length)
     expect(delta).not.toContain("\x1b[H") // 홈으로 커서를 옮기지 않는다
     expect(delta).not.toContain("\x1b[2J") // 전체 화면을 지우지 않는다
-    // 입력 내용 줄(24행 중 23행 = height-1)을 다시 그린다. 커서도 같은 줄로 간다.
-    expect(delta).toMatch(/\x1b\[23;1H/)
+    // 입력 내용 줄(24행 중 22행 = height-2)을 다시 그린다. 커서도 같은 줄로 간다.
+    expect(delta).toMatch(/\x1b\[22;1H/)
     // "가나"(폭 4) 뒤 커서: 텍스트 시작 3열 + 4 = 7열.
-    expect(delta).toMatch(/\x1b\[23;7H/)
+    expect(delta).toMatch(/\x1b\[22;7H/)
     // 캐럿은 소프트웨어 역상 블록이 아니라 터미널 하드웨어 커서로 그린다.
     expect(delta).not.toContain("\x1b[7m")
-    expect(open.frame()).toContain("│ 가나")
+    expect(open.frame()).toContain("┃ 가나")
   })
 
   test("Enter 직후 도착한 조합 글자도 제출에 포함된다(IME 플러시)", async () => {
@@ -507,7 +535,7 @@ describe("tui 입력 편집", () => {
     expect(open.screen()).toContain("\x1b[?25h")
     expect(open.screen()).toContain("\x1b[5 q")
     // 하드웨어 커서 위치도 커서 칸과 같은 열이어야 한다(텍스트 3열 + 1 = 4열).
-    expect(raw.trimEnd()).toMatch(/\x1b\[23;4H$/)
+    expect(raw.trimEnd()).toMatch(/\x1b\[22;4H$/)
   })
 
   test("위/아래 화살표로 히스토리 탐색", async () => {
@@ -554,12 +582,23 @@ describe("tui 입력 편집", () => {
 })
 
 describe("tui 줄바꿈", () => {
-  // 역할 표식(│ )으로 시작하는 로그 줄만 뽑아 표시 폭 기준으로 이어 붙인다.
-  const marked = (frame: string): string[] =>
-    frame
-      .split("\n")
-      .filter((row) => row.startsWith("│ "))
-      .map((row) => row.slice(2).replace(/\s+$/, ""))
+  // AI 표식(● )으로 시작하는 로그와 두 칸 들여쓴 이어짐 줄만 뽑는다.
+  const marked = (frame: string): string[] => {
+    const rows = frame.split("\n")
+    const start = rows.findIndex((row) => row.startsWith("● "))
+    if (start < 0) return []
+    const out: string[] = []
+    for (let i = start; i < rows.length; i++) {
+      const row = rows[i] ?? ""
+      if (i === start) {
+        out.push(row.slice(2).replace(/\s+$/, ""))
+        continue
+      }
+      if (!row.startsWith("  ") || row.trim().length === 0) break
+      out.push(row.slice(2).replace(/\s+$/, ""))
+    }
+    return out
+  }
 
   test("긴 대화 줄을 본문 폭에 맞춰 여러 줄로 감싼다", async () => {
     open = harness({ width: 40, height: 12 })
@@ -620,7 +659,7 @@ describe("tui markdown", () => {
     open.tui.writeLine("(나) ## 제목 **굵게** `코드`")
     await sleep(30)
     const frame = open.frame()
-    expect(frame).toContain("│ 제목 굵게 코드")
+    expect(frame).toContain("● 제목 굵게 코드")
     expect(frame).not.toContain("**")
     expect(frame).not.toContain("`")
   })
@@ -885,13 +924,20 @@ describe("tui 설정", () => {
     expect(open.session.lines).toEqual(["/share", "/unshare"])
   })
 
-  test("display_thinking 키바인드는 /thinking 명령을 보낸다", async () => {
+  test("display_thinking 키바인드는 작업 내역을 접고 펼친다", async () => {
     open = harness({
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), display_thinking: "ctrl+t" } },
     })
+    open.tui.writeLine("(작업: Worked for 4s | 11:45)")
+    open.tui.writeLine("(작업 본문) 생각하던 내용")
+    await sleep(30)
+    expect(open.frame()).toContain("▸ Worked for 4s | 11:45")
+    expect(open.frame()).not.toContain("생각하던 내용")
     open.send("\x14")
-    await sleep(10)
-    expect(open.session.lines).toEqual(["/thinking"])
+    await sleep(30)
+    expect(open.session.lines).toEqual([])
+    expect(open.frame()).toContain("▾ Worked for 4s | 11:45")
+    expect(open.frame()).toContain("생각하던 내용")
   })
 
   test("Tab 은 자동완성 제안이 없으면 에이전트 역할도 바꾸지 않고 탭 문자도 넣지 않는다", async () => {
@@ -1217,12 +1263,12 @@ describe("tui 마우스/로그 스크롤", () => {
     open.tui.writeLine("hello world")
     await sleep(30)
 
-    open.send("\x1b[<0;1;2M") // 2행 1열에서 누름
-    open.send("\x1b[<32;5;2M") // 5열까지 드래그
+    open.send("\x1b[<0;1;3M") // 3행 1열에서 누름
+    open.send("\x1b[<32;5;3M") // 5열까지 드래그
     await sleep(30)
     expect(open.raw()).toContain("\x1b[7mhello\x1b[27m world")
 
-    open.send("\x1b[<0;5;2m") // 놓기
+    open.send("\x1b[<0;5;3m") // 놓기
     await sleep(30)
     expect(copied).toEqual(["hello"])
     // 복사 뒤에도 선택 영역은 남아 복사한 범위를 보여 주고, 전체 화면을 다시 그리지 않는다.
@@ -1236,9 +1282,9 @@ describe("tui 마우스/로그 스크롤", () => {
     open = harness({ writeClipboard: () => false })
     open.tui.writeLine("hello world")
     await sleep(30)
-    open.send("\x1b[<0;1;2M")
-    open.send("\x1b[<32;5;2M")
-    open.send("\x1b[<0;5;2m")
+    open.send("\x1b[<0;1;3M")
+    open.send("\x1b[<32;5;3M")
+    open.send("\x1b[<0;5;3m")
     await sleep(30)
     expect(open.frame()).toContain("클립보드에 복사하지 못했다")
   })
@@ -1267,12 +1313,12 @@ describe("tui 마우스/로그 스크롤", () => {
 
     open.send("\x1b[<64;1;1M") // 휠 업
     await sleep(30)
-    expect(open.frame()).toContain("line 11")
+    expect(open.frame()).toContain("line 12")
     expect(open.frame()).not.toContain("line 20")
 
     open.tui.writeLine("new line")
     await sleep(30)
-    expect(open.frame()).toContain("line 11")
+    expect(open.frame()).toContain("line 12")
     expect(open.frame()).not.toContain("new line")
   })
 
@@ -1282,7 +1328,7 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     open.send("\x1b[5~") // PageUp
     await sleep(30)
-    expect(open.frame()).toContain("line 07")
+    expect(open.frame()).toContain("line 08")
     expect(open.frame()).not.toContain("line 20")
     open.send("\x1b[6~") // PageDown
     await sleep(30)
@@ -1309,7 +1355,7 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(5)
     open.send("4;1;1M")
     await sleep(30)
-    expect(open.frame()).toContain("line 11")
+    expect(open.frame()).toContain("line 12")
     // 마우스 시퀀스가 입력줄에 문자로 들어가지 않는다.
     open.send("\r")
     await sleep(10)
@@ -1800,7 +1846,7 @@ describe("tui 대화상자", () => {
     open = harness({ width: 100, height: 24 })
     open.send("/login\r")
     await sleep(30)
-    expect(open.frame()).toContain("─ 로그인 코드")
+    expect(open.frame()).toContain("┃ 로그인 코드")
     expect(open.frame()).toContain("브라우저에 표시된 확인 코드")
   })
 
@@ -2069,7 +2115,35 @@ describe("tui P0 orientation", () => {
     open.send("h")
     await sleep(30)
     expect(open.frame()).toContain("› 이전 대화 A")
-    expect(open.frame()).toContain("│ h")
+    expect(open.frame()).toContain("┃ h")
+  })
+
+  test("/language로 바꾼 뒤 / 명령 메뉴도 새 언어로 보여 준다", async () => {
+    open = harness()
+    open.send("/language en\r")
+    await sleep(30)
+    open.send("/")
+    await sleep(30)
+    expect(open.frame()).toContain("Choose model and reasoning")
+    expect(open.frame()).not.toContain("모델과 추론 수준")
+  })
+
+  test("language: en이면 홈·입력 힌트를 영어로 보여 준다", async () => {
+    open = harness({
+      launchpad: true,
+      width: 100,
+      height: 30,
+      config: { theme: "opencode", keybinds: defaultKeybinds(), language: "en" },
+    })
+    await sleep(40)
+    const frame = open.frame()
+    expect(frame).toContain("Model")
+    expect(frame).toContain("Agent")
+    expect(frame).toContain("Enter send")
+    expect(frame).not.toContain("모델")
+    open.send("/language ko\r")
+    await sleep(30)
+    expect(open.frame()).toContain("모델")
   })
 
   test("넓은 터미널은 기존 croakcode 홈(개구리·라벨 카드·입력 박스)을 보여 준다", async () => {
@@ -2091,17 +2165,40 @@ describe("tui P0 orientation", () => {
     expect(screen).toContain("디렉터리      /tmp/project")
     expect(screen).toContain("세션        ses_wide")
     expect(screen).toContain("based on opencode")
-    expect(screen).toContain("╭─ 입력 ")
-    expect(screen).toContain("코드베이스의 TODO 하나를 고쳐 줘")
+    expect(screen).toContain("┃ 코드베이스의 TODO 하나를 고쳐 줘")
+    expect(screen).toContain("┃ orchestrator · croak")
     open.send("hi")
     await sleep(30)
     // 입력 중에는 홈이 남아 있고, 제출하면 대화 로그로 바뀐다.
     expect(open.frame()).toContain("▄▀▀▄▄▀▀▄")
-    expect(open.frame()).toContain("│ hi")
+    expect(open.frame()).toContain("┃ hi")
     open.send("\r")
     await sleep(30)
     expect(open.frame()).not.toContain("▄▀▀▄▄▀▀▄")
-    expect(open.frame()).toContain("▌ hi")
+    expect(open.frame()).toContain("> hi")
+  })
+
+  test("입력창이 좁아도 오른쪽 시각·상태는 남긴다", async () => {
+    open = harness({
+      width: 80,
+      height: 30,
+      agent: "very-long-orchestrator-agent",
+      model: "very-long-model-name",
+      config: { theme: "opencode", keybinds: defaultKeybinds(), language: "ko", sidebar: true },
+    })
+    open.tui.setStatus({ reasoning: "high", activity: "busy", phase: "tool" })
+    await sleep(30)
+    const meta = open.frame().split("\n").find((line) => line.includes("┃") && line.includes("·"))
+    expect(meta).toMatch(/\d\d:\d\d · ● 도구 실행 중/)
+  })
+
+  test("입력창 아래에 모델·추론강도·시간·상태를 보여 준다", async () => {
+    open = harness({ width: 100, height: 24, model: "croak", agent: "orchestrator" })
+    open.tui.setStatus({ reasoning: "high", activity: "busy", phase: "tool" })
+    await sleep(30)
+    const meta = open.frame().split("\n").find((line) => line.startsWith("┃") && line.includes("orchestrator"))
+    expect(meta).toContain("orchestrator · croak/high")
+    expect(meta).toMatch(/\d\d:\d\d · ● 도구 실행 중/)
   })
 
   test("여유 레이아웃의 입력·힌트·커서가 한 프레임 안에 들어간다", async () => {
@@ -2110,12 +2207,12 @@ describe("tui P0 orientation", () => {
     const frame = open.raw().slice(0, open.raw().lastIndexOf("\x1b["))
     const stripped = frame.replace(/\x1b\[[0-9;?]* ?[A-Za-z]/g, "")
     // 상단 테두리 · 입력 · 힌트 세 줄이 마지막 세 줄을 차지해야 한다.
-    expect(stripped).toContain("╭─ 입력 ")
+    expect(stripped).toContain("┃ 코드베이스의 TODO 하나를 고쳐 줘")
     expect(stripped).toContain("코드베이스의 TODO 하나를 고쳐 줘")
-    expect(stripped).toContain("╰─ Enter 전송 · / 명령")
+    expect(stripped).toContain("╹ Enter 전송 · / 명령")
     // 커서는 입력 줄(위에서 두 번째)로 옮겨야 한다. 프레임 끝 커서 이동이 그 줄을 가리킨다.
     // 빈 입력이면 placeholder 첫 글자(코) 위에 캐럿이 놓이므로 열은 3이다.
-    expect(open.raw().trimEnd()).toMatch(/\x1b\[23;3H$/)
+    expect(open.raw().trimEnd()).toMatch(/\x1b\[22;3H$/)
     // 캐럿은 소프트웨어 역상 블록이 아니라 하드웨어 커서(깜빡이는 세로 막대)로 그린다.
     expect(open.screen()).toContain("\x1b[?25h")
     expect(open.screen()).toContain("\x1b[5 q")
@@ -2128,8 +2225,8 @@ describe("tui P0 orientation", () => {
     open.tui.writeLine("(도구) 실행\n도구 출력 둘째 줄")
     await sleep(30)
     const screen = open.frame()
-    expect(screen).toContain("│ 답")
-    expect(screen).toContain("│ 이어지는 둘째 줄")
+    expect(screen).toContain("● 답")
+    expect(screen).toContain("  이어지는 둘째 줄")
     expect(screen).toContain("· 도구 출력 둘째 줄")
   })
 
@@ -2139,7 +2236,23 @@ describe("tui P0 orientation", () => {
     const screen = open.frame()
     expect(screen).toContain("> ")
     expect(screen).not.toContain("╭─")
+    expect(screen).not.toContain("┃")
     expect(screen).not.toContain("▄▀▀▄▄▀▀▄")
+  })
+
+  test("대화 메시지 사이와 본문 위아래에 빈 줄을 둔다", async () => {
+    open = harness({ width: 60, height: 16 })
+    open.tui.writeLine("(사용자) 첫 질문")
+    open.tui.writeLine("(나) 첫 답")
+    open.tui.writeLine("(사용자) 둘째 질문")
+    await sleep(30)
+    const rows = open.frame().split("\n")
+    const first = rows.findIndex((row) => row.startsWith("> 첫 질문"))
+    const answer = rows.findIndex((row) => row.startsWith("● 첫 답"))
+    const second = rows.findIndex((row) => row.startsWith("> 둘째 질문"))
+    expect(first).toBeGreaterThan(0)
+    expect(answer).toBeGreaterThan(first + 1)
+    expect(second).toBeGreaterThan(answer + 1)
   })
 
   test("역할 라벨은 숨기고 세로 표식만 붙인다", async () => {
@@ -2148,8 +2261,8 @@ describe("tui P0 orientation", () => {
     open.tui.writeLine("(나) 답")
     await sleep(30)
     const screen = open.frame()
-    expect(screen).toContain("▌ 질문")
-    expect(screen).toContain("│ 답")
+    expect(screen).toContain("> 질문")
+    expect(screen).toContain("● 답")
     expect(screen).not.toContain("(사용자)")
     expect(screen).not.toContain("(나)")
   })

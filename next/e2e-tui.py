@@ -174,7 +174,7 @@ def main():
         # 옛 croakcode 홈: 개구리 로고 + 라벨 카드 + 입력 박스.
         check("홈 개구리 로고", "▄▀▀▄▄▀▀▄" in default_screen, default_screen[-600:])
         check("홈 라벨 카드", "based on opencode" in default_screen, default_screen[-600:])
-        check("홈 입력 박스", "────╮" in default_screen and "│" in default_screen, default_screen[-400:])
+        check("홈 입력창", "┃" in default_screen and "╹" in default_screen, default_screen[-400:])
         default.send("/quit\r")
         default.wait_exit()
 
