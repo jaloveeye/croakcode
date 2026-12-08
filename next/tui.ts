@@ -42,6 +42,7 @@ import { tuiCommandMatch, tuiSlotLines, type LoadedTuiPlugins } from "./tui-plug
 import {
   countInstructionFiles,
   directoryLabel,
+  frogRows,
   launchpadCard,
   readGitBranch,
   renderLaunchpadHeader,
@@ -291,8 +292,12 @@ export function createTui(
     home: options.launchpad !== false && config.launchpad !== false,
     /** 런치패드에 보여 줄 최근 세션. start()에서 비동기로 채운다. */
     recent: [] as DialogItem[],
+    /** 런치패드에서 고른 최근 세션(-1이면 선택 없음). */
+    recentSel: -1,
     /** 입력줄의 `/명령` 인라인 메뉴. */
     slash: null as { query: string; selected: number; items: Array<{ name: string; summary: string }> } | null,
+    /** `/login` 뒤 브라우저에 표시된 확인 코드를 받는 입력 모드. */
+    loginCode: false,
     log: [] as LogLine[],
     logScroll: 0,
     input: "",
@@ -333,9 +338,9 @@ export function createTui(
   const markdown = { code: false, lang: "", table: false }
   const addLog = (line: string, diff = false) => {
     // 사용자가 위로 스크롤해 읽는 중이면 보던 줄이 밀리지 않게 앵커를 유지한다.
-    if (state.logScroll > 0) state.logScroll += 1
+    let entry: LogLine
     if (diff) {
-      state.log.push({ text: line, diff })
+      entry = { text: line, diff }
     } else {
       let text = line
       let prefix: string | undefined
@@ -355,7 +360,10 @@ export function createTui(
         role = nextRole
         break
       }
-      if (role === "user" || role === "assistant") state.home = false
+      if (role === "user" || role === "assistant") {
+        state.home = false
+        state.recentSel = -1
+      }
       // 역할 접두사가 없는 이어지는 줄은 직전 역할을 물려받아 같은 표식을 유지한다.
       const previous = state.log.at(-1)
       if (!role && !diff && previous?.role && previous.role !== "system" && !previous.diff) {
@@ -393,7 +401,15 @@ export function createTui(
           tone = "muted"
         }
       }
-      state.log.push({ text, diff, prefix, role, tone, lang })
+      entry = { text, diff, prefix, role, tone, lang }
+    }
+    state.log.push(entry)
+    // 위로 스크롤해 읽는 중이면 새 줄이 들어와도 보던 내용이 밀리지 않게
+    // 표시 줄 수만큼 앵커를 내린다. 긴 줄은 여러 표시 줄로 감싸지므로
+    // 1이 아니라 실제로 늘어난 줄 수를 더해야 한다.
+    if (state.logScroll > 0) {
+      const sideWidth = state.sidebar ? sidebarColumns(state.width, isSpacious()) : 0
+      state.logScroll += wrapLogLine(entry, Math.max(1, state.width - sideWidth)).length
     }
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
     schedule()
@@ -478,38 +494,61 @@ export function createTui(
       state.home,
       state.slash ? [state.slash.query, state.slash.items.length, state.slash.selected] : null,
       state.mention ? [state.mention.start, state.mention.query, state.mention.items.length, state.mention.selected] : null,
+      state.loginCode ? 1 : 0,
       state.whichKey ? 1 : 0,
       state.viewer ? 1 : 0,
       state.dialog ? 1 : 0,
       state.status.activity,
       state.status.phase,
+      state.status.model,
+      state.status.agent,
+      state.status.cwd,
+      state.status.sessionId,
       state.sidebar,
-      state.recent.length,
+      state.recent.map((item) => `${item.current ? "*" : ""}${item.label}`).join("|"),
+      state.recentSel,
       state.logScroll,
     ])
 
   const paint = (fg: number | undefined, text: string, extra = "") =>
     state.color && fg !== undefined ? `${extra}${FG(fg)}${text}${RESET}` : text
+  /** 런치패드에 보여 줄 최근 세션(현재 세션 제외, 최대 3개). */
+  const launchpadRecent = (): DialogItem[] =>
+    state.recent
+      .filter((item) => !item.current)
+      .slice(0, 3)
+      .map((item) => ({ ...item, label: truncate(item.label, 28) }))
   const launchpadLines = (width: number): string[] => {
     const s = state.status
     const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : "기본 모델"
     const agent = s.agent ?? "기본 에이전트"
     const session = s.sessionId ?? "시작 중"
     const cwd = shortenPath(s.cwd || process.cwd(), homedir())
-    const recent = state.recent
-      .filter((item) => !item.current)
-      .slice(0, 3)
-      .map((item) => ({ ...item, label: truncate(item.label, 28) }))
+    const recent = launchpadRecent()
     if (!isSpacious()) {
+      const logo: string[] = []
+      // 큰 글꼴 탓에 80칸에 못 미치는 터미널에서도 개구리를 보여 준다.
+      // 44칸·14줄 미만(40×10 e2e 같은 밀도 화면)은 텍스트만 남긴다.
+      if (width >= 44 && state.height >= 14) {
+        const t = state.theme
+        const frog = frogRows()
+        for (let i = 0; i < frog.length; i++) {
+          const left = ` ${frog[i]!}`
+          const word = i === 0 ? "  croakcode" : ""
+          logo.push(`${state.color ? paint(t.idle, left) : left}${word}`)
+        }
+        logo.push("")
+      } else {
+        logo.push(" croakcode")
+      }
       const lines = [
-        " croakcode",
         ` 모델 ${model} · 에이전트 ${agent}`,
         ` 세션 ${session}`,
         ` 작업 ${cwd}`,
         ` 최근 ${recent.length > 0 ? recent.map((item) => item.label).join(" · ") : "없음 — /sessions"}`,
         " ? 단축키 · / 명령 · @ 파일 · ! 셸 · Enter 전송",
       ]
-      return lines.map((line) => truncate(line, width))
+      return [...logo, ...lines.map((line) => truncate(line, width))]
     }
     // 기존 croakcode 홈 화면처럼 초록 개구리 옆에 라벨 카드를 두고,
     // 아래에 지시문 힌트와 디렉터리·브랜치·버전을 상태줄 위에 둔다.
@@ -522,10 +561,15 @@ export function createTui(
     if (recent.length > 0) {
       lines.push("")
       lines.push(paint(t.title, center("최근"), BOLD))
-      for (const item of recent) lines.push(state.color ? `${DIM}${center(`› ${item.label}`)}${RESET}` : center(`› ${item.label}`))
+      for (const [index, item] of recent.entries()) {
+        const selected = state.recentSel === index
+        const body = center(`${selected ? "❯" : "›"} ${item.label}`)
+        lines.push(state.color ? `${selected ? `${BOLD}${FG(t.title)}` : DIM}${body}${RESET}` : body)
+      }
     }
     const instructions = countInstructionFiles(s.cwd || process.cwd(), homedir())
-    const hint = instructions > 0 ? `지시문 ${instructions}개 적용 · /help 도움말` : "/help 도움말 · @ 파일 · ! 셸 · ? 단축키"
+    const baseHint = instructions > 0 ? `지시문 ${instructions}개 적용 · /help 도움말` : "/help 도움말 · @ 파일 · ! 셸 · ? 단축키"
+    const hint = recent.length > 0 ? `↑/↓ 최근 세션 · Enter 이어가기 · ${baseHint}` : baseHint
     lines.push("")
     lines.push(state.color ? `${DIM}${center(hint)}${RESET}` : center(hint))
     return lines.map((line) => truncate(line, width))
@@ -755,11 +799,14 @@ export function createTui(
           rows.push(offset < 0 || line ? line : "")
         }
       } else {
-        const maxScroll = Math.max(0, state.log.length - bodyHeight)
+        // 로그를 현재 본문 폭에 맞춰 감싼 뒤 화면에 보이는 줄만 그린다. 매 프레임
+        // 다시 계산하므로 터미널 폭이 바뀌어도 곧바로 재배치된다.
+        const wrapped = state.log.flatMap((line) => wrapLogLine(line, mainWidth))
+        const maxScroll = Math.max(0, wrapped.length - bodyHeight)
         state.logScroll = clamp(state.logScroll, 0, maxScroll)
-        const end = state.log.length - state.logScroll
+        const end = wrapped.length - state.logScroll
         const start = Math.max(0, end - bodyHeight)
-        const visible = state.log.slice(start, end)
+        const visible = wrapped.slice(start, end)
         for (let i = 0; i < bodyHeight; i++) {
           const line = visible[i]
           rows.push(
@@ -803,7 +850,7 @@ export function createTui(
         const boxWidth = Math.max(4, mainWidth - 2)
         const empty = state.input === ""
         // 기존 croakcode 입력 박스의 제목은 대문자 한 단어다.
-        const label = "─ 입력 "
+        const label = state.loginCode ? "─ 로그인 코드 " : "─ 입력 "
         const top = `╭${label}${"─".repeat(Math.max(0, boxWidth - displayWidth(label)))}╮`
         // 두 칸 테두리가 들어간 80칸 터미널에서 마지막 글자까지 보이도록 폭을 줄여 잡는다.
         const innerWidth = Math.max(0, boxWidth - 3)
@@ -811,7 +858,11 @@ export function createTui(
         if (empty) {
           const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
           const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
-          const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
+          const hintText = state.loginCode
+            ? "브라우저에 표시된 확인 코드"
+            : s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits
+              ? example
+              : "메시지를 입력하세요"
           const hint = renderInputText(hintText, innerWidth, state.color)
           const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - hint.disp))
           rows.push(`${border}│${off} ${hint.styled}${hintPad}${border}│${off}`)
@@ -831,13 +882,15 @@ export function createTui(
       const attached = state.session?.attachments().length ?? 0
       const attachRaw = attached > 0 ? ` · 대기 ${attached}` : ""
       const scrollHint = state.logScroll > 0 ? `↓ 새 메시지 ${state.logScroll} · End 최신 · ` : ""
-      const baseHint = state.slash
-        ? "↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기"
-        : state.mention
-          ? "↑/↓ 선택 · Tab 삽입 · Esc 닫기"
-          : s.activity === "busy"
-            ? `Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`
-            : `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`
+      const baseHint = state.loginCode
+        ? "확인 코드 입력 · Enter 로그인 · Esc 취소"
+        : state.slash
+          ? "↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기"
+          : state.mention
+            ? "↑/↓ 선택 · Tab 삽입 · Esc 닫기"
+            : s.activity === "busy"
+              ? `Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`
+              : `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`
       const hintText = truncate(` ${scrollHint}${baseHint}`, mainWidth)
       if (isSpacious()) {
         // 입력 박스 상단·입력 줄과 같은 테두리 폭(boxWidth)으로 닫는다.
@@ -1357,13 +1410,65 @@ export function createTui(
     }, 0)
   }
 
+  /** 게이트 로그인을 시작하고 확인 코드 입력 모드로 바꾼다. */
+  const startLogin = () => {
+    state.loginCode = true
+    state.input = ""
+    state.cursor = 0
+    state.slash = null
+    state.mention = null
+    state.home = false
+    state.recentSel = -1
+    schedule()
+    void state.session?.handleLine("/login")
+  }
+
   const submit = () => {
+    // 런치패드에서 고른 최근 세션은 Enter로 이어서 연다.
+    if (state.home && state.input === "" && state.recentSel >= 0) {
+      const item = launchpadRecent()[state.recentSel]
+      state.recentSel = -1
+      if (!item) return
+      if (!state.session?.openSession) {
+        addLog("이 실행 모드에서는 저장된 세션을 바로 열 수 없다.")
+        return
+      }
+      void state.session.openSession(item.value)
+      return
+    }
     const line = state.input
     state.input = ""
     state.cursor = 0
     state.mention = null
     state.historyIdx = -1
     state.logScroll = 0
+    // `/login` 뒤에는 코드를 일반 대화로 보내지 않고 로그인 교환에 쓴다.
+    // 코드는 민감할 수 있으므로 입력 히스토리에는 남기지 않는다.
+    if (state.loginCode) {
+      let code = line.trim()
+      state.loginCode = false
+      state.home = false
+      schedule()
+      // 코드 모드에서도 `/login <코드>` 습관대로 입력할 수 있게 접두사를 벗긴다.
+      const prefixed = /^\/login(?:\s+(.*))?$/.exec(code)
+      if (prefixed) code = (prefixed[1] ?? "").trim()
+      if (!code) {
+        // `/login`만 다시 입력하면 새 challenge로 처음부터 시작한다.
+        if (prefixed) {
+          startLogin()
+          return
+        }
+        addLog("로그인 코드 입력을 취소했다.")
+        return
+      }
+      if (!state.session) {
+        addLog("오류: 세션이 없어 로그인 코드를 보낼 수 없다.")
+        return
+      }
+      addLog("확인 코드를 제출했다.")
+      void state.session.handleLine(`/login ${code}`)
+      return
+    }
     if (line.trim()) {
       // 직전 항목과 같으면 중복 저장하지 않는다(히스토리 재호출 대응).
       if (state.history[state.history.length - 1] !== line) {
@@ -1374,9 +1479,14 @@ export function createTui(
     schedule()
     if (!line.trim() || !state.session) return
     state.home = false
+    state.recentSel = -1
     state.slash = null
     // 목록만 보여 주는 슬래시 명령은 TUI 대화상자로 연다.
     const command = line.trim()
+    if (command === "/login") {
+      startLogin()
+      return
+    }
     if (command === "/agents") {
       void showChoices("agents", "에이전트", (value) => void state.session?.handleLine(`/agents ${value}`))
       return
@@ -1396,7 +1506,7 @@ export function createTui(
     if (command === "/providers") {
       void showChoices("providers", "공급자", (value) => {
         if (value === "litellm-head") {
-          void state.session?.handleLine("/login")
+          startLogin()
           return
         }
         addLog(`공급자 ${value}: 이 세션은 croak-gate 공급자로만 모델을 호출한다.`)
@@ -1622,7 +1732,9 @@ export function createTui(
 
   const setInput = (value: string, cursor: number) => {
     state.input = value
-    if (value.length > 0) state.home = false
+    // 첫 글자를 칠 때 홈(개구리 런치패드)을 지우지 않는다. 제출해야 대화가 시작된다.
+    // 입력이 생기면 런치패드의 최근 세션 선택은 해제한다.
+    if (value.length > 0) state.recentSel = -1
     state.cursor = clamp(cursor, 0, value.length)
     refreshMention()
     refreshSlash()
@@ -1688,7 +1800,18 @@ export function createTui(
     setInput(state.input.slice(0, state.cursor) + state.input.slice(state.cursor + 1), state.cursor)
   }
 
+  const moveLaunchpadRecent = (delta: 1 | -1): boolean => {
+    const count = launchpadRecent().length
+    if (!(state.home && state.input === "" && isSpacious() && count > 0)) return false
+    // 선택이 없으면 ↓는 첫 항목, ↑는 마지막 항목에서 시작한다.
+    if (state.recentSel < 0) state.recentSel = delta > 0 ? 0 : count - 1
+    else state.recentSel = clamp(state.recentSel + delta, 0, count - 1)
+    schedule()
+    return true
+  }
+
   const historyPrev = () => {
+    if (moveLaunchpadRecent(-1)) return
     if (state.history.length === 0) return
     if (state.historyIdx === -1) state.historyIdx = state.history.length
     state.historyIdx = Math.max(0, state.historyIdx - 1)
@@ -1697,6 +1820,7 @@ export function createTui(
   }
 
   const historyNext = () => {
+    if (moveLaunchpadRecent(1)) return
     if (state.historyIdx === -1) return
     state.historyIdx = Math.min(state.history.length, state.historyIdx + 1)
     const value = state.historyIdx >= state.history.length ? "" : (state.history[state.historyIdx] ?? "")
@@ -2207,6 +2331,19 @@ export function createTui(
         break
       }
       if (text === "\x1b" && final) {
+        if (state.home && state.recentSel >= 0) {
+          state.recentSel = -1
+          schedule()
+          text = ""
+          break
+        }
+        if (state.loginCode) {
+          state.loginCode = false
+          addLog("로그인 코드 입력을 취소했다.")
+          schedule()
+          text = ""
+          break
+        }
         if (state.slash) {
           state.slash = null
           schedule()
@@ -2269,7 +2406,8 @@ export function createTui(
     // 입력 텍스트·커서만 바뀌고 레이아웃 지문이 그대로면 입력 줄만 다시 그린다.
     // 한글 IME 조합 글자가 전체 화면 재그리기 사이에 윗줄(상태줄)에 잠깐 비치는
     // 현상을 막는다. 메뉴가 닫히거나 로그·홈이 바뀌면 full-frame 으로 그린다.
-    const inputOnly = state.home === false && layoutSignature() === signatureBefore
+    // 홈이 떠 있는 동안 첫 글자를 쳐도 입력 줄만 다시 그린다.
+    const inputOnly = layoutSignature() === signatureBefore
     schedule(inputOnly ? { inputOnly: true } : {})
   }
 
@@ -2299,7 +2437,11 @@ export function createTui(
 
   return {
     writeLine(line: string) {
-      for (const entry of line.split("\n")) addLog(entry)
+      for (const entry of line.split("\n")) {
+        // 로그인 주소를 받지 못한 오류 등으로 코드 입력 모드가 남지 않게 한다.
+        if (state.loginCode && /^오류:/.test(entry)) state.loginCode = false
+        addLog(entry)
+      }
     },
     writeDiff(text: string) {
       for (const line of text.split("\n")) addLog(line, true)
@@ -2310,6 +2452,7 @@ export function createTui(
       if (patch.activity === "busy" && !wasBusy) {
         state.busyStartedAt = Date.now()
         state.home = false
+        state.recentSel = -1
       } else if (patch.activity === "idle") {
         state.busyStartedAt = 0
         state.status.phase = undefined
@@ -2332,6 +2475,7 @@ export function createTui(
       // 이어가는 세션과 원격 어댑터(choices 없음)에는 시작 안내를 띄우지 않는다.
       if ((session.tuiState?.().messages.length ?? 0) > 0) state.home = false
       if (typeof session.choices !== "function") state.home = false
+      if (!state.home) state.recentSel = -1
       // TUI 플러그인 api.state/api.client 가 현재 세션을 읽도록 연결한다.
       options.plugins?.bindState({
         sessionID: session.id,
@@ -2381,6 +2525,7 @@ export function createTui(
           .choices("sessions")
           .then((choices) => {
             state.recent = choices.items.slice(0, 3)
+            state.recentSel = -1
             schedule()
           })
           .catch(() => {
@@ -2655,6 +2800,77 @@ function displayWidth(text: string): number {
   let w = 0
   for (const ch of text) w += charWidth(ch)
   return w
+}
+
+function roleMarkWidth(role?: LogRole): number {
+  // renderLine 의 역할 표식(▌ │ · !)은 모두 두 칸이다.
+  return role ? 2 : 0
+}
+
+/**
+ * 로그 한 줄을 본문 폭에 맞춰 표시 줄 여러 개로 나눈다. 표는 셀 구분(`|`)이
+ * 줄바꿈과 섞이면 깨지므로 그대로 두고, 나머지는 단어 경계를 우선하되
+ * URL·코드처럼 긴 토큰은 폭에 맞춰 강제로 자른다.
+ */
+function wrapLogLine(line: LogLine, width: number): LogLine[] {
+  if (line.tone === "table" || line.tone === "tableHeader" || line.tone === "tableRule") return [line]
+  const budget = Math.max(1, width - displayWidth(line.prefix ?? "") - roleMarkWidth(line.role))
+  const parts = wrapText(line.text, budget)
+  if (parts.length <= 1) return [line]
+  return parts.map((text, index) => ({
+    ...line,
+    text,
+    // 역할 머리 줄에만 접두사를 붙이고, 이어지는 줄은 표식만 반복한다.
+    prefix: index === 0 ? line.prefix : undefined,
+  }))
+}
+
+/**
+ * 표시 폭 기준 줄바꿈. 한글·전각 문자는 두 칸으로 세고, 가능하면 공백에서
+ * 끊는다. 공백이 없는 긴 토큰은 폭을 넘지 않도록 강제로 자른다.
+ */
+function wrapText(text: string, width: number): string[] {
+  const limit = Math.max(1, width)
+  if (displayWidth(text) <= limit) return [text]
+  const lines: string[] = []
+  let line = ""
+  let used = 0
+  for (const ch of text) {
+    const w = charWidth(ch)
+    if (used + w <= limit) {
+      line += ch
+      used += w
+      continue
+    }
+    if (line.length === 0) {
+      // 한 글자가 폭보다 큰 예외적인 경우에도 무한 루프 없이 넘긴다.
+      lines.push(ch)
+      continue
+    }
+    const space = line.lastIndexOf(" ")
+    if (space > 0) {
+      lines.push(line.slice(0, space).replace(/\s+$/, ""))
+      line = line.slice(space + 1)
+      used = displayWidth(line)
+      // 공백 뒤에 남은 토큰도 새 글자와 함께 폭을 넘으면 강제로 자른다.
+      while (used + w > limit && line.length > 0) {
+        let cut = line.length
+        while (cut > 0 && displayWidth(line.slice(0, cut)) + w > limit) cut -= 1
+        if (cut === 0) break
+        lines.push(line.slice(0, cut))
+        line = line.slice(cut)
+        used = displayWidth(line)
+      }
+    } else {
+      lines.push(line)
+      line = ""
+      used = 0
+    }
+    line += ch
+    used += w
+  }
+  if (line.length > 0 || lines.length === 0) lines.push(line.replace(/\s+$/, ""))
+  return lines
 }
 
 function truncate(text: string, width: number): string {

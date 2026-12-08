@@ -702,7 +702,7 @@ async function commandSession(argv: string[]): Promise<void> {
       agent: chosenAgent,
       model,
       cwd,
-      snapshotID: store.sessionId,
+      snapshotID: store.id,
       onAppend: (message) => store.persist(message),
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
@@ -3365,7 +3365,7 @@ type LaunchOptions = {
   launchpad?: boolean
 }
 
-type LaunchOutcome = { project: string } | { fork: LoadedHistory }
+type LaunchOutcome = { project: string } | { fork: LoadedHistory } | { open: LoadedHistory }
 
 /** TUI 플러그인을 로드하고 로드 중 발생한 토스트·오류를 TUI 로그로 흘린다. */
 async function startTuiPlugins(write: (line: string) => void, permissionMode?: () => string) {
@@ -3386,6 +3386,7 @@ async function startTuiPlugins(write: (line: string) => void, permissionMode?: (
 async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome | null> {
   let switched: string | null = null
   let forked: LoadedHistory | null = null
+  let openedHistory: LoadedHistory | null = null
   const useTui = options.forceTui || (!options.forceNoTui && Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const common = {
     name: options.name,
@@ -3407,6 +3408,9 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
     onFork: (fork) => {
       forked = fork
     },
+    onOpenSession: (history) => {
+      openedHistory = history
+    },
     input: process.stdin,
     output: process.stdout,
   }
@@ -3425,7 +3429,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
       process.off("SIGINT", shutdown)
       process.off("SIGTERM", shutdown)
     }
-    return forked ? { fork: forked } : switched ? { project: switched } : null
+    return openedHistory ? { open: openedHistory } : forked ? { fork: forked } : switched ? { project: switched } : null
   }
 
   const pluginNotices: string[] = []
@@ -3471,7 +3475,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
     process.off("SIGTERM", shutdown)
     tui.close()
   }
-  return forked ? { fork: forked } : switched ? { project: switched } : null
+  return openedHistory ? { open: openedHistory } : forked ? { fork: forked } : switched ? { project: switched } : null
 }
 
 /**
@@ -3506,6 +3510,39 @@ async function launchSession(options: LaunchOptions): Promise<void> {
           onAgent: (next) => store.setAgent(next),
           onTitle: (title) => store.setTitle(title),
           onSwitchAway: undefined,
+          prompt: undefined,
+        }
+        continue
+      }
+      if ("open" in outcome) {
+        let history = outcome.open
+        // 기존 croakcode 세션이면 next 저장소로 가져온 뒤 이어서 연다.
+        if (history.source === "legacy") {
+          const cwd = history.cwd && existsSync(history.cwd) ? history.cwd : current.cwd
+          history = importLegacyHistory(history.id, cwd) ?? history
+        }
+        const cwd = history.cwd && existsSync(history.cwd) ? history.cwd : current.cwd
+        let agent = current.agent
+        try {
+          agent = resolveAgent(history.agent ?? current.agent, cwd).name
+        } catch {
+          // 세션을 만든 역할이 없으면 기존 이름을 그대로 넘기고 세션 쪽에서 처리한다.
+        }
+        const store = createHistoryStore(cwd, history.id, agent)
+        owned = store
+        current = {
+          ...options,
+          name: store.id,
+          agent,
+          cwd,
+          history: history.messages.filter((message) => message.role !== "system"),
+          snapshotID: history.id,
+          onAppend: (message) => store.persist(message),
+          onReplace: (messages) => store.replace(messages),
+          onAgent: (next) => store.setAgent(next),
+          onTitle: (title) => store.setTitle(title),
+          onSwitchAway: undefined,
+          title: history.title ?? undefined,
           prompt: undefined,
         }
         continue

@@ -343,6 +343,8 @@ export type SessionOptions = {
   onSwitchProject?: (cwd: string) => void
   /** `/fork`가 만든 새 세션으로 전환하도록 호스트에 알린다. */
   onFork?: (fork: LoadedHistory) => void
+  /** 저장된 세션을 이어서 열도록 호스트에 알린다. */
+  onOpenSession?: (history: LoadedHistory) => void
 }
 
 
@@ -832,6 +834,8 @@ export type Session = {
   croakView?(): string | null
   /** 등록된 프로젝트로 전환한다. TUI처럼 새 세션을 띄울 수 있는 호스트에서만 동작한다. */
   switchProject?(id: string): Promise<boolean>
+  /** 저장된 세션을 이어서 연다. TUI처럼 새 세션을 띄울 수 있는 호스트에서만 동작한다. */
+  openSession?(id: string): Promise<boolean>
   /** 저장된 세션을 타임라인 텍스트로 읽는다. 없으면 null. */
   historyView(id: string): string | null
   /** 현재 대화의 사용자 턴 목록(1부터 센다). TUI 되돌리기 대화상자에 쓴다. */
@@ -1216,7 +1220,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       reasoning: activeReasoning ?? undefined,
       agent: activeAgent.name,
       thinking: thinkingMode,
-      sessionId: inbox.info.id,
+      sessionId: snapshotID,
       cwd,
       usage: lastUsage ?? undefined,
       contextLimit: contextLimit(activeModel) ?? undefined,
@@ -3648,7 +3652,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const opened = process.env.CROAK_NO_BROWSER ? false : openBrowser(url)
       emit(opened ? "브라우저에서 croak 로그인 페이지를 열었다." : "브라우저를 열지 못했다.")
       emit(`로그인 주소: ${url}`)
-      emit("로그인한 뒤 화면에 나온 확인 코드를 `/login <코드>`로 입력하라.")
+      emit(
+        options.tui
+          ? "화면에 나온 확인 코드를 입력줄에 입력하라."
+          : "로그인한 뒤 화면에 나온 확인 코드를 `/login <코드>`로 입력하라.",
+      )
       return
     }
     if (!pendingLogin) {
@@ -3844,7 +3852,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     try {
-      const forked = forkHistory(inbox.info.id, cwd, activeAgent.name, at)
+      const forked = forkHistory(snapshotID, cwd, activeAgent.name, at)
       emit(`포크됨: ${forked.id} (${forked.messages.length}개 메시지)`)
       options.onFork(forked)
       void shutdown()
@@ -4107,7 +4115,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           value: row.id,
           label: row.title || row.id,
           description: `${row.status} · 메시지 ${row.messages}개 · ${stamp} · ${row.cwd || "-"}`,
-          current: row.id === inbox.info.id,
+          current: row.id === snapshotID,
         }
       })
       return {
@@ -4328,6 +4336,27 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return false
     }
     options.onSwitchProject(project.worktree)
+    await shutdown()
+    return true
+  }
+
+  /** 저장된 세션을 이어서 열도록 호스트에 요청하고 현재 세션을 닫는다. */
+  const openSession = async (id: string): Promise<boolean> => {
+    if (!options.onOpenSession) {
+      emit("이 실행 모드에서는 저장된 세션을 바로 열 수 없다. `croakcode resume`으로 실행하라.")
+      return false
+    }
+    if (id === snapshotID || id === inbox.info.id) {
+      emit(`이미 이 세션에 있다: ${id}`)
+      return false
+    }
+    const history = loadHistory(id)
+    if (!history) {
+      emit(`세션을 찾지 못했다: ${id}`)
+      return false
+    }
+    emit(`세션을 연다: ${history.id} (${history.messages.length}개 메시지)`)
+    options.onOpenSession(history)
     await shutdown()
     return true
   }
@@ -5407,6 +5436,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return lines.length > 0 ? lines.join("\n") : null
     },
     switchProject,
+    openSession,
     historyView,
     turns() {
       return history

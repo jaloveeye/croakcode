@@ -1865,6 +1865,7 @@ async function openWith(
     approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>
     onSwitchProject?: (cwd: string) => void
     onFork?: (fork: LoadedHistory) => void
+    onOpenSession?: (history: LoadedHistory) => void
   },
 ): Promise<Session> {
   const session = await startSession({
@@ -1887,6 +1888,7 @@ async function openWith(
     approve: options.approve,
     onSwitchProject: options.onSwitchProject,
     onFork: options.onFork,
+    onOpenSession: options.onOpenSession,
   })
   opened.push(session)
   return session
@@ -2650,6 +2652,60 @@ describe("config permission", () => {
     expect(forks[0]?.parentId).toBe(session.id)
     expect(forks[0]?.messages).toEqual([{ role: "user", content: "첫 메시지" } as Message])
     expect(source.join("")).toContain("포크됨:")
+  })
+
+  test("/openSession 은 저장된 세션을 이어서 열도록 호스트에 알린다", async () => {
+    const out: string[] = []
+    const openedHistories: LoadedHistory[] = []
+    const session = await openWith("session-open", out, {
+      gate: scriptGate([], () => textEvents("연다")),
+      onOpenSession: (history) => openedHistories.push(history),
+    })
+    const store = createHistoryStore(root, undefined, "orchestrator")
+    const target = store.id
+    store.persist({ role: "user", content: "이어갈 질문" } as Message)
+    store.persist({ role: "assistant", content: "이어갈 답" } as Message)
+    store.setStatus("closed")
+    store.close()
+
+    expect(await session.openSession(target)).toBe(true)
+    expect(openedHistories).toHaveLength(1)
+    expect(openedHistories[0]?.id).toBe(target)
+    expect(openedHistories[0]?.messages).toEqual([
+      { role: "user", content: "이어갈 질문" } as Message,
+      { role: "assistant", content: "이어갈 답" } as Message,
+    ])
+    expect(out.join("")).toContain(`세션을 연다: ${target}`)
+  })
+
+  test("/openSession 은 현재 세션과 없는 세션을 거부한다", async () => {
+    const out: string[] = []
+    const openedHistories: LoadedHistory[] = []
+    const session = await openWith("session-open-guard", out, {
+      gate: scriptGate([], () => textEvents("연다")),
+      onOpenSession: (history) => openedHistories.push(history),
+    })
+
+    expect(await session.openSession(session.id)).toBe(false)
+    expect(await session.openSession("ses_missing")).toBe(false)
+    expect(openedHistories).toHaveLength(0)
+    expect(out.join("")).toContain("이미 이 세션에 있다")
+    expect(out.join("")).toContain("세션을 찾지 못했다")
+  })
+
+  test("choices('sessions')는 저장된 현재 세션을 current로 표시한다", async () => {
+    const store = createHistoryStore(root, undefined, "orchestrator", { title: "현재 세션" })
+    try {
+      const session = await openWith("session-current", [], {
+        gate: scriptGate([], () => textEvents("현재")),
+        snapshotID: store.id,
+      })
+      const choices = await session.choices("sessions")
+      expect(choices.items.find((item) => item.value === store.id)?.current).toBe(true)
+    } finally {
+      store.setStatus("closed")
+      store.close()
+    }
   })
 
   test("/projects switch 는 호스트에 새 세션 디렉터리를 알린다", async () => {

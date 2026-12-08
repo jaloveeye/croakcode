@@ -17,6 +17,7 @@ type FakeSession = Session & {
   aborts: number
   cycles: Array<1 | -1>
   switched: string[]
+  opened: string[]
   images: Array<{ mime: string; data: string; size: number; filename?: string }>
   choiceSets: Partial<Record<SessionChoiceKind, SessionChoices>>
   reverted: number[]
@@ -30,6 +31,7 @@ function fakeSession(): FakeSession {
     images,
     cycles: [] as Array<1 | -1>,
     switched: [] as string[],
+    opened: [] as string[],
     interrupts: 0,
     aborts: 0,
     choiceSets: {} as Partial<Record<SessionChoiceKind, SessionChoices>>,
@@ -44,6 +46,10 @@ function fakeSession(): FakeSession {
     },
     switchProject(id: string) {
       s.switched.push(id)
+      return Promise.resolve(true)
+    },
+    openSession(id: string) {
+      s.opened.push(id)
       return Promise.resolve(true)
     },
     historyView(id: string) {
@@ -192,8 +198,9 @@ type Harness = {
   session: FakeSession
   send: (data: string) => void
   screen: () => string
-  frame: () => string
+  frame: (width?: number, height?: number) => string
   raw: () => string
+  resize: (width: number, height: number) => void
   dispose: () => void
 }
 
@@ -221,8 +228,10 @@ function harness(
   const chunks: string[] = []
   const out = new PassThrough()
   const stashFile = options.stashFile ?? join(tmpdir(), `croak-tui-stash-${randomUUID()}.jsonl`)
-  ;(out as unknown as { columns: number }).columns = options.width ?? 40
-  ;(out as unknown as { rows: number }).rows = options.height ?? 10
+  let viewWidth = options.width ?? 40
+  let viewHeight = options.height ?? 10
+  ;(out as unknown as { columns: number }).columns = viewWidth
+  ;(out as unknown as { rows: number }).rows = viewHeight
   out.on("data", (b: Buffer) => chunks.push(b.toString("utf8")))
   const tui = createTui(
     stdin as unknown as NodeJS.ReadStream,
@@ -263,11 +272,18 @@ function harness(
     screen: () => chunks.join(""),
     // 마지막 프레임만 잘라 스크롤 위치를 검사한다. 상태줄만 다시 그린 경우도
     // 한 프레임으로 보고 이어 붙인다(줄 지우기 이스케이프는 떼어 낸다).
-    frame: () => {
+    frame: (width = viewWidth, height = viewHeight) => {
       const all = chunks.join("")
       const from = all.lastIndexOf("\x1b[H\x1b[2J")
       const tail = from >= 0 ? all.slice(from) : all
-      return renderScreen(tail, options.width ?? 40, options.height ?? 10)
+      return renderScreen(tail, width, height)
+    },
+    resize: (width: number, height: number) => {
+      viewWidth = width
+      viewHeight = height
+      ;(out as unknown as { columns: number }).columns = width
+      ;(out as unknown as { rows: number }).rows = height
+      out.emit("resize")
     },
     // 마지막 전체 프레임부터의 날것 출력(색·반전·커서 이동 등 이스케이프 포함).
     // 이스케이프 시퀀스 자체를 검사할 때 쓴다. 줄 지우기([2K)는 떼어 낸다.
@@ -530,6 +546,58 @@ describe("tui 입력 편집", () => {
   })
 })
 
+describe("tui 줄바꿈", () => {
+  // 역할 표식(│ )으로 시작하는 로그 줄만 뽑아 표시 폭 기준으로 이어 붙인다.
+  const marked = (frame: string): string[] =>
+    frame
+      .split("\n")
+      .filter((row) => row.startsWith("│ "))
+      .map((row) => row.slice(2).replace(/\s+$/, ""))
+
+  test("긴 대화 줄을 본문 폭에 맞춰 여러 줄로 감싼다", async () => {
+    open = harness({ width: 40, height: 12 })
+    const long = "가나다라마바사아자차카타파하".repeat(4)
+    open.tui.writeLine("(나) " + long)
+    await sleep(30)
+    const rows = marked(open.frame())
+    expect(rows.length).toBeGreaterThanOrEqual(3)
+    // 각 줄은 본문 폭(40 - 역할 표식 2칸 = 38칸)을 넘지 않고, 이어 붙이면 원문이 된다.
+    expect(rows.every((row) => row.length <= 19)).toBe(true)
+    expect(rows.join("")).toBe(long)
+  })
+
+  test("공백이 있으면 단어 경계에서 끊고 공백을 잃지 않는다", async () => {
+    open = harness({ width: 40, height: 12 })
+    const words = "alpha beta gamma delta epsilon zeta eta theta"
+    open.tui.writeLine("(나) " + words)
+    await sleep(30)
+    const rows = marked(open.frame())
+    expect(rows.length).toBeGreaterThanOrEqual(2)
+    expect(rows.every((row) => !row.startsWith(" ") && row.length <= 38)).toBe(true)
+    expect(rows.join(" ")).toBe(words)
+  })
+
+  test("터미널 가로 폭이 바뀌면 긴 로그가 즉시 다시 감싸진다", async () => {
+    open = harness({ width: 100, height: 12 })
+    const long = "가나다라마바사아자차카타파하".repeat(4)
+    open.tui.writeLine("(나) " + long)
+    await sleep(30)
+    expect(marked(open.frame(100, 12))).toHaveLength(2)
+
+    open.resize(40, 12)
+    await sleep(50)
+    const narrow = marked(open.frame(40, 12))
+    expect(narrow).toHaveLength(3)
+    expect(narrow.join("")).toBe(long)
+
+    open.resize(100, 12)
+    await sleep(50)
+    const wide = marked(open.frame(100, 12))
+    expect(wide).toHaveLength(2)
+    expect(wide.join("")).toBe(long)
+  })
+})
+
 describe("tui markdown", () => {
   test("여러 줄 응답을 각각 로그 줄로 나눈다", async () => {
     open = harness()
@@ -656,9 +724,10 @@ describe("tui 이미지 첨부", () => {
     open.send("\x16") // Ctrl+V
     await sleep(30)
     expect(open.session.images).toEqual([image])
-    const screen = open.screen()
-    expect(screen).toContain("[이미지 첨부] clipboard (image/png, 3 B)")
-    expect(screen).toContain("대기 1")
+    // 40칸에서는 안내 문장도 본문 폭에 맞춰 감싸이므로 줄 사이를 이어 붙여 확인한다.
+    const frame = open.frame().split("\n").map((row) => row.trimEnd()).join(" ")
+    expect(frame).toContain("[이미지 첨부] clipboard (image/png, 3 B)")
+    expect(frame).toContain("대기 1")
   })
 
   test("클립보드에 이미지가 없으면 안내만 남긴다", async () => {
@@ -1567,6 +1636,71 @@ describe("tui 대화상자", () => {
     expect(open.session.lines).toEqual(["/login"])
   })
 
+  test("/login 은 확인 코드 입력 모드로 바꾸고 코드를 로그인 교환에 보낸다", async () => {
+    open = harness()
+    open.send("/login\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login"])
+    expect(open.frame()).toContain("확인 코드 입력")
+
+    open.send("ABCD-1234\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login", "/login ABCD-1234"])
+    expect(open.frame()).toContain("확인 코드를 제출했다.")
+    // 코드 자체는 화면 로그에 남기지 않는다.
+    expect(open.frame()).not.toContain("ABCD-1234")
+  })
+
+  test("/login 코드 모드에서도 /login <코드> 접두사를 받아들인다", async () => {
+    open = harness()
+    open.send("/login\r")
+    await sleep(30)
+    open.send("/login EFGH-5678\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login", "/login EFGH-5678"])
+  })
+
+  test("/login 코드 입력은 Esc 로 취소하고 다음 입력은 일반 대화로 보낸다", async () => {
+    open = harness()
+    open.send("/login\r")
+    await sleep(30)
+    open.send("\x1b")
+    await sleep(120)
+    expect(open.frame()).toContain("로그인 코드 입력을 취소했다.")
+    open.send("hello\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login", "hello"])
+  })
+
+  test("/login <코드> 직접 입력은 코드 모드를 거치지 않는다", async () => {
+    open = harness()
+    open.send("/login ABCD\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login ABCD"])
+    expect(open.frame()).not.toContain("확인 코드 입력")
+  })
+
+  test("/providers 에서 게이트를 고르면 로그인 코드 입력 모드로 들어간다", async () => {
+    open = harness()
+    open.session.choiceSets.providers = {
+      items: [{ label: "litellm-head", value: "litellm-head", current: true }],
+    }
+    open.send("/providers\r")
+    await sleep(30)
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["/login"])
+    expect(open.frame()).toContain("확인 코드 입력")
+  })
+
+  test("여유 레이아웃은 로그인 코드 입력 박스를 보여 준다", async () => {
+    open = harness({ width: 100, height: 24 })
+    open.send("/login\r")
+    await sleep(30)
+    expect(open.frame()).toContain("─ 로그인 코드")
+    expect(open.frame()).toContain("브라우저에 표시된 확인 코드")
+  })
+
   test("/sessions 대화상자는 선택한 세션을 읽기 전용 뷰어로 연다", async () => {
     open = harness({
       choices: {
@@ -1751,7 +1885,88 @@ describe("tui P0 orientation", () => {
     expect(screen).toContain("? 단축키 · / 명령 · @ 파일")
     open.send("h")
     await sleep(30)
+    // 입력 중에는 홈을 유지하고, 제출해야 사라진다.
+    expect(open.frame()).toContain("▄▀▀▄▄▀▀▄")
+    expect(open.frame()).toContain(" croakcode")
+    open.send("\r")
+    await sleep(30)
     expect(open.frame()).not.toContain(" croakcode")
+    expect(open.frame()).not.toContain("▄▀▀▄▄▀▀▄")
+  })
+
+  test("큰 글꼴로 80칸 미만이어도 런치패드에 개구리를 보여 준다", async () => {
+    open = harness({ launchpad: true, width: 51, height: 30 })
+    await sleep(40)
+    const screen = open.frame()
+    expect(screen).toContain("▄▀▀▄▄▀▀▄")
+    expect(screen).toContain("█ ▀  ▀ █")
+    expect(screen).toContain(" croakcode")
+    expect(screen).toContain("모델")
+    // 밀도 입력줄(> )은 그대로 쓴다.
+    expect(screen).not.toContain("╭─ 입력 ")
+    open.send("h")
+    await sleep(30)
+    expect(open.frame()).toContain("▄▀▀▄▄▀▀▄")
+  })
+
+  test("런치패드에서 최근 세션을 골라 Enter로 이어서 연다", async () => {
+    open = harness({
+      launchpad: true,
+      width: 100,
+      height: 30,
+      sessionId: "ses_now",
+      choices: {
+        sessions: {
+          items: [
+            { value: "ses_now", label: "지금 세션", current: true },
+            { value: "ses_a", label: "이전 대화 A" },
+            { value: "ses_b", label: "이전 대화 B" },
+          ],
+        },
+      },
+    })
+    await sleep(40)
+    // 현재 세션은 숨기고 첫 항목은 선택 전 표식(›)으로 그린다.
+    let screen = open.frame()
+    expect(screen).toContain("› 이전 대화 A")
+    expect(screen).not.toContain("지금 세션")
+
+    open.send("\x1b[B")
+    await sleep(30)
+    screen = open.frame()
+    expect(screen).toContain("❯ 이전 대화 A")
+    expect(screen).toContain("↑/↓ 최근 세션 · Enter 이어가기")
+
+    open.send("\r")
+    await sleep(30)
+    expect(open.session.opened).toEqual(["ses_a"])
+  })
+
+  test("런치패드 최근 세션 선택은 Esc와 입력으로 풀린다", async () => {
+    open = harness({
+      launchpad: true,
+      width: 100,
+      height: 30,
+      choices: {
+        sessions: { items: [{ value: "ses_a", label: "이전 대화 A" }] },
+      },
+    })
+    await sleep(40)
+    open.send("\x1b[B")
+    await sleep(30)
+    expect(open.frame()).toContain("❯ 이전 대화 A")
+
+    open.send("\x1b")
+    await sleep(120)
+    expect(open.frame()).toContain("› 이전 대화 A")
+
+    open.send("\x1b[B")
+    await sleep(30)
+    expect(open.frame()).toContain("❯ 이전 대화 A")
+    open.send("h")
+    await sleep(30)
+    expect(open.frame()).toContain("› 이전 대화 A")
+    expect(open.frame()).toContain("│ h")
   })
 
   test("넓은 터미널은 기존 croakcode 홈(개구리·라벨 카드·입력 박스)을 보여 준다", async () => {
@@ -1777,8 +1992,13 @@ describe("tui P0 orientation", () => {
     expect(screen).toContain("코드베이스의 TODO 하나를 고쳐 줘")
     open.send("hi")
     await sleep(30)
-    expect(open.frame()).not.toContain("코드베이스의 TODO 하나를 고쳐 줘")
+    // 입력 중에는 홈이 남아 있고, 제출하면 대화 로그로 바뀐다.
+    expect(open.frame()).toContain("▄▀▀▄▄▀▀▄")
     expect(open.frame()).toContain("│ hi")
+    open.send("\r")
+    await sleep(30)
+    expect(open.frame()).not.toContain("▄▀▀▄▄▀▀▄")
+    expect(open.frame()).toContain("▌ hi")
   })
 
   test("여유 레이아웃의 입력·힌트·커서가 한 프레임 안에 들어간다", async () => {
