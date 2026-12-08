@@ -154,6 +154,10 @@ type LogLine = {
   lang?: string
   /** 같은 메시지의 이어지는 줄이면 역할 표식을 반복하지 않고 들여쓴다. */
   continuation?: boolean
+  /** 작업 요약 블록 id. workDetail 줄이 어느 요약에 속하는지 표시한다. */
+  workId?: number
+  /** 작업 요약을 펼쳤는지. 기본은 접힘. */
+  expanded?: boolean
 }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
 type Point = { row: number; col: number }
@@ -347,8 +351,8 @@ export function createTui(
     autoApprove: options.autoApprove === true,
     /** UI 언어(메뉴·힌트·상태). 기본은 한국어, tui.json/환경 변수로 바꾼다. */
     language: detectTuiLanguage(config.language) as TuiLanguage,
-    /** AI 작업 내역(Worked for ...) 접힘/펼침. 기본은 접힘. */
-    workExpanded: false,
+    /** 각 화면 행에 표시된 작업 요약 id. 클릭으로 그 블록을 접고 펼친다. */
+    rowWork: [] as Array<number | undefined>,
     /** 런치패드에 보여 줄 최근 세션. start()에서 비동기로 채운다. */
     recent: [] as DialogItem[],
     /** 런치패드에서 고른 최근 세션(-1이면 선택 없음). */
@@ -384,6 +388,9 @@ export function createTui(
     suspended: false,
     closed: false,
   }
+
+  let nextWorkId = 0
+  let currentWorkId: number | undefined
 
   /** 현재 언어로 한국어/영어 문구를 고른다. */
   const L = (ko: string, en: string) => tuiText(state.language, ko, en)
@@ -487,7 +494,26 @@ export function createTui(
           tone = "muted"
         }
       }
-      entry = { text, diff, prefix, role, tone, lang, continuation }
+      let workId: number | undefined
+      if (!continuation && role === "work") {
+        workId = ++nextWorkId
+        currentWorkId = workId
+      } else if (role === "workDetail") {
+        workId = currentWorkId
+      } else if (!continuation && role && role !== "work") {
+        currentWorkId = undefined
+      }
+      entry = {
+        text,
+        diff,
+        prefix,
+        role,
+        tone,
+        lang,
+        continuation,
+        workId,
+        expanded: role === "work" ? false : undefined,
+      }
       if (!continuation && needsMessageGap(role)) {
         state.log.push({ text: "", diff: false })
         gapBefore = true
@@ -497,7 +523,9 @@ export function createTui(
     // 위로 스크롤해 읽는 중이면 새 줄이 들어와도 보던 내용이 밀리지 않게
     // 표시 줄 수만큼 앵커를 내린다. 긴 줄은 여러 표시 줄로 감싸지므로
     // 1이 아니라 실제로 늘어난 줄 수를 더해야 한다.
-    if (state.logScroll > 0 && (state.workExpanded || entry.role !== "workDetail")) {
+    const parent = entry.role === "workDetail" ? state.log.find((line) => line.workId === entry.workId && line.role === "work") : undefined
+    const hiddenDetail = entry.role === "workDetail" && parent?.expanded !== true
+    if (state.logScroll > 0 && !hiddenDetail) {
       const sideWidth = state.sidebar ? sidebarColumns(state.width, isSpacious()) : 0
       if (gapBefore) state.logScroll += 1
       state.logScroll += wrapLogLine(entry, Math.max(1, state.width - sideWidth)).length
@@ -588,7 +616,6 @@ export function createTui(
       state.loginCode ? 1 : 0,
       state.language,
       state.autoApprove ? 1 : 0,
-      state.workExpanded ? 1 : 0,
       state.notice ? [state.notice.text, state.notice.tone] : null,
       state.notices.length,
       state.selection
@@ -842,6 +869,43 @@ export function createTui(
     return { row, content }
   }
 
+  const hintParts = () => {
+    const s = state.status
+    const attached = state.session?.attachments().length ?? 0
+    const attachRaw = attached > 0 ? L(` · 대기 ${attached}`, ` · ${attached} pending`) : ""
+    const scrollHint =
+      state.logScroll > 0
+        ? L(`↓ 새 메시지 ${state.logScroll} · End 최신 · `, `↓ ${state.logScroll} new · End latest · `)
+        : ""
+    const baseHint = state.loginCode
+      ? L("확인 코드 입력 · Enter 로그인 · Esc 취소", "Enter code · Enter login · Esc cancel")
+      : state.slash
+        ? L("↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기", "↑/↓ select · Tab fill · Enter run · Esc close")
+        : state.mention
+          ? L("↑/↓ 선택 · Tab 삽입 · Esc 닫기", "↑/↓ select · Tab insert · Esc close")
+          : s.activity === "busy"
+            ? L(`Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`, `Esc abort · /help · PgUp/PgDn scroll${attachRaw}`)
+            : L(`Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`, `Enter send${attachRaw} · / commands · @ files · ? keys · PgUp/PgDn`)
+    const noticeText = state.notice ? `${state.notice.tone === "error" ? "!" : "·"} ${state.notice.text}` : ""
+    return { scrollHint, baseHint, noticeText }
+  }
+
+  const denseMeta = () => {
+    const s = state.status
+    const model = s.model ? `${s.model}${s.reasoning ? `/${s.reasoning}` : ""}` : L("기본 모델", "default model")
+    return `${model} · ${clockText()} · ${activityText()} · `
+  }
+
+  const denseHintLine = (): { row: number; content: string } | null => {
+    if (isSpacious()) return null
+    const { scrollHint, baseHint, noticeText } = hintParts()
+    const sideWidth = state.sidebar ? sidebarColumns(state.width, isSpacious()) : 0
+    const mainWidth = Math.max(1, state.width - sideWidth)
+    const compact = state.loginCode ? "" : denseMeta()
+    const text = truncate(` ${noticeText || `${scrollHint}${compact}${baseHint}`}`, mainWidth)
+    return { row: state.height, content: state.color ? `${DIM}${text}${RESET}` : text }
+  }
+
   const draw = (options: { statusOnly?: boolean; inputOnly?: boolean } = {}) => {
     if (state.closed || state.suspended) return
     const { width, height } = state
@@ -850,6 +914,7 @@ export function createTui(
     const sideWidth = state.sidebar ? sidebarColumns(width, isSpacious()) : 0
     const mainWidth = Math.max(1, width - sideWidth)
     const rows: string[] = []
+    const rowWork: Array<number | undefined> = []
 
     const s = state.status
     // 기존 croakcode 하단 배치: 왼쪽은 디렉터리(+브랜치), 오른쪽은 버전·상태.
@@ -897,8 +962,10 @@ export function createTui(
       // 상태줄에 잠깐 나타나던 현상을 막는다.
       const line = inputLine()
       const meta = inputMetaLine()
+      const hint = denseHintLine()
       setCursor(true)
       if (meta) write(`${ESC}${meta.row};1H${CLEAR_LINE}${meta.content}`)
+      if (hint) write(`${ESC}${hint.row};1H${CLEAR_LINE}${hint.content}`)
       write(`${ESC}${line.row};1H${CLEAR_LINE}${line.content}${ESC}${line.row};${line.col}H`)
       return
     }
@@ -971,8 +1038,14 @@ export function createTui(
       } else {
         // 로그를 현재 본문 폭에 맞춰 감싼 뒤 화면에 보이는 줄만 그린다. 매 프레임
         // 다시 계산하므로 터미널 폭이 바뀌어도 곧바로 재배치된다.
+        const expandedWork = new Set(
+          state.log.filter((line) => line.role === "work" && line.expanded).map((line) => line.workId),
+        )
         const wrapped = state.log
-          .filter((line) => state.workExpanded || line.role !== "workDetail")
+          .filter(
+            (line) =>
+              line.role !== "workDetail" || (line.workId !== undefined && expandedWork.has(line.workId)),
+          )
           .flatMap((line) => wrapLogLine(line, mainWidth))
         // 대화 본문 위아래에 한 줄씩 여백을 둔다.
         const padded = [{ text: "", diff: false }, ...wrapped, { text: "", diff: false }]
@@ -983,6 +1056,7 @@ export function createTui(
         const visible = padded.slice(start, end)
         for (let i = 0; i < bodyHeight; i++) {
           const line = visible[i]
+          if (line?.role === "work" && line.workId !== undefined) rowWork[rows.length] = line.workId
           rows.push(
             renderLine(
               line?.text ?? "",
@@ -995,7 +1069,7 @@ export function createTui(
               line?.lang,
               line?.role,
               line?.continuation ?? false,
-              state.workExpanded,
+              line?.role === "work" ? line.expanded === true : false,
             ),
           )
         }
@@ -1055,25 +1129,10 @@ export function createTui(
         const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
         rows.push(`${prompt}${input.styled}`)
       }
-      const attached = state.session?.attachments().length ?? 0
-      const attachRaw = attached > 0 ? L(` · 대기 ${attached}`, ` · ${attached} pending`) : ""
-      const scrollHint =
-        state.logScroll > 0
-          ? L(`↓ 새 메시지 ${state.logScroll} · End 최신 · `, `↓ ${state.logScroll} new · End latest · `)
-          : ""
-      const baseHint = state.loginCode
-        ? L("확인 코드 입력 · Enter 로그인 · Esc 취소", "Enter code · Enter login · Esc cancel")
-        : state.slash
-          ? L("↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기", "↑/↓ select · Tab fill · Enter run · Esc close")
-          : state.mention
-            ? L("↑/↓ 선택 · Tab 삽입 · Esc 닫기", "↑/↓ select · Tab insert · Esc close")
-            : s.activity === "busy"
-              ? L(`Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`, `Esc abort · /help · PgUp/PgDn scroll${attachRaw}`)
-              : L(`Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`, `Enter send${attachRaw} · / commands · @ files · ? keys · PgUp/PgDn`)
-      // 시스템 안내가 있으면 입력줄 힌트 자리에 잠깐 보여 준다. 대화 로그에는
-      // 넣지 않으므로 사용자가 놓치지 않도록 오류는 눈에 띄는 색을 쓴다.
-      const noticeText = state.notice ? `${state.notice.tone === "error" ? "!" : "·"} ${state.notice.text}` : ""
-      const hintText = truncate(` ${noticeText || `${scrollHint}${baseHint}`}`, mainWidth)
+      const { scrollHint, baseHint, noticeText } = hintParts()
+      // 좁은 밀도 레이아웃에는 별도 메타 줄이 없으므로 힌트 줄 앞에 모델·시각·상태를 붙인다.
+      const compact = isSpacious() || state.loginCode ? "" : denseMeta()
+      const hintText = truncate(` ${noticeText || `${scrollHint}${compact}${baseHint}`}`, mainWidth)
       if (isSpacious()) {
         // croakcode 입력창 아래 힌트 줄. 왼쪽 세로선을 닫고 남는 폭은 배경 블록으로 채운다.
         const t = state.theme
@@ -1106,6 +1165,7 @@ export function createTui(
     }
 
     while (rows.length < height) rows.push("")
+    state.rowWork = rowWork.slice(0, height)
     const visibleRows = rows.slice(0, height)
     state.screenLines = visibleRows.map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
     if (state.selection) {
@@ -1429,7 +1489,20 @@ export function createTui(
   }
   const toggleAutoApprove = () => setAutoApprove(!state.autoApprove)
   const toggleWork = () => {
-    state.workExpanded = !state.workExpanded
+    const works = state.log.filter((line) => line.role === "work")
+    if (works.length === 0) {
+      notice(L("접을 작업 내역이 없다.", "No work log to toggle."))
+      return
+    }
+    const expand = works.some((line) => !line.expanded)
+    for (const line of works) line.expanded = expand
+    schedule()
+  }
+
+  const toggleWorkById = (workId: number) => {
+    const line = state.log.find((entry) => entry.role === "work" && entry.workId === workId)
+    if (!line) return
+    line.expanded = !line.expanded
     schedule()
   }
 
@@ -2407,6 +2480,12 @@ export function createTui(
       if (!state.selection) return true
       state.selection.end = point()
       schedule()
+      return true
+    }
+    // 접힘/펼침 표식이 있는 작업 요약 줄을 클릭하면 그 블록만 토글한다.
+    const workId = state.rowWork[y]
+    if (workId !== undefined) {
+      toggleWorkById(workId)
       return true
     }
     state.selection = { start: point(), end: point() }

@@ -924,6 +924,28 @@ describe("tui 설정", () => {
     expect(open.session.lines).toEqual(["/share", "/unshare"])
   })
 
+  test("작업 요약 줄을 클릭하면 그 블록만 접고 펼친다", async () => {
+    open = harness({ width: 60, height: 16 })
+    open.tui.writeLine("(작업: Worked for 4s | 11:45)")
+    open.tui.writeLine("(작업 본문) 생각하던 내용")
+    await sleep(30)
+    let rows = open.frame().split("\n")
+    const y = rows.findIndex((row) => row.startsWith("▸ Worked for")) + 1
+    expect(y).toBeGreaterThan(0)
+    expect(open.frame()).not.toContain("생각하던 내용")
+
+    open.send(`\x1b[<0;2;${y}M`)
+    await sleep(30)
+    rows = open.frame().split("\n")
+    expect(open.frame()).toContain("▾ Worked for 4s | 11:45")
+    expect(open.frame()).toContain("생각하던 내용")
+
+    open.send(`\x1b[<0;2;${y}M`)
+    await sleep(30)
+    expect(open.frame()).toContain("▸ Worked for 4s | 11:45")
+    expect(open.frame()).not.toContain("생각하던 내용")
+  })
+
   test("display_thinking 키바인드는 작업 내역을 접고 펼친다", async () => {
     open = harness({
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), display_thinking: "ctrl+t" } },
@@ -2176,6 +2198,14 @@ describe("tui P0 orientation", () => {
     await sleep(30)
     expect(open.frame()).not.toContain("▄▀▀▄▄▀▀▄")
     expect(open.frame()).toContain("> hi")
+  })
+
+  test("좁은 밀도 레이아웃에서도 힌트 줄에 모델·시각·상태를 보여 준다", async () => {
+    open = harness({ width: 40, height: 10, model: "croak" })
+    open.tui.setStatus({ reasoning: "high", activity: "busy", phase: "tool" })
+    await sleep(30)
+    const hint = open.frame().split("\n").at(-1) ?? ""
+    expect(hint).toMatch(/croak\/high · \d\d:\d\d · ● 도구 실행 중/)
   })
 
   test("입력창이 좁아도 오른쪽 시각·상태는 남긴다", async () => {
