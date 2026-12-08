@@ -518,7 +518,10 @@ export function createTui(
         expanded: role === "work" ? false : undefined,
       }
       if (!continuation && needsMessageGap(role)) {
-        state.log.push({ text: "", diff: false })
+        const previousRole = state.log.at(-1)?.role
+        // 사용자 입력 블록 위아래 빈 줄은 같은 배경색을 칠해 padding처럼 보이게 한다.
+        const gapRole = role === "user" || previousRole === "user" ? "user" : undefined
+        state.log.push({ text: "", diff: false, role: gapRole, continuation: gapRole !== undefined })
         gapBefore = true
       }
     }
@@ -747,6 +750,16 @@ export function createTui(
     return { styled: text, disp: used }
   }
 
+  /** 입력창 위아래 여백 줄. 배경색을 유지해 안쪽 padding처럼 보이게 한다. */
+  const inputPadMain = (): string => {
+    const sideWidth = state.sidebar ? sidebarColumns(state.width, isSpacious()) : 0
+    const mainWidth = Math.max(1, state.width - sideWidth)
+    const t = state.theme
+    const border = state.color ? `${FG(t.prompt)}┃${RESET}` : "┃"
+    const body = " ".repeat(Math.max(0, mainWidth - 1))
+    return state.color ? `${border}${BG(t.inputBg)}${body}${RESET}` : `${border}${body}`
+  }
+
   /** 모든 폭에서 같은 croakcode 입력창 본문: 왼쪽 세로선 + 배경 + placeholder. */
   const inputContentMain = (): string => {
     const { width } = state
@@ -810,7 +823,7 @@ export function createTui(
     return `● ${compact ? label.split(" ")[0] : label}`
   }
 
-  /** 입력창 아래 메타 줄: 에이전트 · 모델/추론강도, 오른쪽에 현재 시각 · 상태. */
+  /** 입력창 아래 메타 줄. 경로·모델·에이전트·시각·상태를 서로 다른 보조색으로 그린다. */
   const inputMetaMain = (): string => {
     const { width } = state
     const sideWidth = state.sidebar ? sidebarColumns(width, isSpacious()) : 0
@@ -824,25 +837,61 @@ export function createTui(
     const narrow = bodyWidth < 60
     const cwd = narrow ? basename(cwdPath) : shortenPath(cwdPath, homedir())
     const sep = narrow ? "·" : " · "
-    const left = state.loginCode
-      ? L("로그인 코드", "Login code")
+    const agent = s.agent ?? L("기본 에이전트", "default agent")
+    type Part = { text: string; color: number; accent?: boolean }
+    const leftParts: Part[] = state.loginCode
+      ? [{ text: L("로그인 코드", "Login code"), color: t.diffMeta }]
       : narrow
-        ? `${cwd}${sep}${model}`
-        : `${cwd}${sep}${model}${sep}${s.agent ?? L("기본 에이전트", "default agent")}`
-    const right = `${clockText()} · ${activityText(narrow)}`
-    // 좁아져도 오른쪽 시각·상태는 남기고, 왼쪽 에이전트/모델을 먼저 줄인다.
-    const rightWidth = displayWidth(right)
-    let text: string
-    if (rightWidth >= bodyWidth) {
-      text = truncate(right, bodyWidth)
-    } else {
-      const leftRoom = Math.max(0, bodyWidth - rightWidth - 1)
-      const leftText = leftRoom > 0 ? truncate(left, leftRoom) : ""
-      text = `${leftText}${" ".repeat(Math.max(0, leftRoom - displayWidth(leftText)))} ${right}`
+        ? [
+            { text: cwd, color: t.diffHunk },
+            { text: sep, color: t.diffMeta },
+            { text: model, color: t.title, accent: true },
+          ]
+        : [
+            { text: cwd, color: t.diffHunk },
+            { text: sep, color: t.diffMeta },
+            { text: model, color: t.title, accent: true },
+            { text: sep, color: t.diffMeta },
+            { text: agent, color: t.diffMeta },
+          ]
+    const statusColor = s.activity === "busy" ? t.busy : t.diffAdd
+    const rightParts: Part[] = [
+      { text: clockText(), color: t.diffMeta },
+      { text: " · ", color: t.diffMeta },
+      { text: activityText(narrow), color: statusColor, accent: true },
+    ]
+    const renderParts = (parts: Part[], room: number): { styled: string; used: number } => {
+      let styled = ""
+      let used = 0
+      for (const part of parts) {
+        if (used >= room) break
+        const text = truncate(part.text, room - used)
+        if (!text) break
+        const style = part.accent ? `${BOLD}${FG(part.color)}` : `${DIM}${FG(part.color)}`
+        styled += `${style}${text}`
+        used += displayWidth(text)
+        if (text !== part.text) break
+      }
+      return { styled, used }
     }
-    return state.color
-      ? `${border}${BG(t.inputBg)}${FG(t.diffMeta)}${DIM} ${truncate(text, bodyWidth)}${RESET}`
-      : `${border} ${text}`
+    if (!state.color) {
+      const plainLeft = leftParts.map((part) => part.text).join("")
+      const plainRight = rightParts.map((part) => part.text).join("")
+      const rightWidth = displayWidth(plainRight)
+      if (rightWidth >= bodyWidth) return `${border} ${truncate(plainRight, bodyWidth)}`
+      const leftRoom = Math.max(0, bodyWidth - rightWidth - 1)
+      const leftText = truncate(plainLeft, leftRoom)
+      return `${border} ${leftText}${" ".repeat(Math.max(0, leftRoom - displayWidth(leftText)))} ${plainRight}`
+    }
+    const rightStyled = renderParts(rightParts, bodyWidth)
+    const rightWidth = rightStyled.used
+    if (rightWidth >= bodyWidth) {
+      return `${border}${BG(t.inputBg)} ${rightStyled.styled}${RESET}`
+    }
+    const leftRoom = Math.max(0, bodyWidth - rightWidth - 1)
+    const leftStyled = renderParts(leftParts, leftRoom)
+    const padding = " ".repeat(Math.max(0, leftRoom - leftStyled.used))
+    return `${border}${BG(t.inputBg)} ${leftStyled.styled}${padding}${rightStyled.styled}${RESET}`
   }
 
   const inputMetaLine = (): { row: number; content: string } | null => {
@@ -1103,9 +1152,10 @@ export function createTui(
         }
       }
       // 모든 폭에서 3줄 입력창(본문·메타·힌트)을 같은 모양으로 그린다.
-      if (inputPad()) rows.push("")
+      if (inputPad()) rows.push(inputPadMain())
       rows.push(inputContentMain())
       rows.push(inputMetaMain())
+      if (inputPad()) rows.push(inputPadMain())
       const { scrollHint, baseHint, noticeText } = hintParts()
       const t = state.theme
       const border = state.color ? `${FG(t.prompt)}╹${RESET}` : "╹"
@@ -1117,7 +1167,6 @@ export function createTui(
           ? `${border}${style}${hint}${RESET}${FG(t.inputBg)}${fill}${RESET}`
           : `${border}${hint}${fill}`,
       )
-      if (inputPad()) rows.push("")
       if (state.sidebar) {
         const lines = sidebarLines()
         const contentRows = Math.max(0, height - 2)
@@ -2464,8 +2513,11 @@ export function createTui(
       toggleWorkById(workId)
       return true
     }
+    // 클릭만으로는 다시 그리지 않는다. 드래그가 시작될 때만 선택을 갱신해
+    // 화면이 깜빡이거나 스크롤이 흔들리지 않게 한다. 이전 선택을 지울 때만 한 번 그린다.
+    const hadSelection = state.selection !== null
     state.selection = { start: point(), end: point() }
-    schedule()
+    if (hadSelection) schedule()
     return true
   }
 
