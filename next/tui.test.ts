@@ -129,7 +129,7 @@ function renderScreen(stream: string, width: number, height: number): string {
     const ch = stream[i] as string
     if (ch === "\x1b") {
       const rest = stream.slice(i)
-      const csi = /^\x1b\[([0-9;?]*)([A-Za-z])/.exec(rest)
+      const csi = /^\x1b\[([0-9;?]*) ?([A-Za-z])/.exec(rest)
       if (csi) {
         const params = csi[1] as string
         const cmd = csi[2] as string
@@ -449,9 +449,10 @@ describe("tui 입력 편집", () => {
     expect(delta).not.toContain("\x1b[2J") // 전체 화면을 지우지 않는다
     // 입력 내용 줄(24행 중 23행 = height-1)을 다시 그린다. 커서도 같은 줄로 간다.
     expect(delta).toMatch(/\x1b\[23;1H/)
-    // "가나"(폭 4) 뒤 커서: 텍스트 시작 3열 + 4 = 7열. 캐럿은 역상 블록으로 보인다.
+    // "가나"(폭 4) 뒤 커서: 텍스트 시작 3열 + 4 = 7열.
     expect(delta).toMatch(/\x1b\[23;7H/)
-    expect(delta).toContain("\x1b[7m") // 소프트웨어 캐럿(역상)
+    // 캐럿은 소프트웨어 역상 블록이 아니라 터미널 하드웨어 커서로 그린다.
+    expect(delta).not.toContain("\x1b[7m")
     expect(open.frame()).toContain("│ 가나")
   })
 
@@ -468,7 +469,7 @@ describe("tui 입력 편집", () => {
     expect(open.session.lines).toContain("가나")
   })
 
-  test("입력 캐럿은 커서 칸에 역상 블록으로 표시되고 커서 열과 일치한다", async () => {
+  test("입력 캐럿은 터미널 하드웨어 커서(깜빡이는 세로 막대)로 표시된다", async () => {
     open = harness({ width: 80, height: 24 })
     await sleep(40)
     open.send("ab") // 첫 글자에서 홈이 닫혀 전체 재그리기
@@ -476,9 +477,13 @@ describe("tui 입력 편집", () => {
     open.send("\x1b[D") // 왼쪽: 커서가 a 와 b 사이
     await sleep(40)
     const raw = open.raw()
-    // 커서 아래 글자(b)가 역상 블록으로 그려진다.
-    expect(raw).toContain("a\x1b[7mb")
-    // 하드웨어 커서(IME 조합 위치)도 캐럿 칸과 같은 열이어야 한다(텍스트 3열 + 1 = 4열).
+    // 소프트웨어 역상 블록은 더 이상 쓰지 않는다(입력 줄에 b 를 감싼 7m 없음).
+    expect(raw).not.toContain("a\x1b[7mb")
+    expect(raw.slice(raw.lastIndexOf("\x1b[23;1H"))).not.toContain("\x1b[7m")
+    // 캐럿은 하드웨어 커서로 그린다: 보이고 + 깜빡이는 세로 막대(DECSCUSR 5).
+    expect(open.screen()).toContain("\x1b[?25h")
+    expect(open.screen()).toContain("\x1b[5 q")
+    // 하드웨어 커서 위치도 커서 칸과 같은 열이어야 한다(텍스트 3열 + 1 = 4열).
     expect(raw.trimEnd()).toMatch(/\x1b\[23;4H$/)
   })
 
@@ -1760,7 +1765,7 @@ describe("tui P0 orientation", () => {
     open = harness({ launchpad: true, width: 80, height: 24 })
     await sleep(40)
     const frame = open.raw().slice(0, open.raw().lastIndexOf("\x1b["))
-    const stripped = frame.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+    const stripped = frame.replace(/\x1b\[[0-9;?]* ?[A-Za-z]/g, "")
     // 상단 테두리 · 입력 · 힌트 세 줄이 마지막 세 줄을 차지해야 한다.
     expect(stripped).toContain("╭─ 입력 ")
     expect(stripped).toContain("코드베이스의 TODO 하나를 고쳐 줘")
@@ -1768,7 +1773,10 @@ describe("tui P0 orientation", () => {
     // 커서는 입력 줄(위에서 두 번째)로 옮겨야 한다. 프레임 끝 커서 이동이 그 줄을 가리킨다.
     // 빈 입력이면 placeholder 첫 글자(코) 위에 캐럿이 놓이므로 열은 3이다.
     expect(open.raw().trimEnd()).toMatch(/\x1b\[23;3H$/)
-    expect(open.raw()).toContain("\x1b[7m코") // placeholder 위 소프트웨어 캐럿
+    // 캐럿은 소프트웨어 역상 블록이 아니라 하드웨어 커서(깜빡이는 세로 막대)로 그린다.
+    expect(open.screen()).toContain("\x1b[?25h")
+    expect(open.screen()).toContain("\x1b[5 q")
+    expect(open.raw()).not.toContain("\x1b[7m코")
   })
 
   test("이어지는 출력 줄에도 세로 표식을 유지한다", async () => {

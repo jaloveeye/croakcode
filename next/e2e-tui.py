@@ -25,7 +25,7 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+ANSI = re.compile(r"\x1b\[[0-9;?]* ?[A-Za-z]")
 
 failures = []
 
@@ -304,7 +304,7 @@ def main():
         check(
             "Ctrl+V 대기 수 2",
             "clipboard (image/png, 70 B) · 대기 2" in ctrlv_screen,
-            re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", ctrlv_screen)[-700:],
+            re.sub(r"\x1b\[[0-9;?]* ?[A-Za-z]", "", ctrlv_screen)[-700:],
         )
         beta.send("/image clear\r")
         time.sleep(0.3)

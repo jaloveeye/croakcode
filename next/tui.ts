@@ -59,6 +59,10 @@ const ALT_ON = `${ESC}?1049h`
 const ALT_OFF = `${ESC}?1049l`
 const CURSOR_HIDE = `${ESC}?25l`
 const CURSOR_SHOW = `${ESC}?25h`
+// DECSCUSR: 커서 모양을 깜빡이는 세로 막대(|)로 고정한다. codex·claude CLI 처럼
+// 입력창에 포커스가 있을 때 터미널이 직접 깜빡이는 세로 막대를 그린다.
+const CURSOR_BAR_BLINK = `${ESC}5 q`
+const CURSOR_DEFAULT = `${ESC}0 q`
 const CLEAR = `${ESC}2J`
 const CLEAR_LINE = `${ESC}2K`
 const MOUSE_ON = `${ESC}?1000h${ESC}?1002h${ESC}?1006h`
@@ -315,6 +319,15 @@ export function createTui(
 
   const write = (s: string) => stdout.write(s)
   const writeClipboard = options.writeClipboard ?? ((text: string) => defaultWriteClipboard(text, write))
+  // 하드웨어 커서(=캐럿) 표시 상태. 입력 중에는 깜빡이는 세로 막대를 보여 주고,
+  // 대화상자·뷰어·which-key 처럼 입력이 없는 화면에서는 숨긴다. 매 프레임 같은
+  // 시퀀스를 반복하지 않도록 실제로 상태가 바뀔 때만 쓴다.
+  let cursorShown = false
+  const setCursor = (visible: boolean) => {
+    if (visible === cursorShown) return
+    cursorShown = visible
+    write(visible ? `${CURSOR_SHOW}${CURSOR_BAR_BLINK}` : CURSOR_HIDE)
+  }
 
   // 모델 응답의 마크다운 코드 펜스/표 상태. 로그에 들어오는 줄 순서대로 갱신한다.
   const markdown = { code: false, lang: "", table: false }
@@ -538,52 +551,23 @@ export function createTui(
   }
 
   /**
-   * 입력 텍스트의 커서 칸을 역상 블록(소프트웨어 캐럿)으로 감싼 한 줄을 만든다.
-   * 하드웨어 커서는 숨겨 두므로, 사용자가 커서 위치를 볼 수 있도록 커서 칸을
-   * 역상으로 그린다. 폭을 넘는 부분은 잘라 내고, 캐럿이 폭 밖이면 캐럿 없이
-   * 텍스트만 보인다. 반환: { styled: ANSI 포함 문자열, disp: 표시 폭 }.
+   * 입력 텍스트를 표시 폭에 맞춰 자른다. 캐럿은 소프트웨어 블록이 아니라 터미널의
+   * 하드웨어 커서(깜빡이는 세로 막대 `|`)로 그리므로 텍스트에 역상 시퀀스를 넣지
+   * 않는다. placeholder 는 dim 으로 흐리게 표시한다.
+   * 반환: { styled: ANSI 포함 문자열, disp: 표시 폭 }.
    */
-  const renderCaret = (source: string, cursor: number, width: number, dim: boolean): { styled: string; disp: number } => {
+  const renderInputText = (source: string, width: number, dim: boolean): { styled: string; disp: number } => {
     if (width <= 0) return { styled: "", disp: 0 }
-    const cps = Array.from(source)
-    // 커서는 UTF-16 인덱스다. 코드포인트 경계로 맞춘다.
-    let ci = 0
-    let unit = 0
-    while (ci < cps.length && unit < cursor) {
-      unit += cps[ci]!.length
-      ci++
-    }
-    let before = ""
+    let text = ""
     let used = 0
-    let i = 0
-    for (; i < ci; i++) {
-      const w = displayWidth(cps[i]!)
-      if (used + w > width) return { styled: before, disp: used }
-      before += cps[i]
-      used += w
-    }
-    // 커서 칸: 커서 위치 글자(끝이면 공백)를 역상 블록으로.
-    const caretChar = ci < cps.length ? cps[ci]! : " "
-    const caretW = displayWidth(caretChar)
-    if (used + caretW > width) return { styled: before, disp: used }
-    used += caretW
-    i++
-    let after = ""
-    for (; i < cps.length; i++) {
-      const w = displayWidth(cps[i]!)
+    for (const cp of Array.from(source)) {
+      const w = displayWidth(cp)
       if (used + w > width) break
-      after += cps[i]
+      text += cp
       used += w
     }
-    const caret = `${REVERSE}${caretChar}${RESET}`
-    let styled: string
-    if (!dim) styled = `${before}${caret}${after}`
-    else {
-      const b = before ? `${DIM}${before}${RESET}` : ""
-      const a = after ? `${DIM}${after}${RESET}` : ""
-      styled = `${b}${caret}${a}`
-    }
-    return { styled, disp: used }
+    if (dim && text) return { styled: `${DIM}${text}${RESET}`, disp: used }
+    return { styled: text, disp: used }
   }
 
   /**
@@ -614,13 +598,13 @@ export function createTui(
         const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
         const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
         const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
-        const hint = renderCaret(hintText, 0, innerWidth, state.color)
+        const hint = renderInputText(hintText, innerWidth, state.color)
         const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - hint.disp))
         content = `${border}│${off} ${hint.styled}${hintPad}${border}│${off}`
         // 텍스트 앞 2칸(`│ `) + 커서 0칸 + 1 = 3열(placeholder 첫 글자 위).
         col = 2 + 1
       } else {
-        const inner = renderCaret(state.input, state.cursor, innerWidth, false)
+        const inner = renderInputText(state.input, innerWidth, false)
         const filler = " ".repeat(Math.max(0, boxWidth - 2 - inner.disp))
         content = `${border}│${off} ${inner.styled}${filler}${border}│${off}`
         col = 2 + displayWidth(state.input.slice(0, state.cursor)) + 1
@@ -636,7 +620,7 @@ export function createTui(
     row = height - 1
     const promptText = "> "
     const room = Math.max(0, mainWidth - displayWidth(promptText))
-    const input = renderCaret(state.input, state.cursor, room, false)
+    const input = renderInputText(state.input, room, false)
     const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
     content = `${prompt}${input.styled}`
     col = displayWidth("> ") + displayWidth(state.input.slice(0, state.cursor)) + 1
@@ -680,10 +664,18 @@ export function createTui(
     // 지우면 화면이 깜빡이고, 기존 croakcode 도 바뀐 줄만 갱신한다.
     // 상태줄만 갱신할 때는 커서 위치를 되돌려 두어야 다음 입력/커서 이동이 입력 줄에 남는다.
     if (options.statusOnly) {
+      // 입력이 없는 화면(대화상자·뷰어·which-key)이면 캐럿을 숨기고 상태줄만 갱신한다.
+      if (state.viewer || state.whichKey || state.dialog) {
+        setCursor(false)
+        write(`${HOME}${CLEAR_LINE}${rows[0]}`)
+        return
+      }
       const inputRow = height - 1
       const before = state.input.slice(0, state.cursor)
       const base = 2 // `│ `(여유)·`> `(밀도) 모두 입력 텍스트 앞 2칸
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
+      // setCursor 를 위치 이동보다 먼저 써야 마지막 시퀀스가 커서 위치가 된다.
+      setCursor(true)
       write(`${HOME}${CLEAR_LINE}${rows[0]}${ESC}${inputRow};${col}H`)
       return
     }
@@ -691,6 +683,7 @@ export function createTui(
       // 커서를 1;1로 옮기지 않고 입력 줄만 다시 그린다. 한글 IME 조합 글자가
       // 상태줄에 잠깐 나타나던 현상을 막는다.
       const line = inputLine()
+      setCursor(true)
       write(`${ESC}${line.row};1H${CLEAR_LINE}${line.content}${ESC}${line.row};${line.col}H`)
       return
     }
@@ -818,11 +811,11 @@ export function createTui(
           const example = PROMPT_PLACEHOLDERS[(state as { placeholderTick?: number }).placeholderTick ?? 0] as string
           const fits = displayWidth(example) <= Math.max(0, mainWidth - 4)
           const hintText = s.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits ? example : "메시지를 입력하세요"
-          const hint = renderCaret(hintText, 0, innerWidth, state.color)
+          const hint = renderInputText(hintText, innerWidth, state.color)
           const hintPad = " ".repeat(Math.max(0, boxWidth - 2 - hint.disp))
           rows.push(`${border}│${off} ${hint.styled}${hintPad}${border}│${off}`)
         } else {
-          const inner = renderCaret(state.input, state.cursor, innerWidth, false)
+          const inner = renderInputText(state.input, innerWidth, false)
           const filler = " ".repeat(Math.max(0, boxWidth - 2 - inner.disp))
           rows.push(`${border}│${off} ${inner.styled}${filler}${border}│${off}`)
         }
@@ -830,7 +823,7 @@ export function createTui(
       } else {
         const promptText = "> "
         const room = Math.max(0, mainWidth - displayWidth(promptText))
-        const input = renderCaret(state.input, state.cursor, room, false)
+        const input = renderInputText(state.input, room, false)
         const prompt = state.color ? `${FG(state.theme.prompt)}>${RESET} ` : promptText
         rows.push(`${prompt}${input.styled}`)
       }
@@ -893,8 +886,13 @@ export function createTui(
       const before = state.input.slice(0, state.cursor)
       const base = 2 // `│ `(여유)·`> `(밀도) 모두 입력 텍스트 앞 2칸
       const col = Math.min(width, sideWidth + base + displayWidth(before) + 1)
+      // 캐럿(깜빡이는 세로 막대)을 보이게 한 뒤 위치를 옮긴다. 위치 이동이
+      // 마지막 시퀀스여야 IME 조합 글자가 올바른 칸에 그려진다.
+      setCursor(true)
       write(`${ESC}${inputRow};${col}H`)
     } else {
+      // 입력이 없는 화면에서는 하드웨어 커서를 숨겨 화면 하단에 막대가 남지 않게 한다.
+      setCursor(false)
       write(`${ESC}${height};1H`)
     }
   }
@@ -936,7 +934,8 @@ export function createTui(
       clearTimeout(frame)
       frame = null
     }
-    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_SHOW}${ALT_OFF}`)
+    cursorShown = true
+    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_DEFAULT}${CURSOR_SHOW}${ALT_OFF}`)
     if (stdin.isTTY) stdin.setRawMode(false)
     stdin.off("data", onData)
     stdin.pause()
@@ -945,6 +944,7 @@ export function createTui(
   const resume = () => {
     if (!state.suspended || state.closed) return
     state.suspended = false
+    cursorShown = false
     write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
     if (stdin.isTTY) stdin.setRawMode(true)
     stdin.on("data", onData)
@@ -2281,7 +2281,7 @@ export function createTui(
     stdout.off("resize", onResize)
     if (stdin.isTTY) stdin.setRawMode(false)
     stdin.pause()
-    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_SHOW}${ALT_OFF}`)
+    write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_DEFAULT}${CURSOR_SHOW}${ALT_OFF}`)
   }
 
   return {
@@ -2343,6 +2343,7 @@ export function createTui(
         prompt: (text) => session.handleLine(text),
         abort: () => session.abort(),
       })
+      cursorShown = false
       write(`${ALT_ON}${CURSOR_HIDE}${state.mouse ? MOUSE_ON : ""}`)
       if (stdin.isTTY) stdin.setRawMode(true)
       stdin.on("data", onData)
