@@ -3451,7 +3451,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
       todos: { done: 0, total: 0 },
       model: options.model ?? DEFAULT_MODEL,
     },
-    { config: loadTuiConfig(), plugins: tuiPlugins, launchpad: options.launchpad },
+    { config: loadTuiConfig(), plugins: tuiPlugins, launchpad: options.launchpad, autoApprove: options.approveShell },
   )
   // 상태줄의 피어 수는 주기적으로 레지스트리에서 다시 센다.
   tui.setStatusProvider(() => ({ peers: Math.max(1, listPeers().length) }))

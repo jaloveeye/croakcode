@@ -2490,6 +2490,29 @@ describe("config permission", () => {
     expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("승인 콜백")
   })
 
+  test("setAutoApprove는 실행 중 도구 승인 질문을 자동 승인한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
+    writeFileSync(join(root, "auto-approve.txt"), "자동 승인")
+    const bodies: CapturedBody[] = []
+    const requests: ApprovalRequest[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? tool("read", { filePath: "auto-approve.txt" }) : textEvents("읽었다"),
+    )
+    const session = await openWith("auto-approve-live", [], {
+      gate,
+      approve: async (request) => {
+        requests.push(request)
+        return "deny"
+      },
+    })
+
+    session.setAutoApprove?.(true)
+    await session.handleLine("파일 읽어줘")
+
+    expect(requests).toEqual([])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("자동 승인")
+  })
+
   test("세션 전체 허용은 같은 도구 승인을 다시 묻지 않는다", async () => {
     writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { read: "ask" } }))
     writeFileSync(join(root, "approval-always.txt"), "항상 허용")

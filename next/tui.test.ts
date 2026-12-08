@@ -18,6 +18,7 @@ type FakeSession = Session & {
   cycles: Array<1 | -1>
   switched: string[]
   opened: string[]
+  autoApproveCalls: boolean[]
   images: Array<{ mime: string; data: string; size: number; filename?: string }>
   choiceSets: Partial<Record<SessionChoiceKind, SessionChoices>>
   reverted: number[]
@@ -32,6 +33,7 @@ function fakeSession(): FakeSession {
     cycles: [] as Array<1 | -1>,
     switched: [] as string[],
     opened: [] as string[],
+    autoApproveCalls: [] as boolean[],
     interrupts: 0,
     aborts: 0,
     choiceSets: {} as Partial<Record<SessionChoiceKind, SessionChoices>>,
@@ -51,6 +53,9 @@ function fakeSession(): FakeSession {
     openSession(id: string) {
       s.opened.push(id)
       return Promise.resolve(true)
+    },
+    setAutoApprove(value: boolean) {
+      s.autoApproveCalls.push(value)
     },
     historyView(id: string) {
       return `세션: ${id}\n\n사용자: 안녕`
@@ -218,6 +223,7 @@ function harness(
     height?: number
     cwd?: string
     launchpad?: boolean
+    autoApprove?: boolean
     model?: string
     agent?: string
     sessionId?: string
@@ -255,6 +261,7 @@ function harness(
       config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds() },
       plugins: options.plugins,
       launchpad: options.launchpad ?? false,
+      autoApprove: options.autoApprove,
     },
   )
   const session = fakeSession()
@@ -1436,6 +1443,71 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.frame()).toContain("태스크: tsk_1")
     expect(open.session.lines).toEqual([])
+  })
+
+  test("Shift+Tab으로 자동 승인을 켜면 대기 승인과 새 승인을 즉시 허용한다", async () => {
+    open = harness({ width: 100, height: 30 })
+    const first = open.tui.approve({
+      kind: "tool",
+      tool: "write",
+      title: "첫 승인",
+      detail: "write · a.txt",
+      patterns: ["a.txt"],
+      prompt: "첫 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("첫 승인")
+
+    open.send("\x1b[Z")
+    expect(await first).toBe("once")
+    await sleep(30)
+    expect(open.session.autoApproveCalls).toEqual([true])
+    expect(open.frame()).toContain("· auto")
+
+    const second = await open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "둘째 승인",
+      detail: "read · b.txt",
+      patterns: ["b.txt"],
+      prompt: "둘째 승인",
+    })
+    expect(second).toBe("once")
+    expect(open.frame()).not.toContain("둘째 승인")
+
+    open.send("\x1b[Z")
+    await sleep(30)
+    expect(open.session.autoApproveCalls).toEqual([true, false])
+    expect(open.frame()).not.toContain("· auto")
+
+    const third = open.tui.approve({
+      kind: "tool",
+      tool: "read",
+      title: "셋째 승인",
+      detail: "read · c.txt",
+      patterns: ["c.txt"],
+      prompt: "셋째 승인",
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("셋째 승인")
+    open.send("n")
+    expect(await third).toBe("deny")
+  })
+
+  test("자동 승인 옵션으로 시작하면 상태줄에 표시하고 승인을 묻지 않는다", async () => {
+    open = harness({ width: 100, height: 30, autoApprove: true })
+    await sleep(30)
+    expect(open.frame()).toContain("· auto")
+    const decision = await open.tui.approve({
+      kind: "shell",
+      tool: "shell",
+      title: "셸 승인",
+      detail: '"bun" "test"',
+      patterns: ["bun test"],
+      prompt: "셸 승인",
+    })
+    expect(decision).toBe("once")
+    expect(open.frame()).not.toContain("셸 승인")
   })
 
   test("승인 대화상자는 기본 거부 선택과 y/a/n 단축키를 제공한다", async () => {

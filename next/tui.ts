@@ -56,6 +56,7 @@ import {
 import { VERSION } from "./version"
 
 const ESC = "\x1b["
+const AUTO_APPROVE_ACTIONS: KeybindAction[] = ["permission_mode_toggle"]
 const ALT_ON = `${ESC}?1049h`
 const ALT_OFF = `${ESC}?1049l`
 const CURSOR_HIDE = `${ESC}?25l`
@@ -177,6 +178,8 @@ export type TuiOptions = {
   color?: boolean
   /** `tui.json` plugin 배열에서 로드한 TUI 플러그인. */
   plugins?: LoadedTuiPlugins
+  /** `--dangerously-skip-permissions`처럼 자동 승인 모드로 시작한다. */
+  autoApprove?: boolean
   /** 빈 세션에서 시작 안내를 보여 줄지 여부. false면 설정과 무관하게 끈다. */
   launchpad?: boolean
 }
@@ -325,6 +328,8 @@ export function createTui(
     busyStartedAt: 0,
     /** 첫 입력 전 시작 안내. 세션 시작 로그만 있는 동안 유지되고 제출하면 사라진다. */
     home: options.launchpad !== false && config.launchpad !== false,
+    /** Shift+Tab 자동 승인 모드. 켜면 승인 대화상자 없이 once로 응답한다. */
+    autoApprove: options.autoApprove === true,
     /** 런치패드에 보여 줄 최근 세션. start()에서 비동기로 채운다. */
     recent: [] as DialogItem[],
     /** 런치패드에서 고른 최근 세션(-1이면 선택 없음). */
@@ -534,6 +539,7 @@ export function createTui(
       state.slash ? [state.slash.query, state.slash.items.length, state.slash.selected] : null,
       state.mention ? [state.mention.start, state.mention.query, state.mention.items.length, state.mention.selected] : null,
       state.loginCode ? 1 : 0,
+      state.autoApprove ? 1 : 0,
       state.notice ? [state.notice.text, state.notice.tone] : null,
       state.notices.length,
       state.selection
@@ -739,11 +745,12 @@ export function createTui(
     const where = directoryLabel(s.cwd || process.cwd(), homedir(), readGitBranch(s.cwd || process.cwd()))
     // 오른쪽은 `상태 · 디렉터리 · 버전`. 좁은 터미널에서는 디렉터리와 왼쪽 모델 정보를
     // 먼저 버려 세션 이름·상태·버전이 남게 한다.
-    let right = ` ${statusRight(footer)}· ${where} ${VERSION} `
+    const auto = state.autoApprove ? "· auto " : ""
+    let right = ` ${statusRight(footer)}${auto}· ${where} ${VERSION} `
     const fits = () => displayWidth(left) + displayWidth(right) <= width
-    if (!fits()) right = ` ${statusRight(footer)}${VERSION} `
+    if (!fits()) right = ` ${statusRight(footer)}${auto}${VERSION} `
     if (!fits()) {
-      right = ` ${statusRight(footer)}`
+      right = ` ${statusRight(footer)}${auto}`
       if (!fits()) left = footer.model ? ` ${s.name}` : left
       if (!fits()) left = left.slice(0, Math.max(0, width - displayWidth(right) - 1))
     }
@@ -1256,6 +1263,11 @@ export function createTui(
         resolve("deny")
         return
       }
+      // 원격 세션처럼 세션 쪽 자동 승인 스위치가 없는 경우에도 TUI에서 바로 승인한다.
+      if (state.autoApprove) {
+        resolve("once")
+        return
+      }
       approvalQueue.push({ request, resolve })
       presentApproval()
     })
@@ -1265,6 +1277,22 @@ export function createTui(
     state.dialog = null
     for (const item of approvalQueue.splice(0)) item.resolve("deny")
   }
+
+  /** 자동 승인 모드를 바꾸고, 켜면 이미 대기 중인 승인도 즉시 once로 처리한다. */
+  const setAutoApprove = (value: boolean) => {
+    state.autoApprove = value
+    state.session?.setAutoApprove?.(value)
+    if (value) {
+      if (approvalActive) {
+        approvalActive = false
+        state.dialog = null
+      }
+      for (const item of approvalQueue.splice(0)) item.resolve("once")
+    }
+    notice(value ? "자동 승인 켜짐 · 도구를 확인 없이 실행한다" : "자동 승인 꺼짐 · 도구 실행 전에 확인한다")
+    schedule()
+  }
+  const toggleAutoApprove = () => setAutoApprove(!state.autoApprove)
 
   const showChoices = async (
     kind: SessionChoiceKind,
@@ -1387,6 +1415,7 @@ export function createTui(
     { name: "login", summary: "croak-gate에 로그인한다" },
     { name: "logout", summary: "로그인 세션을 지운다" },
     { name: "agent-perm", summary: "에이전트 실행 권한을 확인한다" },
+    { name: "auto", summary: "도구 자동 승인을 켜고 끈다" },
     { name: "permissions", summary: "저장된 승인 규칙을 지우거나 deny 규칙을 추가한다" },
     { name: "projects", summary: "프로젝트를 고르고 그 작업 디렉터리에서 새 세션을 연다" },
     { name: "workspaces", summary: "현재 프로젝트의 워크스페이스를 관리한다" },
@@ -1620,6 +1649,13 @@ export function createTui(
         }
         void state.session.switchProject(value)
       })
+      return
+    }
+    if (command === "/auto" || command.startsWith("/auto ")) {
+      const value = command.slice("/auto".length).trim().toLowerCase()
+      if (value === "on" || value === "켜기") setAutoApprove(true)
+      else if (value === "off" || value === "끄기") setAutoApprove(false)
+      else toggleAutoApprove()
       return
     }
     if (command === "/permissions") {
@@ -2054,6 +2090,9 @@ export function createTui(
       case "completion_accept":
         acceptCompletion()
         return
+      case "permission_mode_toggle":
+        toggleAutoApprove()
+        return
       case "agent_cycle":
         state.session?.cycleAgent()
         return
@@ -2227,6 +2266,11 @@ export function createTui(
   const handleDialogKey = (sequence: string) => {
     const dialog = state.dialog
     if (!dialog) return
+    // 승인 대화상자가 떠 있어도 Shift+Tab으로 자동 승인을 켜 대기 요청을 모두 허용할 수 있다.
+    if (matchAction(keyFromSequence(sequence), keybinds, AUTO_APPROVE_ACTIONS) === "permission_mode_toggle") {
+      toggleAutoApprove()
+      return
+    }
     const quick = dialog.quick?.[sequence]
     if (quick !== undefined) {
       dialog.selected = quick

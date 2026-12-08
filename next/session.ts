@@ -841,6 +841,8 @@ export type Session = {
   switchProject?(id: string): Promise<boolean>
   /** 저장된 세션을 이어서 연다. TUI처럼 새 세션을 띄울 수 있는 호스트에서만 동작한다. */
   openSession?(id: string): Promise<boolean>
+  /** 도구 승인을 묻지 않고 자동 승인할지 켜고 끈다(question 도구 제외). */
+  setAutoApprove?(value: boolean): void
   /** 저장된 세션을 타임라인 텍스트로 읽는다. 없으면 null. */
   historyView(id: string): string | null
   /** 현재 대화의 사용자 턴 목록(1부터 센다). TUI 되돌리기 대화상자에 쓴다. */
@@ -1008,6 +1010,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let inbound: Inbound = settings.inbound
   let thinkingMode = settings.thinking
   let gate: Gate | null = options.gate ?? null
+  // TUI의 Shift+Tab 자동 승인 토글이 실행 중에 바꿀 수 있다.
+  let approveShell = options.approveShell === true
   const lines: string[] = []
   let history: Message[] = options.history ? [...options.history] : []
   // /image 나 TUI 붙여넣기로 모아 둔 이미지. 다음 사용자 메시지에 함께 보낸다.
@@ -1077,7 +1081,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const askUser = async (prompt: string): Promise<string> => {
     for (const line of prompt.split("\n")) emit(line)
     if (options.ask) return options.ask(prompt)
-    if (options.approveShell && /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(prompt)) return "y"
+    if (approveShell && /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(prompt)) return "y"
     if (options.tui) {
       return new Promise((resolve) => {
         pendingQuestion = resolve
@@ -1112,7 +1116,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const alwaysAllowed = request.allowAlways !== false
     const key = approvalKey(request)
     if (alwaysAllowed && (sessionApprovals.has(key) || storedAllows(request))) return "once"
-    if (options.approveShell) return "once"
+    if (approveShell) return "once"
     if (options.approve) {
       let decision: ApprovalDecision
       const workspace = registeredWorkspace?.directory
@@ -5469,6 +5473,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     },
     switchProject,
     openSession,
+    setAutoApprove(value: boolean) {
+      approveShell = value
+    },
     historyView,
     turns() {
       return history
