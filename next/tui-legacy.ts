@@ -214,16 +214,21 @@ export function statusLeft(input: StatusLineInput, language: TuiLanguage = "ko")
   return ` ${input.name}${modelRaw}`
 }
 
-export function statusRight(input: StatusLineInput, language: TuiLanguage = "ko"): string {
+/** 상단 상태줄과 입력창 위 고정 줄이 같은 단계 이름을 쓰도록 한곳에서 고른다. */
+export function phaseText(
+  phase: StatusLineInput["phase"],
+  elapsed: number,
+  language: TuiLanguage = "ko",
+): string {
   const L = (ko: string, en: string) => tuiText(language, ko, en)
-  const phase =
-    input.phase === "responding"
-      ? L("응답 중", "responding")
-      : input.phase === "tool"
-        ? L("도구 실행 중", "running tool")
-        : input.elapsed >= 2
-          ? L("생각 중", "thinking")
-          : L("요청 중", "requesting")
+  if (phase === "responding") return L("응답 중", "responding")
+  if (phase === "tool") return L("도구 실행 중", "running tool")
+  if (elapsed >= 2) return L("생각 중", "thinking")
+  return L("요청 중", "requesting")
+}
+
+export function statusRight(input: StatusLineInput, language: TuiLanguage = "ko"): string {
+  const phase = phaseText(input.phase, input.elapsed, language)
   const act = input.phase ? `${input.busyFrame} ${phase}${input.elapsed > 0 ? ` ${input.elapsed}s` : ""}` : `○ idle`
   const todoRaw = input.todos && input.todos.total > 0 ? ` · ${input.todos.done}/${input.todos.total} todos` : ""
   return `${act} · ${input.peers} peers · ${input.inbound}${todoRaw} `

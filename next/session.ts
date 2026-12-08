@@ -267,7 +267,7 @@ function openBrowser(url: string): boolean {
  * `runSlashCommand`의 switch와 함께 갱신한다.
  */
 export const SESSION_SLASH_COMMANDS: ReadonlySet<string> = new Set([
-  "quit", "exit", "help", "commands", "agents", "model", "login", "logout", "whoami",
+  "quit", "exit", "help", "commands", "agents", "model", "variant", "login", "logout", "whoami",
   "agent-perm", "permissions", "projects", "workspaces", "timeline", "fork", "copy",
   "share", "unshare", "thinking", "compact", "context", "undo", "redo", "todos", "tasks",
   "skills", "plugins", "mcp", "peers", "croak", "ls", "find", "overview", "grep", "diff",
@@ -827,7 +827,7 @@ export type SessionChoice = {
   description?: string
   current?: boolean
 }
-export type SessionChoiceKind = "agents" | "models" | "skills" | "mcp" | "providers" | "sessions" | "tasks" | "projects" | "permissions"
+export type SessionChoiceKind = "agents" | "models" | "variants" | "skills" | "mcp" | "providers" | "sessions" | "tasks" | "projects" | "permissions"
 export type SessionChoices = { items: SessionChoice[]; note?: string }
 
 export type Session = {
@@ -3333,9 +3333,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           }
         }
       }
-      if (result.reasoning.trim() || sawTool) {
-        emitReasoning(result.reasoning, Date.now() - workStartedAt, new Date())
-      }
+      // 사고/도구가 없어도 AI 턴마다 Worked for 요약을 남겨 대화 중간에서 작업 시간을 보여 준다.
+      emitReasoning(result.reasoning, Date.now() - workStartedAt, new Date())
       emit(`(나) ${result.text}`)
       succeeded = true
       // 첫 사용자 턴이 끝나면 제목이 없을 때 첫 요청에서 한 줄 제목을 만든다.
@@ -4083,6 +4082,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         })),
       }
     }
+    if (kind === "variants") {
+      const failure = await loadKnownModels()
+      if (failure) return { items: [], note: `모델 목록을 가져오지 못했다: ${failure}` }
+      const info = knownModels?.find((model) => model.id === activeModel)
+      if (!info) return { items: [], note: `현재 모델 정보를 찾지 못했다: ${activeModel}` }
+      return {
+        note:
+          info.levels.length === 0
+            ? "이 모델은 추론 수준을 지원하지 않는다."
+            : "선택하면 현재 모델의 추론 수준을 바꾼다.",
+        items: info.levels.map((level) => ({
+          value: level,
+          label: level === info.defaultLevel ? `${level} (기본)` : level,
+          current: level === (activeReasoning ?? info.defaultLevel),
+        })),
+      }
+    }
     if (kind === "skills") {
       const items = getSkills().map((skill) => ({
         value: skill.name,
@@ -4341,6 +4357,48 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     activeModel = id
     activeReasoning = level
     emit(`모델: ${activeModel}${activeReasoning ? ` (${activeReasoning})` : ""}`)
+    if (failure) emit(`모델 목록을 가져오지 못해 확인 없이 설정했다: ${failure}`)
+    syncStatus()
+  }
+
+  const variantCommand = async (argText: string): Promise<void> => {
+    const failure = await loadKnownModels()
+    const info = failure ? null : knownModels?.find((model) => model.id === activeModel)
+    const arg = argText.trim()
+    if (!arg) {
+      emit(`현재 모델: ${activeModel}${activeReasoning ? ` (${activeReasoning})` : ""}`)
+      if (failure) {
+        emit(`모델 목록을 가져오지 못했다: ${failure}`)
+        emit("`/variant <수준>`으로 직접 지정할 수 있다.")
+        return
+      }
+      if (!info || info.levels.length === 0) {
+        emit("이 모델은 추론 수준을 지원하지 않는다.")
+        return
+      }
+      for (const level of info.levels) {
+        const mark = level === (activeReasoning ?? info.defaultLevel) ? "*" : " "
+        const fallback = level === info.defaultLevel ? " (기본)" : ""
+        emit(`${mark} ${level}${fallback}`)
+      }
+      emit("`/variant <수준>`으로 추론 수준을 바꾼다.")
+      return
+    }
+    const level = normalizeLevel(arg)
+    if (!level) {
+      emit(`오류: 추론 수준이 올바르지 않다: ${arg}`)
+      return
+    }
+    if (!failure && (!info || !info.levels.includes(level))) {
+      emit(
+        info
+          ? `오류: ${activeModel} 모델은 '${level}' 수준을 지원하지 않는다 (지원: ${info.levels.join(", ") || "없음"})`
+          : `오류: 현재 모델 정보를 찾지 못했다: ${activeModel}`,
+      )
+      return
+    }
+    activeReasoning = level
+    emit(`추론 수준: ${activeReasoning} (${activeModel})`)
     if (failure) emit(`모델 목록을 가져오지 못해 확인 없이 설정했다: ${failure}`)
     syncStatus()
   }
@@ -5204,6 +5262,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("워크스페이스: /workspaces [list|add <디렉터리>|remove <id>] — 현재 프로젝트의 추가 작업 디렉터리")
         emit("에이전트: /agents [역할] — 역할 선택(도구 제한), task로 하위 에이전트에 위임")
         emit("모델: /model [별칭] [수준] — 게이트 모델 목록에서 모델과 추론 수준을 고른다")
+        emit("추론: /variant [수준] — 현재 모델의 추론 수준을 고르거나 바꾼다")
         emit("할 일: /todos — 세션의 할 일 목록 보기")
         emit("위임: /tasks [list|show <id>|cancel <id>|revoke <id>] — 영속 태스크 상태·결과·감사, 백그라운드 취소·principal 폐기")
         emit("스킬: /skills [이름] — 설치된 스킬 보기, /<스킬명> [인자...] — 스킬 지침으로 대화")
@@ -5229,6 +5288,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       case "model":
         await modelCommand(argText)
+        return
+      case "variant":
+        await variantCommand(argText)
         return
       case "login":
         await loginCommand(argText)

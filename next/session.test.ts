@@ -1044,6 +1044,30 @@ describe("model command", () => {
     expect(bodies[0]?.reasoning_effort).toBe("low")
   })
 
+  test("/variant는 현재 모델의 추론 수준만 바꾼다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("variant-select", out, { gate })
+
+    await session.handleLine("/variant")
+    let text = out.join("")
+    expect(text).toContain("현재 모델: croak")
+    expect(text).toContain("* none")
+    expect(text).toContain("high")
+
+    out.length = 0
+    await session.handleLine("/variant high")
+    expect(out.join("")).toContain("추론 수준: high (croak)")
+
+    await session.handleLine("안녕")
+    expect(bodies[0]?.reasoning_effort).toBe("high")
+
+    out.length = 0
+    await session.handleLine("/variant nope")
+    expect(out.join("")).toContain("지원하지 않는다")
+  })
+
   test("지원하지 않는 수준과 모르는 모델은 요청 없이 거부한다", async () => {
     const bodies: CapturedBody[] = []
     const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
