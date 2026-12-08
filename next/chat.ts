@@ -615,5 +615,10 @@ export async function chatTurn(
       }
     }
   }
-  return { text: "도구 호출이 너무 많아 턴을 종료했다.", reasoning: reasoningText, messages: history, usage: lastUsage }
+  return {
+    text: `도구 호출이 너무 많아 턴을 종료했다 (${maxRounds}라운드). CROAKCODE_MAX_TOOL_ROUNDS로 한도를 늘릴 수 있다.`,
+    reasoning: reasoningText,
+    messages: history,
+    usage: lastUsage,
+  }
 }

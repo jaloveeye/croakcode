@@ -981,6 +981,23 @@ describe("image command", () => {
     expect(session.attachments()).toHaveLength(0)
   })
 
+  test("텍스트 없이 이미지만 붙여도 다음 턴을 보낸다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = scriptGate(bodies, () => textEvents("이미지를 봤다"))
+    const out: string[] = []
+    const session = await openWith("image-only", out, { gate })
+    writeFileSync(join(root, "only.png"), PNG)
+
+    await session.handleLine("/image only.png")
+    await session.handleLine("")
+
+    expect(bodies).toHaveLength(1)
+    const user = bodies[0]?.messages.find((message) => message.role === "user")
+    const parts = user?.content as unknown as Array<{ type: string; image_url?: { url: string } }>
+    expect(parts.some((part) => part.type === "image_url")).toBe(true)
+    expect(out.join("")).toContain("이미지를 봤다")
+  })
+
   test("/image list 와 clear, 이미지가 아닌 파일 거부", async () => {
     const out: string[] = []
     const session = await open("image-list", out)
@@ -998,6 +1015,21 @@ describe("image command", () => {
     await session.handleLine("/image note.txt")
     expect(out.join("")).toContain("지원하지 않는 이미지 형식")
     expect(session.attachments()).toHaveLength(0)
+  })
+
+  test("/image 는 cwd 밖 절대 경로와 file URI를 허용한다", async () => {
+    const outside = join(tmpdir(), `croak-outside-${randomUUID()}.png`)
+    writeFileSync(outside, PNG)
+    try {
+      const out: string[] = []
+      const session = await open("image-absolute", out)
+      await session.handleLine(`/image ${outside}`)
+      expect(out.join("")).toContain("이미지 첨부")
+      await session.handleLine(`/image ${pathToFileURL(outside).href}`)
+      expect(session.attachments()).toHaveLength(2)
+    } finally {
+      rmSync(outside, { force: true })
+    }
   })
 
   test("/image 는 cwd 밖과 최대 개수를 넘는 첨부를 거부한다", async () => {
@@ -1042,6 +1074,18 @@ describe("model command", () => {
     expect(bodies).toHaveLength(1)
     expect(bodies[0]?.model).toBe("croak-small")
     expect(bodies[0]?.reasoning_effort).toBe("low")
+  })
+
+  test("/variant는 공급자 접두사가 붙은 기본 모델도 찾는다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("variant-prefix", out, { gate, model: "litellm-head/croak" })
+
+    await session.handleLine("/variant high")
+    expect(out.join("")).toContain("추론 수준: high (croak)")
+    await session.handleLine("안녕")
+    expect(bodies[0]?.reasoning_effort).toBe("high")
   })
 
   test("/variant는 현재 모델의 추론 수준만 바꾼다", async () => {

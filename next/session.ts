@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url"
 import { authorizeAnyTool, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { chatTurn, completion, type Call, type Message, type TokenUsage } from "./chat"
+import { chatTurn, completion, gateModelID, type Call, type Message, type TokenUsage } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -191,7 +191,12 @@ import { toLocalPath, type Inbound } from "./paths"
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_NAME_LEN = 64
 const MAX_DIFF_BYTES = 1024 * 1024
-const CHILD_MAX_ROUNDS = 6
+const CHILD_MAX_ROUNDS = 16
+/** 한 턴에서 허용할 모델-도구 라운드. 복잡한 탐색 작업을 위해 넉넉히 두고 환경 변수로 조절한다. */
+const MAIN_MAX_ROUNDS = (() => {
+  const raw = Number(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
+  return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : 32
+})()
 const MCP_LIST_LINES = 50
 
 /** 기본 도구별 authorizeTool 경로에서 이미 permit을 받는 도구. */
@@ -1009,7 +1014,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let activeModel = DEFAULT_MODEL
   const requestedModel = options.model ?? config.model
   if (requestedModel !== undefined) {
-    const model = normalizeModelId(requestedModel)
+    const model = normalizeModelId(gateModelID(requestedModel))
     if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${requestedModel}`)
     activeModel = model
   }
@@ -3307,7 +3312,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         [{ role: "system", content: activeAgent.prompt + skillPrompt() + projectInstructions + taskNotice }, ...conversation, user],
         agentTools(activeAgent, 0),
         runTool(activeAgent, 0),
-        8,
+        MAIN_MAX_ROUNDS,
         useModel,
         reasoning,
         pluginContext(activeAgent),
@@ -3640,7 +3645,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     try {
-      const file = validateReadTarget(cwd, toLocalPath(arg))
+      const local = toLocalPath(arg)
+      // 드래그로 넣은 사용자 이미지는 cwd 밖 절대 경로도 허용한다.
+      const file = isAbsolute(local) ? local : validateReadTarget(cwd, local)
       const image = readImageFile(file)
       addImages([image])
       emit(`이미지 첨부: ${describeImage(image)} · 대기 ${pendingImages.length}/${MAX_ATTACHMENTS}`)
@@ -4085,8 +4092,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (kind === "variants") {
       const failure = await loadKnownModels()
       if (failure) return { items: [], note: `모델 목록을 가져오지 못했다: ${failure}` }
-      const info = knownModels?.find((model) => model.id === activeModel)
-      if (!info) return { items: [], note: `현재 모델 정보를 찾지 못했다: ${activeModel}` }
+      const currentModel = gateModelID(activeModel)
+      const info = knownModels?.find((model) => model.id === currentModel) ?? knownModels?.find((model) => model.id === DEFAULT_MODEL)
+      if (!info) {
+        return {
+          note: `현재 모델 정보를 찾지 못했다: ${currentModel}`,
+          items: ["none", "low", "medium", "high"].map((level) => ({ value: level, label: level, current: level === activeReasoning })),
+        }
+      }
       return {
         note:
           info.levels.length === 0
@@ -4333,7 +4346,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit("사용법: /model [별칭] [수준]")
       return
     }
-    const id = normalizeModelId(args[0])
+    const id = normalizeModelId(gateModelID(args[0]))
     if (!id) {
       emit(`오류: 모델 별칭이 올바르지 않다: ${args[0]}`)
       return
@@ -4363,7 +4376,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const variantCommand = async (argText: string): Promise<void> => {
     const failure = await loadKnownModels()
-    const info = failure ? null : knownModels?.find((model) => model.id === activeModel)
+    const currentModel = gateModelID(activeModel)
+    const info = failure
+      ? null
+      : knownModels?.find((model) => model.id === currentModel) ?? knownModels?.find((model) => model.id === DEFAULT_MODEL)
     const arg = argText.trim()
     if (!arg) {
       emit(`현재 모델: ${activeModel}${activeReasoning ? ` (${activeReasoning})` : ""}`)
@@ -4392,13 +4408,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!failure && (!info || !info.levels.includes(level))) {
       emit(
         info
-          ? `오류: ${activeModel} 모델은 '${level}' 수준을 지원하지 않는다 (지원: ${info.levels.join(", ") || "없음"})`
-          : `오류: 현재 모델 정보를 찾지 못했다: ${activeModel}`,
+          ? `오류: ${currentModel} 모델은 '${level}' 수준을 지원하지 않는다 (지원: ${info.levels.join(", ") || "없음"})`
+          : `오류: 현재 모델 정보를 찾지 못했다: ${currentModel}`,
       )
       return
     }
     activeReasoning = level
-    emit(`추론 수준: ${activeReasoning} (${activeModel})`)
+    emit(`추론 수준: ${activeReasoning} (${currentModel})`)
     if (failure) emit(`모델 목록을 가져오지 못해 확인 없이 설정했다: ${failure}`)
     syncStatus()
   }
@@ -5194,7 +5210,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     const trimmed = line.trim()
-    if (!trimmed) return
+    if (!trimmed) {
+      // 텍스트 없이 이미지만 붙여 Enter 한 경우에도 이미지 턴을 보낸다.
+      if (pendingImages.length > 0) {
+        const images = pendingImages
+        pendingImages = []
+        await chat("", undefined, images)
+      }
+      return
+    }
     if (trimmed.startsWith("!")) {
       const commandLine = trimmed.slice(1).trim()
       if (!commandLine) {

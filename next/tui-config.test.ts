@@ -108,7 +108,7 @@ describe("tui-config 파일", () => {
     const file = configFile("{")
     const config = loadTuiConfig(file)
     expect(config.theme).toBe("opencode")
-    expect(config.keybinds.app_exit).toBe("ctrl+c")
+    expect(config.keybinds.app_exit).toBe("ctrl+q")
   })
 
   test("문자열 안의 //는 주석으로 지우지 않는다", () => {

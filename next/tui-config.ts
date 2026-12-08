@@ -194,7 +194,7 @@ export function resolveTheme(
 }
 
 const KEYBIND_DEFINITIONS = {
-  app_exit: { default: "ctrl+c", description: "세션을 중단하고 TUI를 닫는다" },
+  app_exit: { default: "ctrl+q", description: "세션을 중단하고 TUI를 닫는다" },
   input_submit: { default: "enter", description: "입력한 줄을 보낸다" },
   session_abort: { default: "escape", description: "진행 중인 모델 요청을 중단하고 세션은 유지한다" },
   input_backspace: { default: "backspace", description: "커서 앞 글자를 지운다" },

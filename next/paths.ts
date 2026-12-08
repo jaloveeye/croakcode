@@ -65,6 +65,16 @@ export function toLocalPath(raw: string): string {
   let value = raw.trim()
   const quoted = /^(['"])(.*)\1$/.exec(value)
   if (quoted) value = quoted[2] ?? value
+  // 터미널/브라우저 드래그가 file:// URI를 넣는 경우도 받아들인다.
+  if (/^file:\/\//i.test(value)) {
+    try {
+      const url = new URL(value)
+      value = decodeURIComponent(url.pathname)
+      if (/^\/[A-Za-z]:\//.test(value)) value = value.slice(1)
+    } catch {
+      // URL이 아니면 아래 일반 경로 처리로 넘긴다.
+    }
+  }
   if (process.platform === "win32") return value
   const drive = /^([A-Za-z]):[\\/](.*)$/.exec(value)
   if (drive) return `/mnt/${drive[1]!.toLowerCase()}/${(drive[2] ?? "").replace(/\\/g, "/")}`
