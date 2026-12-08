@@ -289,6 +289,20 @@ function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex")
 }
 
+/** 게이트와 같은 규칙으로 객체 키를 정렬한 JSON. permit args 해시가 이걸 쓴다. */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null)
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(",")}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`
+}
+
+export function argsHash(value: unknown): string {
+  return sha256Hex(canonicalJson(value ?? {}))
+}
+
 export type PermitPayload = {
   aud: string
   sid: string
@@ -433,22 +447,19 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
  * 도구 실행 허가를 게이트에 요청하고 서명된 permit을 검증한다.
  * args 는 도구별로 정해진 키만 포함해야 하며, 그대로 해시되어 서명 대상이 된다.
  */
-export async function authorizeTool(
+async function requestPermit(
   gate: Gate,
   ids: { sid: string; rid: string; pid: string },
-  tool: PermitTool,
-  args: Record<string, unknown>,
+  tool: string,
+  hash: string,
   claim: (nonce: string, exp: number) => boolean,
 ): Promise<PermitPayload> {
-  validatePermitArgs(tool, args)
-
-  const argsHash = sha256Hex(JSON.stringify(args))
   const body = {
     sid: ids.sid,
     rid: ids.rid,
     pid: ids.pid,
     tool,
-    args: argsHash,
+    args: hash,
     rev: 0,
   }
 
@@ -470,7 +481,35 @@ export async function authorizeTool(
   const token = (data as Record<string, unknown>).token
   if (!isString(token)) throw new Error("permit_malformed")
 
-  return verifyPermit(token, { sid: ids.sid, pid: ids.pid, rid: ids.rid, tool, args: argsHash }, gate.publicKey, claim)
+  return verifyPermit(token, { sid: ids.sid, pid: ids.pid, rid: ids.rid, tool, args: hash }, gate.publicKey, claim)
+}
+
+/**
+ * 도구 실행 허가를 게이트에 요청하고 서명된 permit을 검증한다.
+ * args 는 도구별로 정해진 키만 포함해야 하며, 게이트와 같은 canonical JSON으로 해시한다.
+ */
+export async function authorizeTool(
+  gate: Gate,
+  ids: { sid: string; rid: string; pid: string },
+  tool: PermitTool,
+  args: Record<string, unknown>,
+  claim: (nonce: string, exp: number) => boolean,
+): Promise<PermitPayload> {
+  validatePermitArgs(tool, args)
+  return await requestPermit(gate, ids, tool, argsHash(args), claim)
+}
+
+/** 읽기/쓰기처럼 미리 정한 모양이 없는 도구도 모델이 보낸 인자 전체로 허가를 받는다. */
+export async function authorizeAnyTool(
+  gate: Gate,
+  ids: { sid: string; rid: string; pid: string },
+  tool: string,
+  args: unknown,
+  claim: (nonce: string, exp: number) => boolean,
+): Promise<PermitPayload> {
+  const name = typeof tool === "string" ? tool.trim() : ""
+  if (!name) throw new Error("permit_malformed")
+  return await requestPermit(gate, ids, name, argsHash(args), claim)
 }
 
 export async function authorizeRead(
@@ -480,4 +519,21 @@ export async function authorizeRead(
   claim: (nonce: string, exp: number) => boolean,
 ): Promise<PermitPayload> {
   return await authorizeTool(gate, ids, "read", args, claim)
+}
+
+/**
+ * 이 로그인에서 실행 허가를 검증해야 하는지. 게이트가 공개키를 주거나
+ * required로 표시하면 켜진다. 키 없이 required만 있으면 fail-closed다.
+ */
+export function permitsRequired(): boolean {
+  const config = loadConfig()
+  if (isString(config.CROAKCODE_GATE_PERMIT_PUBLIC_KEY)) return true
+  try {
+    const session = loadAuthSession()
+    const permits = session?.execution_permits
+    if (!permits) return false
+    return permits.required === true || (typeof permits.public_key === "string" && permits.public_key.length > 0)
+  } catch {
+    return false
+  }
 }

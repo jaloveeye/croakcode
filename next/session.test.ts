@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
-import type { Gate } from "./gate"
+import { argsHash, type Gate } from "./gate"
 import type { Message } from "./chat"
 import type { PluginEvent } from "./plugins"
 import type { Ask } from "./question"
@@ -551,6 +551,49 @@ describe("websearch/repo_clone", () => {
       globalThis.fetch = originalFetch
       if (originalProvider === undefined) delete process.env.CROAKCODE_WEBSEARCH_PROVIDER
       else process.env.CROAKCODE_WEBSEARCH_PROVIDER = originalProvider
+    }
+  })
+
+  test("게이트 실행 허가가 켜지면 websearch도 모델 인자 전체로 permit을 받는다", async () => {
+    const originalFetch = globalThis.fetch
+    const originalProvider = process.env.CROAKCODE_WEBSEARCH_PROVIDER
+    const originalKey = process.env.CROAKCODE_GATE_PERMIT_PUBLIC_KEY
+    process.env.CROAKCODE_WEBSEARCH_PROVIDER = "exa"
+    process.env.CROAKCODE_GATE_PERMIT_PUBLIC_KEY = "test-key"
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ result: { content: [{ type: "text", text: "서울은 맑음" }] } }), {
+        status: 200,
+      })) as typeof fetch
+    try {
+      const bodies: CapturedBody[] = []
+      const args = { query: "서울 날씨", numResults: 2 }
+      const base = permitScriptGate(bodies, (_body, index) => {
+        if (index === 0) return tool("websearch", args)
+        return textEvents("검색했다")
+      })
+      const permits: Array<{ tool: string; args: string }> = []
+      const gate: Gate = {
+        publicKey: base.publicKey,
+        post(route, raw, identity, timeoutMs, headers, signal) {
+          if (route === "/v1/execution-permits") permits.push(raw as { tool: string; args: string })
+          return base.post(route, raw, identity, timeoutMs, headers, signal)
+        },
+      }
+      const session = await openWith("websearch-permit", [], { gate })
+
+      await session.handleLine("서울 날씨 알려줘")
+
+      expect(permits).toHaveLength(1)
+      expect(permits[0]?.tool).toBe("websearch")
+      expect(permits[0]?.args).toBe(argsHash(args))
+      const result = bodies[1]?.messages.find((message) => message.role === "tool")
+      expect(result?.content).toContain("서울은 맑음")
+    } finally {
+      globalThis.fetch = originalFetch
+      if (originalProvider === undefined) delete process.env.CROAKCODE_WEBSEARCH_PROVIDER
+      else process.env.CROAKCODE_WEBSEARCH_PROVIDER = originalProvider
+      if (originalKey === undefined) delete process.env.CROAKCODE_GATE_PERMIT_PUBLIC_KEY
+      else process.env.CROAKCODE_GATE_PERMIT_PUBLIC_KEY = originalKey
     }
   })
 

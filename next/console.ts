@@ -6,6 +6,7 @@ import { join } from "node:path"
 
 import { caFile } from "./auth"
 import { dataDir, ensurePrivateDir } from "./paths"
+import { VERSION } from "./version"
 
 export const DEFAULT_CONSOLE_URL = "https://console.croakcode.ai"
 const CLIENT_ID = "croakcode-cli"
@@ -173,7 +174,7 @@ async function callRaw(
   options: { body?: unknown; token?: string } = {},
 ): Promise<JsonResponse> {
   const headers: Record<string, string> = { accept: "application/json" }
-  if (process.env.CROAKCODE_CLIENT_VERSION) headers["x-croak-client-version"] = process.env.CROAKCODE_CLIENT_VERSION
+  headers["x-croak-client-version"] = process.env.CROAKCODE_CLIENT_VERSION?.trim() || VERSION
   if (options.body !== undefined) headers["content-type"] = "application/json"
   if (options.token) headers.authorization = `Bearer ${options.token}`
   let response: Response

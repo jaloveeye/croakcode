@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto"
-import { authorizeRead, authorizeTool, GATE_CLIENT_VERSION, type Gate, type PermitTool } from "./gate"
+import { authorizeAnyTool, authorizeRead, authorizeTool, canonicalJson, GATE_CLIENT_VERSION, type Gate, type PermitTool } from "./gate"
 import { VERSION } from "./version"
 
 const ids = { sid: "sid-1", rid: "rid-1", pid: "pid-1" }
@@ -12,11 +12,11 @@ function b64url(value: Buffer): string {
 }
 
 function hashArgs(args: Record<string, unknown>): string {
-  return createHash("sha256").update(JSON.stringify(args), "utf8").digest("hex")
+  return createHash("sha256").update(canonicalJson(args), "utf8").digest("hex")
 }
 
 function permit(
-  tool: PermitTool,
+  tool: string,
   args: Record<string, unknown>,
   overrides: Record<string, unknown> = {},
   privateKey: KeyObject = keys.privateKey,
@@ -137,6 +137,17 @@ describe("gate permit", () => {
       }),
       "permit_nonce_unavailable",
     )
+  })
+
+  test("canonical JSON은 키 순서와 무관하고, 임의 도구 인자 전체를 해시한다", async () => {
+    expect(canonicalJson({ b: 1, a: { d: 2, c: 3 } })).toBe('{"a":{"c":3,"d":2},"b":1}')
+    const args = { numResults: 2, query: "서울 날씨" }
+    const gate = gateFor((body) => permit(body.tool as string, args))
+    const permitPayload = await authorizeAnyTool(gate, ids, "websearch", args, () => true)
+    expect(permitPayload.tool).toBe("websearch")
+    const body = gate.calls[0] as { body: { tool: string; args: string } }
+    expect(body.body.tool).toBe("websearch")
+    expect(body.body.args).toBe(hashArgs(args))
   })
 
   test("도구별 인자 모양을 엄격히 검사한다", async () => {

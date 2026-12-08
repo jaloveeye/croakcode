@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite"
 import { createHistoryStore, createStore } from "./store"
 import { registerProject } from "./project"
 import type { Message } from "./chat"
+import { canonicalJson } from "./gate"
 import { VERSION } from "./version"
 
 const ENTRY = join(import.meta.dir, "cli.ts")
@@ -291,7 +292,7 @@ function startServer(mode: Mode): void {
         lastPermit.tool = tool
         lastPermit.argsHash = argsHash
         const now = Date.now()
-        const signedArgs = mode === "wrongArgs" ? sha256Hex(JSON.stringify({ filePath: "OTHER.md" })) : argsHash
+        const signedArgs = mode === "wrongArgs" ? sha256Hex(canonicalJson({ filePath: "OTHER.md" })) : argsHash
         const token = signPermit({
           aud: "croakcode",
           sid,
@@ -1743,7 +1744,7 @@ exit 1
         expect(tool).toBeDefined()
         expect(tool?.content).toContain(README_MARKER)
         expect(tool?.content).not.toContain(OTHER_MARKER)
-        const expectedDigest = sha256Hex(JSON.stringify({ filePath: "README.md" }))
+        const expectedDigest = sha256Hex(canonicalJson({ filePath: "README.md" }))
         expect(expectedDigest).toHaveLength(64)
       } finally {
         db.close()
@@ -1854,7 +1855,7 @@ exit 1
       expect(result.code).toBe(0)
       expect(result.stdout).toContain(KOREAN_REPLY)
       expect(lastPermit.tool).toBe("shell")
-      expect(lastPermit.argsHash).toBe(sha256Hex(JSON.stringify({ command: "printf", args: ["approved"] })))
+      expect(lastPermit.argsHash).toBe(sha256Hex(canonicalJson({ command: "printf", args: ["approved"] })))
     } finally {
       stopServer()
     }
@@ -1915,7 +1916,7 @@ exit 1
       expect(result.code).toBe(0)
       expect(result.stdout).toContain(KOREAN_REPLY)
       expect(lastPermit.tool).toBe("glob")
-      expect(lastPermit.argsHash).toBe(sha256Hex(JSON.stringify({ pattern: "**/*.md" })))
+      expect(lastPermit.argsHash).toBe(sha256Hex(canonicalJson({ pattern: "**/*.md" })))
     } finally {
       stopServer()
     }
@@ -1930,7 +1931,7 @@ exit 1
       expect(result.stdout).toContain(KOREAN_REPLY)
       expect(lastPermit.tool).toBe("grep")
       expect(lastPermit.argsHash).toBe(
-        sha256Hex(JSON.stringify({ pattern: "CROAK_TEST", include: "README*.md" })),
+        sha256Hex(canonicalJson({ pattern: "CROAK_TEST", include: "README*.md" })),
       )
     } finally {
       stopServer()
@@ -1945,7 +1946,7 @@ exit 1
       expect(result.code).toBe(0)
       expect(result.stdout).toContain(KOREAN_REPLY)
       expect(lastPermit.tool).toBe("shell")
-      expect(lastPermit.argsHash).toBe(sha256Hex(JSON.stringify({ command: "bun", args: ["--version"] })))
+      expect(lastPermit.argsHash).toBe(sha256Hex(canonicalJson({ command: "bun", args: ["--version"] })))
     } finally {
       stopServer()
     }
@@ -1972,7 +1973,7 @@ exit 1
       expect(result.code).toBe(0)
       expect(result.stdout).toContain(KOREAN_REPLY)
       expect(lastPermit.tool).toBe("apply_patch")
-      expect(lastPermit.argsHash).toBe(sha256Hex(JSON.stringify({ patchText: PATCH_TEXT })))
+      expect(lastPermit.argsHash).toBe(sha256Hex(canonicalJson({ patchText: PATCH_TEXT })))
       expect(readFileSync(join(workspace, PATCHED_FILE), "utf8")).toBe("patched by tool\n")
     } finally {
       stopServer()
@@ -2378,7 +2379,7 @@ exit 1
       expect(readFileSync(join(workspace, "OUT.md"), "utf8")).toBe("written by tool\n")
       expect(lastPermit.tool).toBe("write")
       expect(lastPermit.argsHash).toBe(
-        sha256Hex(JSON.stringify({ filePath: "OUT.md", content: "written by tool\n" })),
+        sha256Hex(canonicalJson({ filePath: "OUT.md", content: "written by tool\n" })),
       )
     } finally {
       stopServer()
@@ -2435,7 +2436,7 @@ exit 1
       expect(lastPermit.tool).toBe("edit")
       expect(lastPermit.argsHash).toBe(
         sha256Hex(
-          JSON.stringify({ filePath: "EDIT.md", oldString: "beta", newString: "BETA", replaceAll: false }),
+          canonicalJson({ filePath: "EDIT.md", oldString: "beta", newString: "BETA", replaceAll: false }),
         ),
       )
     } finally {

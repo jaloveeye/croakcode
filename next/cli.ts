@@ -3378,6 +3378,9 @@ async function startTuiPlugins(write: (line: string) => void, permissionMode?: (
   for (const skip of plugins.skipped) {
     if (skip.reason === "untrusted") {
       write(`(플러그인 건너뜀) ${skip.file}: 프로젝트 TUI 플러그인은 CROAKCODE_TRUST_PROJECT_PLUGINS=1 일 때만 로드한다`)
+    } else if (skip.reason === "jsx_unsupported" && process.env.CROAKCODE_TUI_PLUGIN_DEBUG) {
+      // upstream opentui(.tsx/.jsx) 플러그인은 next TUI가 그릴 수 없어 조용히 건너뛴다.
+      write(`(플러그인 건너뜀) ${skip.file}: JSX/Solid TUI 플러그인은 이 버전에서 지원하지 않는다`)
     }
   }
   return plugins

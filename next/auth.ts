@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { VERSION } from "./version"
 
 /** access token 만료 이 시간 전에 미리 갱신한다. */
 export const REFRESH_EARLY_MS = 10 * 60 * 1000
@@ -144,7 +145,9 @@ function tlsOptions(): { tls?: { ca: string } } {
 
 async function call(method: string, route: string, options: { body?: unknown; token?: string } = {}): Promise<any> {
   const headers: Record<string, string> = { accept: "application/json" }
-  if (process.env.CROAKCODE_CLIENT_VERSION) headers["x-croak-client-version"] = process.env.CROAKCODE_CLIENT_VERSION
+  // 게이트는 클라이언트 버전을 보고 최소 버전 미만을 막는다. 로컬 테스트만
+  // 환경 변수로 덮어쓸 수 있게 하고, 기본값은 배포 버전을 보낸다.
+  headers["x-croak-client-version"] = process.env.CROAKCODE_CLIENT_VERSION?.trim() || VERSION
   if (options.body !== undefined) headers["content-type"] = "application/json"
   if (options.token) headers.authorization = `Bearer ${options.token}`
   const base = requireAuthUrl()
@@ -162,10 +165,11 @@ async function call(method: string, route: string, options: { body?: unknown; to
   }
   const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
   if (!response.ok) {
+    const message = typeof data.message === "string" ? data.message.trim() : ""
     throw new AuthError(
       response.status,
       typeof data.error === "string" ? data.error : "error",
-      typeof data.message === "string" ? data.message : `HTTP ${response.status}`,
+      message || `HTTP ${response.status}`,
     )
   }
   return data

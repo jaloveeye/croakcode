@@ -4,7 +4,7 @@ import { createInterface } from "node:readline"
 import { existsSync } from "node:fs"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { authorizeTool, openGate, type Gate, type PermitPayload } from "./gate"
+import { authorizeAnyTool, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { chatTurn, completion, type Call, type Message, type TokenUsage } from "./chat"
@@ -193,6 +193,11 @@ const MAX_NAME_LEN = 64
 const MAX_DIFF_BYTES = 1024 * 1024
 const CHILD_MAX_ROUNDS = 6
 const MCP_LIST_LINES = 50
+
+/** 기본 도구별 authorizeTool 경로에서 이미 permit을 받는 도구. */
+const PERMIT_SECURED_TOOLS = new Set(["read", "write", "edit", "glob", "grep", "shell", "apply_patch", "lsp"])
+/** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
+const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
 
 /** `/agent-perm`으로 세션별로 켜고 끌 수 있는 도구. */
 const PERMISSION_TOOLS = [
@@ -2162,16 +2167,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       } catch (error) {
         return `오류: ${(error as Error).message}`
       }
-      const permitArgs: Record<string, unknown> = { operation, filePath }
-      if (typeof args.line === "number") permitArgs.line = args.line
-      if (typeof args.character === "number") permitArgs.character = args.character
-      if (typeof args.query === "string") permitArgs.query = args.query
       try {
-        const permit = await authorizeTool(
+        const permit = await authorizeAnyTool(
           getGate(),
           { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
           "lsp",
-          permitArgs,
+          args,
           claimNonce,
         )
         recordPermit(permit)
@@ -2221,25 +2222,25 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await sendTo(String(args.to ?? ""), String(args.text ?? ""))
     }
     if (name === "read") {
-      return await readTool(args.filePath, args.offset, args.limit, recordPermit)
+      return await readTool(args.filePath, args.offset, args.limit, recordPermit, args)
     }
     if (name === "write") {
-      return await writeTool(args.filePath, args.content, recordPermit)
+      return await writeTool(args.filePath, args.content, recordPermit, args)
     }
     if (name === "edit") {
-      return await editTool(args.filePath, args.oldString, args.newString, args.replaceAll, recordPermit)
+      return await editTool(args.filePath, args.oldString, args.newString, args.replaceAll, recordPermit, args)
     }
     if (name === "glob") {
-      return await globTool(args.pattern, args.path, recordPermit)
+      return await globTool(args.pattern, args.path, recordPermit, args)
     }
     if (name === "grep") {
-      return await grepTool(args.pattern, args.include, args.path, recordPermit)
+      return await grepTool(args.pattern, args.include, args.path, recordPermit, args)
     }
     if (name === "shell") {
-      return await shellTool(args.command, args.args, agent, call.id, taskId, recordPermit)
+      return await shellTool(args.command, args.args, agent, call.id, taskId, recordPermit, args)
     }
     if (name === "apply_patch") {
-      return await applyPatchTool(args.patchText, recordPermit)
+      return await applyPatchTool(args.patchText, recordPermit, args)
     }
     return "오류: 알 수 없는 도구다"
   }
@@ -2267,6 +2268,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
     } catch {
       // 인자가 깨졌으면 도구 수준 검사만 하고, 실제 도구가 오류를 돌려준다.
+    }
+    // 읽기/쓰기 외 도구(websearch·webfetch·MCP 등)도 게이트 실행 허가가 필요하다.
+    // 허가를 받지 못하면 결과 대신 고정 문자열을 보내 게이트가 세션 전체를 막지 않게 한다.
+    if (permitsRequired() && !PERMIT_SECURED_TOOLS.has(name)) {
+      try {
+        const permit = await authorizeAnyTool(
+          getGate(),
+          { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
+          name,
+          authorityArgs,
+          claimNonce,
+        )
+        if (taskId) auditChildPermit(taskId, agent.name, name, permit)
+      } catch {
+        auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permit")
+        return UNRUN_RESULT
+      }
     }
     if (taskId) {
       // 위임 principal/grant가 살아 있고 이 도구를 허용하는지 실행 직전에 확인한다(fail-closed).
@@ -2445,6 +2463,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     rawOffset: unknown,
     rawLimit: unknown,
     onPermit?: (permit: PermitPayload) => void,
+    modelArgs: Record<string, unknown> = { filePath: rawPath },
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "read")) return "오류: 로컬 정책이 read 도구를 금지한다"
     const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
@@ -2475,7 +2494,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (offset !== undefined) permitArgs.offset = offset
     if (limit !== undefined) permitArgs.limit = limit
     try {
-      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", permitArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2500,6 +2519,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     rawPath: unknown,
     content: unknown,
     onPermit?: (permit: PermitPayload) => void,
+    modelArgs: Record<string, unknown> = { filePath: rawPath, content },
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "write")) return "오류: 로컬 정책이 write 도구를 금지한다"
     const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
@@ -2514,7 +2534,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", { filePath, content }, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2543,6 +2563,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     newString: unknown,
     replaceAll: unknown,
     onPermit?: (permit: PermitPayload) => void,
+    modelArgs: Record<string, unknown> = { filePath: rawPath, oldString, newString, replaceAll },
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "edit")) return "오류: 로컬 정책이 edit 도구를 금지한다"
     const filePath = typeof rawPath === "string" ? rawPath.trim() : ""
@@ -2560,7 +2581,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const pid = `apr_${randomUUID()}`
     const args = { filePath, oldString, newString, replaceAll: replaceAll === true }
     try {
-      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", args, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2608,6 +2629,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     rawPattern: unknown,
     rawPath: unknown,
     onPermit?: (permit: PermitPayload) => void,
+    modelArgs: Record<string, unknown> = { pattern: rawPattern, path: rawPath },
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "glob")) return "오류: 로컬 정책이 glob 도구를 금지한다"
     const pattern = typeof rawPattern === "string" ? rawPattern.trim() : ""
@@ -2624,7 +2646,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", permitArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2645,6 +2667,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     rawInclude: unknown,
     rawPath: unknown,
     onPermit?: (permit: PermitPayload) => void,
+    modelArgs: Record<string, unknown> = { pattern: rawPattern, include: rawInclude, path: rawPath },
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "grep")) return "오류: 로컬 정책이 grep 도구를 금지한다"
     const pattern = typeof rawPattern === "string" ? rawPattern.trim() : ""
@@ -2659,7 +2682,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern, include }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", permitArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2739,6 +2762,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     callID?: string,
     taskId?: string,
     onPermit?: (permit: PermitPayload) => void,
+    modelArgs?: Record<string, unknown>,
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "shell")) {
       auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "policy")
@@ -2787,7 +2811,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", { command, args }, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", modelArgs ?? { command, args }, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2811,6 +2835,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const applyPatchTool = async (
     rawPatch: unknown,
     onPermit?: (permit: PermitPayload) => void,
+    modelArgs: Record<string, unknown> = { patchText: rawPatch },
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "apply_patch")) return "오류: 로컬 정책이 apply_patch 도구를 금지한다"
     if (typeof rawPatch !== "string" || rawPatch.trim().length === 0) return "오류: patchText가 비어 있다"
@@ -2823,7 +2848,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", { patchText: rawPatch }, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -3650,13 +3675,20 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       pendingLogin = { verifier }
       const opened = process.env.CROAK_NO_BROWSER ? false : openBrowser(url)
-      emit(opened ? "브라우저에서 croak 로그인 페이지를 열었다." : "브라우저를 열지 못했다.")
-      emit(`로그인 주소: ${url}`)
-      emit(
-        options.tui
-          ? "화면에 나온 확인 코드를 입력줄에 입력하라."
-          : "로그인한 뒤 화면에 나온 확인 코드를 `/login <코드>`로 입력하라.",
-      )
+      if (options.tui) {
+        // TUI에서는 대화 로그를 로그인 안내로 채우지 않는다. 브라우저를 열지
+        // 못했을 때만 주소를 남겨 사용자가 직접 열 수 있게 한다.
+        emit(
+          opened
+            ? "브라우저에서 로그인하세요. 화면에 나온 확인 코드를 입력줄에 입력하라."
+            : `브라우저를 열지 못했다. 로그인 주소: ${url}`,
+        )
+        if (!opened) emit("화면에 나온 확인 코드를 입력줄에 입력하라.")
+      } else {
+        emit(opened ? "브라우저에서 croak 로그인 페이지를 열었다." : "브라우저를 열지 못했다.")
+        emit(`로그인 주소: ${url}`)
+        emit("로그인한 뒤 화면에 나온 확인 코드를 `/login <코드>`로 입력하라.")
+      }
       return
     }
     if (!pendingLogin) {
@@ -5082,7 +5114,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return
       }
       const [command, ...args] = argv
-      const result = await shellTool(command, args, activeAgent)
+      const result = await shellTool(command, args, activeAgent, undefined, undefined, undefined, { command, args })
       for (const outputLine of result.split("\n")) emit(outputLine)
       return
     }

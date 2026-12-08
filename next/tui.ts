@@ -167,8 +167,8 @@ export type TuiOptions = {
   stashFile?: string
   /** 클립보드 이미지 읽기. 테스트에서 바꿔 끼운다. */
   readClipboard?: () => ImageAttachment | null
-  /** 선택한 텍스트를 클립보드에 쓰기. 테스트에서 바꿔 끼운다. */
-  writeClipboard?: (text: string) => void
+  /** 선택한 텍스트를 클립보드에 쓰기. false를 돌려주면 복사 실패로 안내한다. */
+  writeClipboard?: (text: string) => boolean | void
   /** 테마/키바인드 설정. 없으면 `tui.json`을 읽는다. */
   config?: TuiConfig
   /** `@` 파일 멘션 후보. 테스트에서 고정 목록을 주입한다. */
@@ -181,27 +181,60 @@ export type TuiOptions = {
   launchpad?: boolean
 }
 
-/** OSC 52 와 플랫폼 클립보드 도구를 함께 시도한다. 실패해도 TUI 는 계속 동작한다. */
-function defaultWriteClipboard(text: string, write: (value: string) => void): void {
-  write(`${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
-  const commands: Array<[string, string[]]> =
-    process.platform === "darwin"
-      ? [["pbcopy", []]]
-      : process.platform === "win32"
-        ? [["clip", []]]
-        : [
-            ...(process.env.WAYLAND_DISPLAY ? ([["wl-copy", []]] as Array<[string, string[]]>) : []),
-            ["xclip", ["-selection", "clipboard"]],
-            ["xsel", ["--clipboard", "--input"]],
-          ]
-  for (const [command, args] of commands) {
+type ClipboardCommand = { command: string; args: string[]; utf16le?: boolean }
+
+/** 플랫폼별 클립보드 후보. WSL은 Windows 쪽 clip.exe를 우선 쓴다. */
+export function clipboardPlan(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): ClipboardCommand[] {
+  if (platform === "darwin") return [{ command: "pbcopy", args: [] }]
+  if (platform === "win32") return [{ command: "clip", args: [] }]
+  const commands: ClipboardCommand[] = []
+  if (env.WSL_DISTRO_NAME || env.WSL_INTEROP) {
+    // win32yank은 UTF-8을 그대로 받고, clip.exe는 UTF-16LE 입력을 기대한다.
+    commands.push({ command: "win32yank.exe", args: ["-i"] })
+    const clip = ["/mnt/c/Windows/System32/clip.exe", "/mnt/c/WINDOWS/system32/clip.exe"].find(exists)
+    commands.push({ command: clip ?? "clip.exe", args: [], utf16le: true })
+  }
+  if (env.WAYLAND_DISPLAY) commands.push({ command: "wl-copy", args: [] })
+  if (env.DISPLAY) {
+    commands.push(
+      { command: "xclip", args: ["-selection", "clipboard"] },
+      { command: "xsel", args: ["--clipboard", "--input"] },
+    )
+  }
+  return commands
+}
+
+/** OSC 52를 보내도 되는 터미널인지. Windows Terminal/WSL은 raw 코드가 보일 수 있어 끈다. */
+export function allowOsc52(env: NodeJS.ProcessEnv = process.env): boolean {
+  const override = env.CROAKCODE_OSC52?.trim().toLowerCase()
+  if (override === "1" || override === "true" || override === "yes") return true
+  if (override === "0" || override === "false" || override === "no") return false
+  if (env.WT_SESSION || env.WSL_DISTRO_NAME) return false
+  if (!env.TERM || env.TERM === "dumb" || env.TERM === "linux") return false
+  return true
+}
+
+/** 네이티브 클립보드 도구를 먼저 쓰고, 실패할 때만 OSC 52로 넘어간다. */
+export function defaultWriteClipboard(text: string, write: (value: string) => void): boolean {
+  for (const command of clipboardPlan()) {
     try {
-      const result = spawnSync(command, args, { input: text, timeout: 500 })
-      if (!result.error && result.status === 0) return
+      const result = spawnSync(command.command, command.args, {
+        input: command.utf16le ? Buffer.from(text, "utf16le") : text,
+        timeout: 800,
+        windowsHide: true,
+      })
+      if (!result.error && result.status === 0) return true
     } catch {
       // 다음 도구를 시도한다.
     }
   }
+  if (!allowOsc52()) return false
+  write(`${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
+  return true
 }
 
 function loadStash(file: string): string[] {
@@ -250,6 +283,8 @@ function incompleteEscape(text: string): boolean {
 export type Tui = {
   /** 출력 라인을 로그에 추가하고 다시 그린다. */
   writeLine(line: string): void
+  /** 대화 로그 대신 잠깐 보여 줄 시스템 안내를 띄우고 `/logs`에 남긴다. */
+  notice?(line: string, tone?: "info" | "error"): void
   /** diff 블록을 추가/삭제 색상으로 로그에 추가한다. 없으면 writeLine 으로 대체한다. */
   writeDiff?(text: string): void
   setStatus(patch: Partial<Status>): void
@@ -299,6 +334,10 @@ export function createTui(
     /** `/login` 뒤 브라우저에 표시된 확인 코드를 받는 입력 모드. */
     loginCode: false,
     log: [] as LogLine[],
+    /** 대화 로그와 섞지 않는 운영/시스템 안내. `/logs` 뷰어에 남긴다. */
+    notices: [] as Array<{ text: string; tone: "info" | "error" }>,
+    /** 입력줄 힌트 자리에 잠깐 보여 줄 최신 시스템 안내. */
+    notice: null as { text: string; tone: "info" | "error" } | null,
     logScroll: 0,
     input: "",
     cursor: 0,
@@ -495,6 +534,11 @@ export function createTui(
       state.slash ? [state.slash.query, state.slash.items.length, state.slash.selected] : null,
       state.mention ? [state.mention.start, state.mention.query, state.mention.items.length, state.mention.selected] : null,
       state.loginCode ? 1 : 0,
+      state.notice ? [state.notice.text, state.notice.tone] : null,
+      state.notices.length,
+      state.selection
+        ? [state.selection.start.row, state.selection.start.col, state.selection.end.row, state.selection.end.col]
+        : null,
       state.whichKey ? 1 : 0,
       state.viewer ? 1 : 0,
       state.dialog ? 1 : 0,
@@ -891,17 +935,22 @@ export function createTui(
             : s.activity === "busy"
               ? `Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`
               : `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`
-      const hintText = truncate(` ${scrollHint}${baseHint}`, mainWidth)
+      // 시스템 안내가 있으면 입력줄 힌트 자리에 잠깐 보여 준다. 대화 로그에는
+      // 넣지 않으므로 사용자가 놓치지 않도록 오류는 눈에 띄는 색을 쓴다.
+      const noticeText = state.notice ? `${state.notice.tone === "error" ? "!" : "·"} ${state.notice.text}` : ""
+      const hintText = truncate(` ${noticeText || `${scrollHint}${baseHint}`}`, mainWidth)
       if (isSpacious()) {
         // 입력 박스 상단·입력 줄과 같은 테두리 폭(boxWidth)으로 닫는다.
         const border = state.color ? DIM : ""
         const off = state.color ? RESET : ""
         const boxWidth = Math.max(4, mainWidth - 2)
-        const label = truncate(`─ ${baseHint}`, boxWidth)
+        const label = truncate(`─ ${noticeText || baseHint}`, boxWidth)
+        const noticeStyle = state.notice?.tone === "error" && state.color ? `${FG(state.theme.busy)}${BOLD}` : border
         const fill = "─".repeat(Math.max(0, boxWidth - displayWidth(label)))
-        rows.push(`${border}╰${off}${label}${fill}${border}╯${off}`)
+        rows.push(`${border}╰${off}${noticeStyle}${label}${fill}${border}╯${off}`)
       } else {
-        rows.push(state.color ? `${DIM}${hintText}${RESET}` : hintText)
+        const style = state.notice?.tone === "error" && state.color ? `${FG(state.theme.busy)}${BOLD}` : DIM
+        rows.push(state.color ? `${style}${hintText}${RESET}` : hintText)
       }
       if (state.sidebar) {
         const lines = sidebarLines()
@@ -978,6 +1027,38 @@ export function createTui(
       else if (inputOnly) draw({ inputOnly: true })
       else draw()
     }, 16)
+  }
+
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null
+  /** 시스템 안내를 `/logs`에 쌓고, 최신 항목은 입력줄 힌트 자리에 잠깐 보여 준다. */
+  const notice = (
+    line: string,
+    tone: "info" | "error" = "info",
+    options: { toast?: boolean; sticky?: boolean } = {},
+  ) => {
+    const text = line.trim()
+    if (!text) return
+    state.notices.push({ text, tone })
+    if (state.notices.length > 100) state.notices.splice(0, state.notices.length - 100)
+    if (options.toast === false) {
+      schedule()
+      return
+    }
+    state.notice = { text, tone }
+    if (noticeTimer) clearTimeout(noticeTimer)
+    noticeTimer = null
+    if (!options.sticky) {
+      noticeTimer = setTimeout(
+        () => {
+          noticeTimer = null
+          state.notice = null
+          schedule()
+        },
+        tone === "error" ? 12_000 : 6_000,
+      )
+      noticeTimer.unref?.()
+    }
+    schedule()
   }
 
   /** 외부 편집기를 위해 화면과 raw 입력을 잠시 되돌린다. */
@@ -1300,6 +1381,7 @@ export function createTui(
     { name: "redo", summary: "되돌린 턴을 복구한다" },
     { name: "fork", summary: "현재 세션을 복제해 새 세션으로 이어간다" },
     { name: "thinking", summary: "모델 사고 본문을 펼치거나 접는다" },
+    { name: "logs", summary: "시스템 안내와 플러그인 오류를 본다" },
     { name: "plugins", summary: "로드한 플러그인과 도구를 본다" },
     { name: "whoami", summary: "로그인 사용자를 본다" },
     { name: "login", summary: "croak-gate에 로그인한다" },
@@ -1437,6 +1519,7 @@ export function createTui(
       return
     }
     const line = state.input
+    state.selection = null
     state.input = ""
     state.cursor = 0
     state.mention = null
@@ -1465,7 +1548,7 @@ export function createTui(
         addLog("오류: 세션이 없어 로그인 코드를 보낼 수 없다.")
         return
       }
-      addLog("확인 코드를 제출했다.")
+      notice("확인 코드를 제출했다.")
       void state.session.handleLine(`/login ${code}`)
       return
     }
@@ -1485,6 +1568,22 @@ export function createTui(
     const command = line.trim()
     if (command === "/login") {
       startLogin()
+      return
+    }
+    if (command === "/logs") {
+      if (state.notices.length === 0) {
+        notice("시스템 로그가 없다.")
+        return
+      }
+      state.viewer = {
+        title: `시스템 로그 (${state.notices.length})`,
+        lines: state.notices.map(
+          (entry, index) => `${String(index + 1).padStart(3)} ${entry.tone === "error" ? "!" : "·"} ${entry.text}`,
+        ),
+        scroll: 0,
+        diff: false,
+      }
+      schedule()
       return
     }
     if (command === "/agents") {
@@ -1733,8 +1832,18 @@ export function createTui(
   const setInput = (value: string, cursor: number) => {
     state.input = value
     // 첫 글자를 칠 때 홈(개구리 런치패드)을 지우지 않는다. 제출해야 대화가 시작된다.
-    // 입력이 생기면 런치패드의 최근 세션 선택은 해제한다.
-    if (value.length > 0) state.recentSel = -1
+    // 입력이 생기면 런치패드의 최근 세션 선택과 잠깐 떠 있던 시스템 안내를 해제한다.
+    if (value.length > 0) {
+      state.recentSel = -1
+      state.selection = null
+      if (state.notice) {
+        state.notice = null
+        if (noticeTimer) {
+          clearTimeout(noticeTimer)
+          noticeTimer = null
+        }
+      }
+    }
     state.cursor = clamp(cursor, 0, value.length)
     refreshMention()
     refreshSlash()
@@ -2059,17 +2168,22 @@ export function createTui(
       const selection = state.selection
       if (!selection) return true
       selection.end = point()
-      state.selection = null
       const text = selectionText(selection, state.screenLines)
-      if (text) {
-        try {
-          writeClipboard(text)
-        } catch {
-          // 클립보드 도구가 없어도 화면은 계속 쓸 수 있게 둔다.
-        }
+      if (!text) {
+        state.selection = null
+        return true
       }
-      schedule()
-      return true
+      try {
+        if (writeClipboard(text) === false) throw new Error("clipboard_failed")
+        // 성공하면 선택 영역을 그대로 남겨 복사한 범위를 보여 준다. 여기서 전체
+        // 화면을 다시 그리지 않아 마우스를 뗄 때 깜빡이지 않는다.
+        return true
+      } catch {
+        state.selection = null
+        notice("클립보드에 복사하지 못했다.", "error")
+        schedule()
+        return true
+      }
     }
 
     // 왼쪽 버튼만 텍스트 선택에 쓴다. 가운데/오른쪽 버튼은 무시한다.
@@ -2186,7 +2300,7 @@ export function createTui(
     schedule()
   }
 
-  const handleViewerText = (text: string) => {
+  const handleViewerText = (text: string, final = false) => {
     while (text.length > 0) {
       const mouse = MOUSE_RE.exec(text)
       if (mouse && mouse.index === 0) {
@@ -2194,8 +2308,16 @@ export function createTui(
         text = text.slice(mouse[0].length)
         continue
       }
+      // 뷰어에서 Esc 하나만 누르면 타임아웃 뒤 final 로 들어온다. 이때
+      // 다시 pending 에 넣으면 영원히 닫히지 않으므로 바로 닫는다.
+      if (text === "\x1b" && final) {
+        handleViewerKey("\x1b")
+        text = ""
+        break
+      }
       if (text[0] === "\x1b" && incompleteEscape(text)) {
         pending = text
+        queuePendingFlush()
         break
       }
       const m = ESC_RE.exec(text)
@@ -2207,6 +2329,7 @@ export function createTui(
       if (text[0] === "\x1b") {
         if (text.length === 1) {
           pending = text
+          queuePendingFlush()
           break
         }
         if (text[1] !== "[" && text[1] !== "O") {
@@ -2314,7 +2437,7 @@ export function createTui(
       return
     }
     if (state.viewer) {
-      handleViewerText(text)
+      handleViewerText(text, final)
       return
     }
 
@@ -2428,6 +2551,7 @@ export function createTui(
     if (pendingFlush) clearTimeout(pendingFlush)
     if (refresh) clearInterval(refresh)
     if (spinner) clearInterval(spinner)
+    if (noticeTimer) clearTimeout(noticeTimer)
     stdin.off("data", onData)
     stdout.off("resize", onResize)
     if (stdin.isTTY) stdin.setRawMode(false)
@@ -2435,13 +2559,48 @@ export function createTui(
     write(`${state.mouse ? MOUSE_OFF : ""}${CURSOR_DEFAULT}${CURSOR_SHOW}${ALT_OFF}`)
   }
 
+  /** 대화가 아닌 운영/시스템 안내인지 판별해 로그 대신 안내 영역으로 보낸다. */
+  const routeSystemNotice = (text: string): boolean => {
+    if (text.startsWith("(플러그인 오류)")) {
+      notice(text, "error")
+      return true
+    }
+    if (text.startsWith("(플러그인") || text.startsWith("플러그인 건너뜀")) {
+      notice(text)
+      return true
+    }
+    // 세션 시작·이어가기 안내는 `/logs`에만 남기고 대화 로그는 건드리지 않는다.
+    if (text.startsWith("세션 시작:") || text.startsWith("이전 대화 ")) {
+      notice(text, "info", { toast: false })
+      return true
+    }
+    if (
+      text.startsWith("브라우저에서 로그인") ||
+      text.startsWith("로그인 주소:") ||
+      text.startsWith("화면에 나온 확인 코드") ||
+      text.startsWith("로그인한 뒤 화면에 나온")
+    ) {
+      notice(text)
+      return true
+    }
+    if (text.startsWith("확인 코드를 제출했다.") || /님, 로그인했다\.$/.test(text)) {
+      notice(text)
+      return true
+    }
+    return false
+  }
+
   return {
     writeLine(line: string) {
       for (const entry of line.split("\n")) {
         // 로그인 주소를 받지 못한 오류 등으로 코드 입력 모드가 남지 않게 한다.
         if (state.loginCode && /^오류:/.test(entry)) state.loginCode = false
+        if (routeSystemNotice(entry)) continue
         addLog(entry)
       }
+    },
+    notice(line: string, tone: "info" | "error" = "info") {
+      notice(line, tone)
     },
     writeDiff(text: string) {
       for (const line of text.split("\n")) addLog(line, true)

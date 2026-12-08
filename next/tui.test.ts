@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
 import { PassThrough } from "node:stream"
-import { createTui } from "./tui"
+import { allowOsc52, clipboardPlan, createTui } from "./tui"
 import { defaultKeybinds, resolveTheme, type TuiConfig } from "./tui-config"
 import type { LoadedTuiPlugins, TuiPluginStateBinding } from "./tui-plugins"
 import type { Session, SessionChoiceKind, SessionChoices } from "./session"
@@ -1218,7 +1218,38 @@ describe("tui 마우스/로그 스크롤", () => {
     open.send("\x1b[<0;5;2m") // 놓기
     await sleep(30)
     expect(copied).toEqual(["hello"])
+    // 복사 뒤에도 선택 영역은 남아 복사한 범위를 보여 주고, 전체 화면을 다시 그리지 않는다.
+    expect(open.raw()).toContain("\x1b[7mhello\x1b[27m world")
+    open.send("x")
+    await sleep(30)
     expect(open.raw()).not.toContain("\x1b[7mhello\x1b[27m world")
+  })
+
+  test("클립보드 복사에 실패하면 안내하고 대화 로그는 건드리지 않는다", async () => {
+    open = harness({ writeClipboard: () => false })
+    open.tui.writeLine("hello world")
+    await sleep(30)
+    open.send("\x1b[<0;1;2M")
+    open.send("\x1b[<32;5;2M")
+    open.send("\x1b[<0;5;2m")
+    await sleep(30)
+    expect(open.frame()).toContain("클립보드에 복사하지 못했다")
+  })
+
+  test("WSL은 clip.exe에 UTF-16LE로 쓰고 OSC 52를 끈다", () => {
+    const env = { WSL_DISTRO_NAME: "Ubuntu", DISPLAY: ":0", TERM: "xterm-256color" } as NodeJS.ProcessEnv
+    const plan = clipboardPlan(env, "linux", (path) => path.includes("clip.exe"))
+    expect(plan[0]).toEqual({ command: "win32yank.exe", args: ["-i"] })
+    expect(plan[1]).toEqual({ command: "/mnt/c/Windows/System32/clip.exe", args: [], utf16le: true })
+    expect(plan.some((command) => command.command === "xclip")).toBe(true)
+    expect(allowOsc52(env)).toBe(false)
+    expect(allowOsc52({ ...env, CROAKCODE_OSC52: "1" } as NodeJS.ProcessEnv)).toBe(true)
+  })
+
+  test("일반 터미널은 OSC 52를 허용하고 WT_SESSION은 막는다", () => {
+    expect(allowOsc52({ TERM: "xterm-256color", TERM_PROGRAM: "iTerm.app" } as NodeJS.ProcessEnv)).toBe(true)
+    expect(allowOsc52({ TERM: "xterm-256color", WT_SESSION: "1" } as NodeJS.ProcessEnv)).toBe(false)
+    expect(allowOsc52({ TERM: "xterm-256color", CROAKCODE_OSC52: "0" } as NodeJS.ProcessEnv)).toBe(false)
   })
 
   test("휠 업으로 로그를 위로 스크롤하고 새 로그가 와도 위치를 유지한다", async () => {
@@ -2049,6 +2080,48 @@ describe("tui P0 orientation", () => {
     expect(screen).toContain("│ 답")
     expect(screen).not.toContain("(사용자)")
     expect(screen).not.toContain("(나)")
+  })
+
+  test("시스템 안내는 대화 로그를 채우지 않고 /logs에 남긴다", async () => {
+    open = harness({ launchpad: true, width: 100, height: 30 })
+    open.tui.writeLine("세션 시작: t1 (ses_home) 수신 규칙: hold 에이전트: croak")
+    open.tui.writeLine("(플러그인 오류) /tmp/plugin.tsx: Cannot find package '@opentui/solid'")
+    await sleep(30)
+    let screen = open.frame()
+    // 홈은 유지되고, 오류는 대화 로그가 아니라 입력줄 안내로만 보인다.
+    expect(screen).toContain("croakcode")
+    expect(screen).toContain("! (플러그인 오류)")
+    expect(screen).not.toContain("세션 시작:")
+
+    open.send("/logs\r")
+    await sleep(40)
+    expect(open.session.lines).toEqual([])
+    screen = open.frame()
+    expect(screen).toContain("시스템 로그 (2)")
+    expect(screen).toContain("세션 시작:")
+    expect(screen).toContain("Cannot find package")
+
+    // 뷰어를 닫고 대화를 시작하면 시스템 안내가 대화 로그에 섞이지 않는다.
+    open.send("\x1b")
+    await sleep(200)
+    expect(open.frame()).not.toContain("시스템 로그")
+    open.send("hi\r")
+    await sleep(40)
+    expect(open.session.lines).toEqual(["hi"])
+    screen = open.frame()
+    expect(screen).not.toContain("Cannot find package")
+    expect(screen).not.toContain("세션 시작:")
+  })
+
+  test("로그인 안내는 입력줄에 잠깐 보이고 코드 제출 뒤 사라진다", async () => {
+    open = harness({ width: 100, height: 30 })
+    open.tui.writeLine("브라우저에서 로그인하세요. 화면에 나온 확인 코드를 입력줄에 입력하라.")
+    await sleep(30)
+    expect(open.frame()).toContain("브라우저에서 로그인하세요")
+    open.send("ABCD-1234\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual(["ABCD-1234"])
+    expect(open.frame()).not.toContain("브라우저에서 로그인하세요")
   })
 
   test("세션 시작 로그만 있으면 런치패드를 유지하고 다른 로그가 오면 숨긴다", async () => {

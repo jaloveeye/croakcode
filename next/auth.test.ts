@@ -8,13 +8,14 @@ import * as auth from "./auth"
 import { openGate } from "./gate"
 import { readPolicy } from "./policy"
 import { startSession, type Session } from "./session"
+import { VERSION } from "./version"
 
 let root = ""
 let server: ReturnType<typeof Bun.serve> | null = null
 let baseUrl = ""
 let handle: (request: Request, body: any, url: URL) => Response | Promise<Response>
 let prevDisableMcp: string | undefined
-const calls: { path: string; body: any; authorization: string | null }[] = []
+const calls: { path: string; body: any; authorization: string | null; version: string | null }[] = []
 
 const json = (data: unknown, status = 200): Response =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } })
@@ -31,7 +32,12 @@ function start(next: typeof handle): void {
     fetch: async (request) => {
       const url = new URL(request.url)
       const body = request.method === "POST" ? await request.json().catch(() => ({})) : {}
-      calls.push({ path: url.pathname, body, authorization: request.headers.get("authorization") })
+      calls.push({
+        path: url.pathname,
+        body,
+        authorization: request.headers.get("authorization"),
+        version: request.headers.get("x-croak-client-version"),
+      })
       return handle(request, body, url)
     },
   })
@@ -69,6 +75,7 @@ beforeEach(() => {
   process.env.XDG_RUNTIME_DIR = join(root, "run")
   process.env.CROAK_TOOL_POLICY_FILE = join(root, "tool-policy.json")
   delete process.env.CROAKCODE_ADMIN_POLICY_FILE
+  delete process.env.CROAKCODE_CLIENT_VERSION
   prevDisableMcp = process.env.CROAKCODE_DISABLE_GLOBAL_MCP
   process.env.CROAKCODE_DISABLE_GLOBAL_MCP = "1"
 })
@@ -110,9 +117,30 @@ describe("auth session", () => {
     const session = await auth.exchange(" CODE-1 ", "verifier-1")
     expect(session.access_token).toBe("access-1")
     expect(session.auth_url).toBe(baseUrl)
+    // 게이트가 최소 버전을 판단할 수 있도록 배포 버전을 보낸다.
+    expect(calls.at(-1)?.version).toBe(VERSION)
     expect(auth.load()?.refresh_token).toBe("refresh-1")
     const raw = JSON.parse(readFileSync(auth.sessionFile(), "utf8")) as Record<string, unknown>
     expect(raw.access_token).toBe("access-1")
+  })
+
+  test("CROAKCODE_CLIENT_VERSION가 있으면 그 값을 보낸다", async () => {
+    process.env.CROAKCODE_CLIENT_VERSION = "9.9.9-test"
+    start(() => tokens("access-env", "refresh-env"))
+    await auth.exchange("CODE-1", "verifier-1")
+    expect(calls.at(-1)?.version).toBe("9.9.9-test")
+  })
+
+  test("서버 오류 메시지의 앞뒤 공백을 정리해 보여 준다", async () => {
+    start(() => json({ error: "upgrade_required", message: "  croakcode upgrade를 실행해 업데이트하세요.  " }, 426))
+    try {
+      await auth.exchange("CODE-1", "verifier-1")
+      throw new Error("should fail")
+    } catch (error) {
+      expect(error).toBeInstanceOf(auth.AuthError)
+      expect((error as InstanceType<typeof auth.AuthError>).message).toBe("croakcode upgrade를 실행해 업데이트하세요.")
+      expect((error as InstanceType<typeof auth.AuthError>).status).toBe(426)
+    }
   })
 
   test("valid access token is returned without a server call", async () => {

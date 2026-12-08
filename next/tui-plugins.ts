@@ -171,7 +171,7 @@ type TuiPluginShared = {
 }
 
 export type TuiPluginError = { file: string; message: string }
-export type TuiPluginSkip = { file: string; reason: "untrusted" | "duplicate" }
+export type TuiPluginSkip = { file: string; reason: "untrusted" | "duplicate" | "jsx_unsupported" }
 
 export type LoadedTuiPlugins = {
   commands: TuiPluginCommand[]
@@ -286,6 +286,18 @@ export function discoverTuiPlugins(
     entries.push(...result.entries)
   }
   return entries
+}
+
+/** next TUI에는 JSX/Solid 렌더러가 없어 upstream opentui 플러그인은 불러오지 않는다. */
+function isJsxTuiPlugin(file: string): boolean {
+  const ext = extname(file).toLowerCase()
+  if (ext === ".tsx" || ext === ".jsx") return true
+  if (ext !== ".ts" && ext !== ".js" && ext !== ".mjs" && ext !== ".mts") return false
+  try {
+    return /@opentui\/solid|from\s+["'](?:solid-js|@opentui)/.test(readFileSync(file, "utf8"))
+  } catch {
+    return false
+  }
 }
 
 function pluginTui(mod: unknown): ((api: TuiPluginApi, options?: Record<string, unknown>) => unknown) | null {
@@ -636,6 +648,10 @@ export async function loadTuiPlugins(options: LoadTuiPluginsOptions = {}): Promi
         continue
       }
       file = entrypoint
+      if (isJsxTuiPlugin(entrypoint)) {
+        out.skipped.push({ file: entrypoint, reason: "jsx_unsupported" })
+        continue
+      }
       const mod = await import(entrypoint)
       const identity = pluginIdentity(mod, entrypoint)
       if (seen.has(identity)) {

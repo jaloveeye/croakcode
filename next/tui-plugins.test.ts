@@ -67,6 +67,16 @@ function entry(file: string, scope: "global" | "project" = "global"): ConfigPlug
 }
 
 describe("tui plugin loader", () => {
+  test("JSX/Solid TUI 플러그인은 불러오지 않고 건너뛴다", async () => {
+    const file = join(root, "usage-panel.tsx")
+    write(file, 'import { render } from "@opentui/solid"\nexport default { id: "usage", tui() {} }')
+    const loaded = await loadTuiPlugins({ entries: [entry(file)] })
+
+    expect(loaded.errors).toEqual([])
+    expect(loaded.files).toEqual([])
+    expect(loaded.skipped).toEqual([{ file: pathToFileURL(file).href, reason: "jsx_unsupported" }])
+  })
+
   test("플러그인의 슬래시 명령과 텍스트 슬롯을 모은다", async () => {
     const file = join(root, "demo.mjs")
     write(file, pluginSource("demo"))
