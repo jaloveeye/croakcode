@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.7")
+    expect(frame).toContain("CroakCode 0.7.8")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1437,6 +1437,27 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     expect(open.frame()).toContain("line 13")
     expect(open.frame()).not.toContain("new line")
+  })
+
+  test("스트리밍 중 위로 스크롤해도 현재 답변이 보이고 새 조각에 앵커가 밀리지 않는다", async () => {
+    open = harness({ width: 60, height: 24 })
+    for (let i = 1; i <= 12; i++) open.tui.writeLine(`old line ${i}`)
+    await sleep(30)
+    const preview = Array.from({ length: 20 }, (_, i) => `stream ${i + 1}`).join("\n")
+    open.tui.setTurnPreview?.({ text: preview, reasoning: "" })
+    await sleep(30)
+    expect(open.frame()).toContain("stream 20")
+
+    open.send("\x1b[<64;1;1M") // 휠 업
+    await sleep(30)
+    const rows = open.frame().split("\n")
+    const topStream = rows.find((row) => row.includes("stream "))
+    expect(topStream).toBeDefined()
+    const marker = topStream?.match(/stream \d+/)?.[0] ?? ""
+
+    open.tui.setTurnPreview?.({ text: `${preview}\nstream 21\nstream 22`, reasoning: "" })
+    await sleep(30)
+    expect(open.frame()).toContain(marker)
   })
 
   test("PgUp/PgDn 키로도 로그를 스크롤한다", async () => {

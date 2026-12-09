@@ -402,6 +402,8 @@ export function createTui(
     /** 마지막 AI 턴의 총 소요 시간(ms). */
     lastTurnMs: null as number | null,
     preview: null as { text: string; reasoning: string } | null,
+    /** 마지막으로 그린 스트리밍 미리보기의 표시 줄 수. 스크롤 앵커 보정에 쓴다. */
+    previewRows: 0,
     /** assistant 응답 뒤 입력창에 흐리게 보여 줄 다음 행동 제안. */
     suggestion: null as FollowUpKind | null,
     logScroll: 0,
@@ -1160,32 +1162,39 @@ export function createTui(
         const logHeight = Math.max(0, bodyHeight - activityRows - toastRows)
         const preview = previewLines()
         const buildLog = (width: number) => {
-          const wrapped = state.log
+          const base = state.log
             .filter(
               (line) =>
                 line.role !== "workDetail" || (line.workId !== undefined && expandedWork.has(line.workId)),
             )
-            // 스크롤해 위를 보는 동안에는 자라나는 미리보기로 앵커가 밀리지 않게 숨긴다.
-            .concat(state.logScroll === 0 ? preview : [])
             .flatMap((line) => wrapLogLine(line, width))
+          const previewWrapped = preview.flatMap((line) => wrapLogLine(line, width))
+          const wrapped = [...base, ...previewWrapped]
           return {
             wrapped,
+            previewRows: previewWrapped.length,
             // 대화 본문 위아래에 한 줄씩 여백을 둔다.
             padded: [{ text: "", diff: false }, ...wrapped, { text: "", diff: false }],
           }
         }
         // 스크롤이 필요할 때만 오른쪽 한 칸을 스크롤바로 비운다.
         let contentWidth = Math.max(1, mainWidth - 1)
-        let { wrapped, padded } = buildLog(contentWidth)
+        let { wrapped, padded, previewRows } = buildLog(contentWidth)
         let overflow = padded.length > logHeight
         if (!overflow) {
           contentWidth = mainWidth
-          ;({ wrapped, padded } = buildLog(contentWidth))
+          ;({ wrapped, padded, previewRows } = buildLog(contentWidth))
           overflow = padded.length > logHeight
         }
         const scrollBar = overflow
         const maxScroll = Math.max(0, padded.length - logHeight)
-        state.logScroll = clamp(state.logScroll, 0, maxScroll)
+        // 스트리밍 미리보기가 자라도 사용자가 보던 위치가 밀리지 않게 스크롤을 같은 만큼 보정한다.
+        if (state.preview && state.logScroll > 0) {
+          state.logScroll = clamp(state.logScroll + previewRows - state.previewRows, 0, maxScroll)
+        } else {
+          state.logScroll = clamp(state.logScroll, 0, maxScroll)
+        }
+        state.previewRows = previewRows
         const end = padded.length - state.logScroll
         const start = Math.max(0, end - logHeight)
         const visible = padded.slice(start, end)
@@ -3374,7 +3383,8 @@ export function createTui(
     },
     setTurnPreview(preview) {
       state.preview = preview
-      if (state.logScroll === 0) schedule({ logOnly: true })
+      // 스크롤 중에도 현재 답변이 보이도록 항상 다시 그린다. draw가 앵커를 보정한다.
+      schedule({ logOnly: true })
     },
     setStatusProvider(fn: () => Partial<Status>) {
       state.statusProvider = fn

@@ -469,7 +469,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **891 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, 좁은 화면 표 접기, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **892 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
 | 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
@@ -479,6 +479,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | 응답 루프/정지 감지 | **통과** (2026-12-09) | 같은 도구·인자 3회에서 doom loop 중단/허용 콜백, TUI 대화상자 `계속/중단`과 비대화형 중단, 스트림 idle 30ms 후 부분 답변 `(나)` 보존, compaction idle 예외(120ms 지연 후 정상 완료) 테스트 |
 | 스트림 idle/compaction/부분 답변 | **통과** (2026-12-09) | 전체 상한 0(없음) + idle 기본 120초, `CROAKCODE_STREAM_IDLE_TIMEOUT_MS`·`CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS`·`CROAKCODE_CHAT_TIMEOUT_MS` 경로, compaction 요청 idle 0, 타임아웃 시 부분 답변과 한국어 오류 메시지 확인 |
 | 세션/run CLI S1 | **통과** (2026-12-09) | `resume` `-l/-s/-m/-n`·`--project`/`--all`/목록 JSON, `run` `-c/-s/--fork/--title/-f/--dir/--variant` 이어가기·텍스트 파일 첨부·cwd·제목·잘못된 추론 수준 거부 테스트 |
+| 스트리밍 스크롤 앵커 | **통과** (2026-12-09) | 미리보기 20줄을 띄운 뒤 휠 업으로 현재 답변을 보는 상태에서 2줄을 더 추가해도 보던 `stream N` 줄이 유지되는지 테스트 |
 | 좁은 화면 표 접기 | **통과** (2026-12-09) | 40×24 TUI에서 긴 표 행을 입력해 `기술적으로` 이후 `가능하나`·`MS가`가 다음 줄에 표시되는지 테스트 |
 | `bun run test` | **181 pass / 0 fail** (2026-12-09) | 기존 헤드리스 스모크 선행. 루트 통합/E2E와 릴리스 패키징/설치 |
 | `node --test tests/next-release.test.mjs` | **2 pass / 0 fail** (2026-12-07) | next tar.gz/zip·`SHA256SUMS`·manifest 생성, `install-next.sh` 설치/실행, 기존 `croakcode` 보존, 손상 아카이브 체크섬 거부, `package-release.py`가 `next`를 `bin/croakcode`+`config/`+product `croakcode` manifest로 패키징 |
