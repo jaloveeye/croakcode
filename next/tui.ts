@@ -426,6 +426,10 @@ export function createTui(
     sidebarScroll: 0,
     selection: null as Selection | null,
     screenLines: [] as string[],
+    /** 마지막으로 그린 화면의 ANSI 행. 드래그 선택 중 화면 고정에 쓴다. */
+    lastRows: [] as string[],
+    /** 로그/미리보기 변경 횟수. 드래그 중 내용이 바뀌었는지 판단한다. */
+    revision: 0,
     mouse: config.mouse !== false && !mouseDisabled(),
     session: null as Session | null,
     statusProvider: null as (() => Partial<Status>) | null,
@@ -632,6 +636,7 @@ export function createTui(
       state.logScroll += wrapLogLine(entry, Math.max(1, state.width - sideWidth)).length
     }
     if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
+    state.revision += 1
     schedule()
   }
 
@@ -1063,6 +1068,8 @@ export function createTui(
       if (state.viewer || state.whichKey || state.dialog) return
       const line = inputLine(layout)
       const meta = inputMetaLine(now)
+      state.lastRows = Array.from({ length: height }, (_, index) => rows[index] ?? "")
+      state.screenLines = state.lastRows.map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
       let out = SYNC_ON
       if (meta.content !== lastMetaRow) {
         out += `${ESC}${meta.row};1H${CLEAR_LINE}${meta.content}`
@@ -1299,6 +1306,7 @@ export function createTui(
     if (options.logOnly && !state.viewer && !state.whichKey && !state.dialog && !homeVisible()) {
       const line = inputLine()
       state.rowWork = rowWork.slice(0, height)
+      state.lastRows = rows.slice(0, height)
       state.screenLines = rows.slice(0, height).map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
       const sel = state.selection ? orderedSelection(state.selection) : null
       let body = ""
@@ -1342,6 +1350,9 @@ export function createTui(
     }
   }
 
+  type MouseDown = { point: Point; dragged: boolean; workId?: number; rows: string[]; lines: string[]; revision: number }
+  let mouseDown: MouseDown | null = null
+  let selectionFrame: ReturnType<typeof setTimeout> | null = null
   let frame: ReturnType<typeof setTimeout> | null = null
   // 레이아웃 전환에는 전체 프레임, 나머지 변경에는 해당 행만 다시 그린다.
   let pendingStatusOnly = false
@@ -1350,6 +1361,8 @@ export function createTui(
   let pendingFull = false
   const schedule = (options: { statusOnly?: boolean; inputOnly?: boolean; logOnly?: boolean } = {}) => {
     if (state.suspended) return
+    // 드래그 선택 중에는 화면 내용을 고정해 선택한 줄이 움직이지 않게 한다.
+    if (mouseDown) return
     if (options.logOnly === true) pendingLogOnly = true
     else if (options.statusOnly === true) pendingStatusOnly = true
     else if (options.inputOnly === true) pendingInputOnly = true
@@ -2787,7 +2800,33 @@ export function createTui(
 
   // 클릭과 드래그를 구분한다. 누르는 순간에는 아무것도 바꾸지 않고, 움직이면
   // 선택을 시작하며, 움직이지 않은 클릭은 작업 요약 토글/선택 해제만 한다.
-  let mouseDown: { point: Point; dragged: boolean; workId?: number } | null = null
+  /** 드래그 중에는 마우스다운 시점의 화면을 그대로 다시 그려 선택 줄이 움직이지 않게 한다. */
+  const paintFrozenSelection = () => {
+    const down = mouseDown
+    if (!down) return
+    const source = down.rows.length > 0 ? down.rows : down.lines
+    const sel = state.selection ? orderedSelection(state.selection) : null
+    const rows: string[] = []
+    for (let y = 0; y < state.height; y++) {
+      let row = source[y] ?? ""
+      if (sel && y >= sel.start.row && y <= sel.end.row) {
+        const from = y === sel.start.row ? sel.start.col : 0
+        const to = y === sel.end.row ? sel.end.col + 1 : state.width
+        row = highlightColumns(row, from, to)
+      }
+      rows.push(`${CLEAR_LINE}${row}`)
+    }
+    write(`${SYNC_ON}${rows.join("\r\n")}${SYNC_OFF}`)
+  }
+
+  const scheduleSelectionPaint = () => {
+    if (selectionFrame) return
+    selectionFrame = setTimeout(() => {
+      selectionFrame = null
+      paintFrozenSelection()
+    }, 16)
+    selectionFrame.unref?.()
+  }
 
   const handleMouse = (sequence: string): boolean => {
     const match = MOUSE_RE.exec(sequence)
@@ -2832,26 +2871,35 @@ export function createTui(
     if (released) {
       const down = mouseDown
       mouseDown = null
+      if (selectionFrame) {
+        clearTimeout(selectionFrame)
+        selectionFrame = null
+      }
       if (!down) return true
       if (!down.dragged) {
         const hadSelection = state.selection !== null
         state.selection = null
         if (down.workId !== undefined) toggleWorkById(down.workId)
         else if (hadSelection) schedule()
+        schedule({ logOnly: true })
         return true
       }
       const selection = state.selection
       if (!selection) return true
       selection.end = point()
-      const text = selectionText(selection, state.screenLines)
+      const text = selectionText(selection, down.lines)
       if (!text) {
         state.selection = null
         return true
       }
       try {
         if (writeClipboard(text) === false) throw new Error("clipboard_failed")
+        // 드래그 중 내용이 바뀌었으면 스냅샷 기준으로 복사하고, 화면 갱신 뒤
+        // 선택 강조가 다른 줄에 남지 않도록 선택을 해제한다.
+        if (state.revision !== down.revision) state.selection = null
         // 선택 영역은 남겨 복사 범위를 보여 주고, 힌트 줄에 짧게 완료를 알린다.
         showToast(L(`복사 완료: ${text.length}자`, `Copied ${text.length} chars`))
+        schedule()
         return true
       } catch {
         state.selection = null
@@ -2868,11 +2916,18 @@ export function createTui(
       mouseDown.dragged = true
       if (!state.selection) state.selection = { start: mouseDown.point, end: mouseDown.point }
       state.selection.end = point()
-      schedule({ logOnly: true })
+      scheduleSelectionPaint()
       return true
     }
     // 누르기만 하고 움직이지 않으면 release 에서 작업 요약 토글로 처리한다.
-    mouseDown = { point: point(), dragged: false, workId: state.rowWork[y] }
+    mouseDown = {
+      point: point(),
+      dragged: false,
+      workId: state.rowWork[y],
+      rows: state.lastRows.slice(),
+      lines: state.screenLines.slice(),
+      revision: state.revision,
+    }
     return true
   }
 
@@ -3433,6 +3488,7 @@ export function createTui(
     },
     setTurnPreview(preview) {
       state.preview = preview
+      state.revision += 1
       // 스크롤 중에도 현재 답변이 보이도록 항상 다시 그린다. draw가 앵커를 보정한다.
       schedule({ logOnly: true })
     },

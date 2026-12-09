@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.14")
+    expect(frame).toContain("CroakCode 0.7.15")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1345,6 +1345,25 @@ describe("tui 마우스/로그 스크롤", () => {
     open.send("x")
     await sleep(30)
     expect(open.raw()).not.toContain("\x1b[7mhello\x1b[27m world")
+  })
+
+  test("드래그 중 새 응답이 와도 처음 잡은 줄을 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: (text) => copied.push(text), width: 40, height: 10 })
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${i}`)
+    await sleep(30)
+    expect(open.frame()).toContain("line 20")
+
+    open.send("\x1b[<0;1;2M") // 현재 화면 2행 시작
+    open.send("\x1b[<32;5;2M") // 5열까지 드래그
+    for (let i = 1; i <= 5; i++) open.tui.writeLine(`new ${i}`)
+    open.tui.setTurnPreview?.({ text: "streaming answer", reasoning: "" })
+    await sleep(30)
+    open.send("\x1b[<0;5;2m")
+    await sleep(40)
+
+    expect(copied[0]?.startsWith("line")).toBe(true)
+    expect(open.frame()).toContain("streaming answer")
   })
 
   test("클립보드 복사에 실패하면 안내하고 대화 로그는 건드리지 않는다", async () => {
