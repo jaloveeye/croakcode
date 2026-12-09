@@ -49,11 +49,11 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-09 |
-| 기준 커밋 | `3e5eb9f` 기반 워킹트리 (v0.7.3 준비) |
+| 기준 커밋 | `c795f27` (v0.7.3) |
 | 비교 대상 | `next/` (배포 소스, `package:release` → `dist/release/<version>`) vs `upstream/` (이전 `croakcode`) |
 | `next` 테스트 기록 | 866 pass / 0 fail (`bun test ./next`, 47개 파일, 2026-12-09). `bun run build:next` 통과. Linux PTY E2E 42개 검사 통과(무인자 홈·탭 제목·홈 스크롤·`/status`·종료 resume 안내·로컬/원격 TUI). 모델 내부 스트림·모델별 추론 수준 저장·밀리초 진행 갱신·멀티라인 입력·resume 이전 대화 복원 테스트 포함 |
 | 루트 테스트 기록 | 181 pass / 0 fail (`scripts/phase1-headless-check.sh` 선행, `bun run test`, 2026-12-09) |
-| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. `v0.7.0`(CI run 47749994418)·`v0.7.1`(CI run 48196237844)·`v0.7.2`(CI run 48200514499)를 GitHub Release로 게시했고, v0.7.2 게시본 linux-x64 체크섬·`--version`=`0.7.2`·TUI 종료 resume 안내를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-095853`). `v0.7.3`은 resume 이전 대화 복원 릴리스로 준비 중이다. 게이트 `/download` 매니페스트는 아직 `latest 0.6.16`이라 게이트 기반 업그레이드에는 반영되지 않았다. 별도 `croakcode-next` 채널도 유지한다 |
+| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. `v0.7.0`(CI run 47749994418)·`v0.7.1`(CI run 48196237844)·`v0.7.2`(CI run 48200514499)·`v0.7.3`(CI run 48203283846)을 GitHub Release로 게시했다. v0.7.3 게시본 linux-x64 체크섬·`--version`=`0.7.3`·`resume --session` 이전 대화 표시를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-101732`). 게이트 `/download` 매니페스트는 아직 `latest 0.6.16`이라 게이트 기반 업그레이드에는 반영되지 않았다. 별도 `croakcode-next` 채널도 유지한다 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
 
 ## 3. 실행 모델 / 에이전트
@@ -352,6 +352,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-09 | v0.7.3 | `resume`으로 이어가는 TUI에 저장된 이전 대화를 복원하고 패치 버전을 올린다(`next/session.ts`, `next/tui.ts`, `next/version.ts`, `README.md`) | `bun test ./next` 866 pass / 0 fail, `bun run test:next` 863 pass / 0 fail, 루트 181 pass / 0 fail, PTY E2E 42개 검사, `bun run build:next` 통과. `release` run 48203283846 성공, 게시 자산 5개+`SHA256SUMS`+`manifest.json`, linux-x64 체크섬 OK·`--version`=`0.7.3`, GitHub latest·비prerelease, 로컬 설치본 교체 후 `resume --session`에서 이전 `hi`/응답 표시 확인 |
 | 2026-12-09 | resume-history-replay | `resume --session`과 런치패드/세션 전환으로 이어가는 TUI가 시작할 때 저장된 사용자·assistant 대화와 도구 호출 이름을 로그에 다시 그린다(`next/session.ts`, `next/tui.ts`, 테스트) | `bun test ./next` 866개, `bun run test:next` 863개, 루트 181개, PTY E2E 42개 검사, `bun run build:next` 통과 |
 | 2026-12-09 | v0.7.2 | 세션 정상 종료 시 `croakcode resume --session <id>` 안내를 추가하고 패치 버전을 올린다(`next/cli.ts`, `next/cli.test.ts`, `next/e2e-tui.py`, `next/version.ts`, `README.md`) | `bun test ./next` 864 pass / 0 fail, `bun run test:next` 861 pass / 0 fail, 루트 181 pass / 0 fail, PTY E2E 42개 검사, `bun run build:next` 통과. `release` run 48200514499 성공, 게시 자산 5개+`SHA256SUMS`+`manifest.json`, linux-x64 체크섬 OK·`--version`=`0.7.2`, GitHub latest·비prerelease, 로컬 설치본 교체 후 TUI에서 resume 안내 확인 |
 | 2026-12-09 | resume-hint-on-exit | 세션을 정상 종료하면 현재 저장 세션을 다시 열 수 있는 `croakcode resume --session <id>` 안내를 출력한다. TUI/REPL `session`·`resume`의 `/quit`·Ctrl+Q·Ctrl+D 종료를 포함하고, 프로젝트 전환·포크·세션 열기로 이어지는 종료에는 출력하지 않는다(`next/cli.ts`, `next/cli.test.ts`, `next/e2e-tui.py`) | `bun test ./next` 864개, `bun run test:next` 861개, 루트 181개, PTY E2E 42개 검사. `bun run build:next` 통과 |
