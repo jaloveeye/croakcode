@@ -345,6 +345,8 @@ export type Tui = {
   askQuestion?(request: QuestionRequest): Promise<string>
   /** 응답 뒤 입력창에 Tab으로 수락할 다음 행동 제안을 띄운다. */
   setSuggestion?(kind: FollowUpKind | null): void
+  /** 답변 중 대기 중인 프롬프트 수를 표시한다. */
+  setQueued?(count: number): void
   /** 입력 처리를 시작한다(세션 준비 후). */
   start(session: Session): void
   /** 화면을 원복하고 종료한다. */
@@ -406,6 +408,8 @@ export function createTui(
     previewRows: 0,
     /** assistant 응답 뒤 입력창에 흐리게 보여 줄 다음 행동 제안. */
     suggestion: null as FollowUpKind | null,
+    /** 현재 턴이 끝나면 보낼 대기 프롬프트 수. */
+    queued: 0,
     logScroll: 0,
     input: "",
     cursor: 0,
@@ -1006,7 +1010,7 @@ export function createTui(
           ? L("↑/↓ 선택 · Tab 삽입 · Esc 닫기", "↑/↓ select · Tab insert · Esc close")
           : s.activity === "busy"
             ? L(`Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`, `Esc abort · /help · PgUp/PgDn scroll${attachRaw}`)
-            : `${state.suggestion && state.input.length === 0 ? L("Tab 제안 수락 · ", "Tab accept · ") : ""}${L(
+            : `${state.queued > 0 ? L(`대기 ${state.queued}개 · `, `${state.queued} queued · `) : ""}${state.suggestion && state.input.length === 0 ? L("Tab 제안 수락 · ", "Tab accept · ") : ""}${L(
                 `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`,
                 `Enter send${attachRaw} · / commands · @ files · ? keys · PgUp/PgDn`,
               )}`
@@ -3405,6 +3409,10 @@ export function createTui(
     setSuggestion(kind: FollowUpKind | null) {
       state.suggestion = kind
       schedule()
+    },
+    setQueued(count: number) {
+      state.queued = Math.max(0, count)
+      schedule({ logOnly: true })
     },
     start(session: Session) {
       state.session = session

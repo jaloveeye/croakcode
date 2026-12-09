@@ -3311,7 +3311,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return backgroundTaskOutput(task.id)
   }
 
-  const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<boolean> => {
+  const chatNow = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<boolean> => {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
     let succeeded = false
     redoStack.length = 0
@@ -3517,6 +3517,38 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (succeeded) await maybeAutoCompact()
     }
     return succeeded
+  }
+
+  type QueuedTurn = { text: string; model?: string; images: ImageAttachment[] }
+  const queuedTurns: QueuedTurn[] = []
+  let turnRunning = false
+  const publishQueued = () => options.tui?.setQueued?.(queuedTurns.length)
+  /** 답변 중 들어온 프롬프트는 현재 턴이 끝난 뒤 FIFO로 실행한다. */
+  const chat = async (text: string, model?: string, images: ImageAttachment[] = []): Promise<boolean> => {
+    if (stopping) return false
+    if (turnRunning) {
+      queuedTurns.push({ text, model, images })
+      publishQueued()
+      return true
+    }
+    turnRunning = true
+    try {
+      return await chatNow(text, model, images)
+    } finally {
+      turnRunning = false
+      if (stopping) {
+        queuedTurns.length = 0
+        publishQueued()
+        return
+      }
+      const next = queuedTurns.shift()
+      publishQueued()
+      if (next) {
+        queueMicrotask(() => {
+          void chat(next.text, next.model, next.images).catch(() => {})
+        })
+      }
+    }
   }
 
   const showPeers = () => {
@@ -4575,6 +4607,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const shutdown = async () => {
     if (stopping) return
     stopping = true
+    queuedTurns.length = 0
+    publishQueued()
     if (pendingQuestion) {
       const resolve = pendingQuestion
       pendingQuestion = null

@@ -2990,6 +2990,65 @@ describe("config permission", () => {
     expect(lines.join("")).toContain("같은 도구 호출이 3번 반복되어 턴을 중단했다")
   })
 
+  test("답변 중 들어온 프롬프트는 현재 턴이 끝난 뒤 순서대로 실행한다", async () => {
+    const bodies: Array<{ messages: Message[] }> = []
+    let releaseFirst: (() => void) | undefined
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let calls = 0
+    const gate = {
+      publicKey: generateKeyPairSync("ed25519").publicKey,
+      async post(_route: string, raw: unknown) {
+        calls += 1
+        bodies.push(raw as { messages: Message[] })
+        if (calls === 1) {
+          await firstGate
+          return sse(textEvents("첫 답"))
+        }
+        return sse(textEvents("둘 답"))
+      },
+    }
+    const lines: string[] = []
+    const queued: number[] = []
+    const tui = {
+      writeLine: (line: string) => lines.push(`${line}\n`),
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+      setTurnPreview() {},
+      setSuggestion() {},
+      setQueued(count: number) {
+        queued.push(count)
+      },
+    }
+    const session = await openWith("prompt-queue", [], { gate, tui })
+    const first = session.handleLine("첫")
+    await Bun.sleep(20)
+    expect(bodies.length).toBe(1)
+    const second = session.handleLine("둘")
+    await second
+    expect(queued).toContain(1)
+    expect(bodies.length).toBe(1)
+
+    releaseFirst?.()
+    await first
+    for (let i = 0; i < 20 && calls < 2; i++) await Bun.sleep(10)
+    for (let i = 0; i < 20 && queued.at(-1) !== 0; i++) await Bun.sleep(10)
+
+    expect(calls).toBe(2)
+    expect(bodies[1]?.messages.filter((message) => message.role === "user").map((message) => message.content)).toEqual([
+      "첫",
+      "둘",
+    ])
+    expect(bodies[1]?.messages.some((message) => message.role === "assistant" && message.content === "첫 답")).toBe(true)
+    expect(lines.join("")).toContain("(나) 첫 답")
+    expect(lines.join("")).toContain("(나) 둘 답")
+    expect(queued.at(-1)).toBe(0)
+  })
+
   test("허가 없는 도구 결과 복구 알림은 기본으로 숨기고 환경 변수로 켠다", async () => {
     const history: Message[] = [
       { role: "user", content: "검색해" },

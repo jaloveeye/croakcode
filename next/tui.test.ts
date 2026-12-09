@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.12")
+    expect(frame).toContain("CroakCode 0.7.13")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1437,6 +1437,16 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     expect(open.frame()).toContain("line 13")
     expect(open.frame()).not.toContain("new line")
+  })
+
+  test("대기 중인 프롬프트 수를 입력 힌트에 표시한다", async () => {
+    open = harness({ width: 80, height: 24 })
+    open.tui.setQueued?.(2)
+    await sleep(30)
+    expect(open.frame()).toContain("대기 2개")
+    open.tui.setQueued?.(0)
+    await sleep(30)
+    expect(open.frame()).not.toContain("대기 2개")
   })
 
   test("스트리밍 중 입력해도 전체 화면을 다시 그리지 않는다", async () => {
