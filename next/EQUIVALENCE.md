@@ -469,7 +469,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **904 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, run JSON 이벤트, usage/cache 계산, 스트림 상한, 허가 복구 알림 억제, 스트리밍 중 입력 깜빡임 방지, 프롬프트 FIFO 큐, busy 명령 차단·Alt+S submit-now, 드래그 선택 화면 고정, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **906 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, run JSON 이벤트, usage/cache 계산, 스트림 상한, 허가 복구 알림 억제, 스트리밍 중 입력 깜빡임 방지, 프롬프트 FIFO 큐, busy 명령 차단·Alt+S submit-now, 드래그 선택 화면 고정, compaction 즉시 진행 표시, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
 | 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
@@ -478,6 +478,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | 다음 행동 Tab 제안 | **통과** (2026-12-09) | MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 키워드 분류 테스트, TUI 입력창 `⇥` 제안 표시·Tab 수락·전송 시 제거, 세션 응답 후 `setSuggestion("create-mr")` 호출 테스트 |
 | 응답 루프/정지 감지 | **통과** (2026-12-09) | 같은 도구·인자 3회에서 doom loop 중단/허용 콜백, TUI 대화상자 `계속/중단`과 비대화형 중단, 스트림 idle 30ms 후 부분 답변 `(나)` 보존, compaction idle 예외(120ms 지연 후 정상 완료) 테스트 |
 | 스트림 idle/compaction/부분 답변 | **통과** (2026-12-09) | 전체 상한 0(없음) + idle 기본 120초, `CROAKCODE_STREAM_IDLE_TIMEOUT_MS`·`CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS`·`CROAKCODE_CHAT_TIMEOUT_MS` 경로, compaction 요청 idle 0, 타임아웃 시 부분 답변과 한국어 오류 메시지 확인 |
+| compaction 즉시 피드백 | **통과** (2026-12-09) | `/compact` 시작 직후 status `compacting`·`(압축) ... 요약하는 중` 표시, 완료 후 `(압축 완료)`와 idle 복귀 테스트 |
 | 드래그 선택 화면 고정 | **통과** (2026-12-09) | 선택 중 새 로그/미리보기가 추가돼도 마우스다운 시점의 줄을 복사하고, 해제 후 최신 화면으로 갱신되는지 테스트 |
 | 답변 중 상태 변경 명령/submit-now | **통과** (2026-12-09) | busy 중 `/compact` 거부·입력 유지, Alt+S가 `interrupt()` 후 idle에서 입력 전송, 도구/승인/질문 대기 분기 테스트 |
 | 답변 중 프롬프트 큐 | **통과** (2026-12-09) | 첫 응답 지연 중 두 번째 `handleLine`이 즉시 두 번째 요청을 보내지 않고, 첫 턴 완료 후 둘째 요청 body에 첫 user/assistant 이력이 포함되는지, TUI `대기 N개` 힌트 확인 |

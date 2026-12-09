@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.15")
+    expect(frame).toContain("CroakCode 0.7.16")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -2163,6 +2163,14 @@ describe("tui 대화상자", () => {
     open.send("\r")
     await sleep(30)
     expect(open.session.switched).toEqual(["prj_two"])
+  })
+
+  test("compaction 단계는 진행 줄과 탭 제목에 즉시 표시한다", async () => {
+    open = harness({ width: 80, height: 24 })
+    open.tui.setStatus({ activity: "busy", phase: "compacting" })
+    await sleep(30)
+    expect(open.frame()).toContain("대화 압축 중")
+    expect(open.screen()).toContain("대화 압축 중")
   })
 
   test("/status는 세션 설정과 실제 사용량을 표기한다", async () => {

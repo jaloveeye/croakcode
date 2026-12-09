@@ -202,6 +202,7 @@ export function phaseText(phase: TurnPhase, language: TuiLanguage, detail?: stri
     tool: ["도구 실행 중", "running tool"],
     permission: ["권한 승인 대기", "waiting for approval"],
     question: ["질문 응답 대기", "waiting for reply"],
+    compacting: ["대화 압축 중", "compacting conversation"],
   }
   const label = tuiText(language, ...labels[phase])
   return detail ? `${label} · ${detail}` : label

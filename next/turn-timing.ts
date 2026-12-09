@@ -1,4 +1,4 @@
-const TURN_PHASES = ["requesting", "reasoning", "responding", "tool-call", "tool", "permission", "question"] as const
+const TURN_PHASES = ["requesting", "reasoning", "responding", "tool-call", "tool", "permission", "question", "compacting"] as const
 export type TurnPhase = typeof TURN_PHASES[number]
 
 export function isTurnPhase(value: unknown): value is TurnPhase {

@@ -1680,6 +1680,52 @@ describe("session history", () => {
     expect(out.join("")).not.toContain("설정 override")
   })
 
+  test("/compact 는 시작 즉시 압축 상태와 진행 안내를 보여준다", async () => {
+    const out: string[] = []
+    const statuses: Array<{ activity?: string; phase?: string }> = []
+    let release: (() => void) | undefined
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const gate = {
+      publicKey: generateKeyPairSync("ed25519").publicKey,
+      async post() {
+        await wait
+        return sse(textEvents("이전 대화 요약"))
+      },
+    }
+    const tui = {
+      writeLine: (line: string) => out.push(`${line}\n`),
+      setStatus(status: { activity?: string; phase?: string }) {
+        statuses.push(status)
+      },
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+      setTurnPreview() {},
+      setSuggestion() {},
+    }
+    const history: Message[] = [
+      { role: "user", content: "첫" },
+      { role: "assistant", content: "답1" },
+      { role: "user", content: "둘" },
+      { role: "assistant", content: "답2" },
+      { role: "user", content: "셋" },
+      { role: "assistant", content: "답3" },
+    ]
+    const session = await openWith("compact-status", out, { gate, tui, history })
+    const pending = session.handleLine("/compact")
+    await Bun.sleep(30)
+    expect(statuses.some((status) => status.activity === "busy" && status.phase === "compacting")).toBe(true)
+    expect(out.join("")).toContain("(압축) 이전 대화 2개를 요약하는 중")
+
+    release?.()
+    await pending
+    expect(out.join("")).toContain("(압축 완료) 이전 대화 2개를 요약하고")
+    expect(statuses.at(-1)?.activity).toBe("idle")
+  })
+
   test("/context 는 이력의 마지막 usage에서 캐시를 중복 계산하지 않는다", async () => {
     const out: string[] = []
     const history: Message[] = [

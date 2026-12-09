@@ -5012,8 +5012,25 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     compactionRunning = true
+    const startedAt = Date.now()
     const older = history.slice(0, cut)
     const recent = history.slice(cut)
+    // 압축은 chat() 밖에서 실행되므로 TUI/서버에 시작 상태를 직접 알린다.
+    inbox.setStatus("busy")
+    syncStatus("busy")
+    options.tui?.setStatus({
+      activity: "busy",
+      phase: "compacting",
+      phaseDetail: automatic ? "자동 압축" : "대화 압축",
+      turnStartedAt: startedAt,
+    })
+    options.onTurnActivity?.({
+      activity: "busy",
+      phase: "compacting",
+      phaseDetail: automatic ? "자동 압축" : "대화 압축",
+      turnStartedAt: startedAt,
+    })
+    if (!automatic) emit(`(압축) 이전 대화 ${older.length}개를 요약하는 중...`)
     const request = [
       "다음 대화를 이어서 작업할 수 있도록 압축해라.",
       "결정 사항, 변경한 파일, 남은 작업, 중요한 제약을 보존하고 추측은 넣지 마라.",
@@ -5095,7 +5112,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         ],
         "compact",
       )
-      emit(`이전 대화 ${older.length}개를 요약하고 최근 ${recent.length}개를 남겼다.`)
+      emit(`(압축 완료) 이전 대화 ${older.length}개를 요약하고 최근 ${recent.length}개를 남겼다.`)
     } catch (error) {
       if (controller.signal.aborted) emit("(중단됨)")
       else {
@@ -5107,6 +5124,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (activeAbort === controller) activeAbort = null
       inbox.setStatus("idle")
       syncStatus("idle")
+      options.onTurnActivity?.({ activity: "idle", turnElapsedMs: Date.now() - startedAt })
     }
   }
 
