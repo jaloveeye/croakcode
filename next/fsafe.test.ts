@@ -4,7 +4,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   editFileBounded,
+  MAX_FILE_BYTES,
   MAX_WRITE_BYTES,
+  readFileBounded,
+  readFileRange,
   SafeError,
   validateReadTarget,
   validateWriteTarget,
@@ -36,6 +39,24 @@ function codeOf(fn: () => unknown): string {
   }
   throw new Error("expected SafeError")
 }
+
+describe("readFileRange", () => {
+  test("끝에 도달하면 전체 줄 수와 줄바꿈 뒤 빈 줄을 반환한다", () => {
+    const filename = join(cwd, "large.txt")
+    writeFileSync(filename, "x".repeat(MAX_FILE_BYTES) + "\n끝\n")
+    expect(readFileRange(filename, 2, 4)).toEqual({ lines: ["끝", ""], total: 3 })
+    expect(readFileRange(filename, 4, 1)).toEqual({ lines: [], total: 3 })
+    expect(codeOf(() => readFileBounded(filename))).toBe("read_failed")
+  })
+
+  test("큰 범위와 바이너리 내용을 반환하지 않는다", () => {
+    const filename = join(cwd, "large.txt")
+    writeFileSync(filename, "x".repeat(MAX_FILE_BYTES + 1) + "\n둘째 줄\n")
+    expect(() => readFileRange(filename, 1, 1)).toThrow("줄 범위가 16 KiB를 넘는다")
+    writeFileSync(filename, "\0" + "x".repeat(MAX_FILE_BYTES) + "\n둘째 줄\n")
+    expect(() => readFileRange(filename, 2, 1)).toThrow("NUL")
+  })
+})
 
 describe("writeFileBounded", () => {
   test("새 파일을 만들고 다시 쓰면 덮어쓴다", () => {

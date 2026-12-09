@@ -1,5 +1,6 @@
 import { basename } from "node:path"
 import { SafeError } from "./fsafe"
+import { saveToolOutput } from "./truncate"
 
 /** 사용자 승인 없이 실행할 수 있는 argv 허용목록(정확히 일치해야 한다). */
 export const SHELL_ALLOWLIST: readonly (readonly string[])[] = [
@@ -14,6 +15,8 @@ export const SHELL_ALLOWLIST: readonly (readonly string[])[] = [
 
 export const SHELL_TIMEOUT_MS = 60_000
 export const SHELL_MAX_OUTPUT_BYTES = 16 * 1024
+/** 보관 파일에 남길 원문 상한. 넘는 부분은 버린다. */
+const SHELL_SPILL_BYTES = 8 * 1024 * 1024
 const MAX_ARGS = 128
 
 export type ShellResult = {
@@ -21,6 +24,8 @@ export type ShellResult = {
   output: string
   truncated: boolean
   timedOut: boolean
+  /** 잘린 출력의 원문을 보관한 파일. 상한을 넘지 않았으면 없다. */
+  outputPath?: string
 }
 
 export type ShellRequest = {
@@ -132,26 +137,41 @@ export function validateShell(command: unknown, args: unknown, allow = SHELL_ALL
   return request.argv
 }
 
-async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Promise<{ text: string; truncated: boolean }> {
+async function readCapped(
+  stream: ReadableStream<Uint8Array>,
+  cap: number,
+): Promise<{ text: string; truncated: boolean; spill: Uint8Array[]; spillTruncated: boolean }> {
   const reader = stream.getReader()
   const chunks: Uint8Array[] = []
+  const spill: Uint8Array[] = []
   let total = 0
-  let truncated = false
+  let seen = 0
+  let spilled = 0
+  let spillTruncated = false
   try {
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
       if (!value) continue
-      const room = cap - total
-      if (value.length >= room) {
+      seen += value.length
+      if (spilled < SHELL_SPILL_BYTES) {
+        const room = SHELL_SPILL_BYTES - spilled
+        const take = value.subarray(0, room)
+        spill.push(take)
+        spilled += take.length
+        if (take.length < value.length) spillTruncated = true
+      } else {
+        spillTruncated = true
+      }
+      if (total < cap) {
+        const room = cap - total
         chunks.push(value.subarray(0, room))
-        total += room
-        truncated = true
+        total += Math.min(room, value.length)
+      }
+      if (total >= cap && (spilled >= SHELL_SPILL_BYTES || spillTruncated)) {
         await reader.cancel()
         break
       }
-      chunks.push(value)
-      total += value.length
     }
   } finally {
     try {
@@ -160,7 +180,7 @@ async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Prom
       // 이미 취소된 리더
     }
   }
-  return { text: Buffer.concat(chunks).toString("utf8"), truncated }
+  return { text: Buffer.concat(chunks).toString("utf8"), truncated: seen > cap, spill, spillTruncated }
 }
 
 /** 이미 검증·승인된 argv를 실행한다. 셸을 거치지 않고 환경변수를 최소화한다. */
@@ -169,7 +189,9 @@ export async function runShellArgv(
   argv: readonly string[],
   timeoutMs = SHELL_TIMEOUT_MS,
   extraEnv: Record<string, string> = {},
+  signal?: AbortSignal,
 ): Promise<ShellResult> {
+  signal?.throwIfAborted()
   if (argv.length === 0) fail("shell_invalid", "명령이 비어 있다")
   const [program, ...args] = argv
   const env = {
@@ -180,6 +202,9 @@ export async function runShellArgv(
     ),
     ...extraEnv,
   }
+  // 취소 가능한 Unix 명령은 자체 프로세스 그룹을 사용한다. 자손이 출력 파이프를
+  // 열고 있더라도 그룹을 종료하면 출력 읽기가 함께 끝난다.
+  const ownProcessGroup = signal !== undefined && process.platform !== "win32"
   let proc: ReturnType<typeof Bun.spawn>
   try {
     proc = Bun.spawn([program as string, ...args], {
@@ -188,33 +213,53 @@ export async function runShellArgv(
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      detached: ownProcessGroup,
     })
   } catch {
     fail("shell_failed", "명령을 실행할 수 없다")
   }
 
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
+  const terminate = () => {
     try {
-      proc.kill("SIGKILL")
+      if (ownProcessGroup) process.kill(-proc.pid, "SIGKILL")
+      else proc.kill("SIGKILL")
     } catch {
       // 이미 종료된 프로세스
     }
+  }
+  signal?.addEventListener("abort", terminate, { once: true })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    terminate()
   }, timeoutMs)
 
-  const [stdout, stderr, code] = await Promise.all([
-    readCapped(proc.stdout as ReadableStream<Uint8Array>, SHELL_MAX_OUTPUT_BYTES),
-    readCapped(proc.stderr as ReadableStream<Uint8Array>, SHELL_MAX_OUTPUT_BYTES),
-    proc.exited,
-  ]).finally(() => clearTimeout(timer))
-
-  const combined = stdout.text + stderr.text
-  return {
-    code: timedOut ? null : code,
-    output: combined,
-    truncated: stdout.truncated || stderr.truncated,
-    timedOut,
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      readCapped(proc.stdout as ReadableStream<Uint8Array>, SHELL_MAX_OUTPUT_BYTES),
+      readCapped(proc.stderr as ReadableStream<Uint8Array>, SHELL_MAX_OUTPUT_BYTES),
+      proc.exited,
+    ])
+    signal?.throwIfAborted()
+    const truncated = stdout.truncated || stderr.truncated
+    let outputPath: string | undefined
+    if (truncated) {
+      const full = Buffer.concat([...stdout.spill, ...stderr.spill]).toString("utf8")
+      const note = stdout.spillTruncated || stderr.spillTruncated
+        ? `\n... (보관 한도 ${SHELL_SPILL_BYTES} bytes를 넘어 일부만 보관했다)`
+        : ""
+      outputPath = saveToolOutput(full + note, "shell")
+    }
+    return {
+      code: timedOut ? null : code,
+      output: stdout.text + stderr.text,
+      truncated,
+      timedOut,
+      outputPath,
+    }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", terminate)
   }
 }
 

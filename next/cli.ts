@@ -121,7 +121,7 @@ const USAGE = `사용법: croakcode-next [project] [options]
        croakcode-next <command> [args]
 
   run [--format text|json] [--agent <역할>] [--model <별칭>] [--variant <수준>]
-      [--thinking] [--attach <이미지>] [--file <경로>] [--continue|--session <id>]
+      [--thinking] [--check] [--attach <이미지>] [--file <경로>] [--continue|--session <id>]
       [--fork] [--title <제목>] [--dir <경로>] [--yes] <프롬프트...>
                             비대화형 에이전트를 한 번 실행하거나 세션을 이어간다
     <filename> [prompt]      파일이 실제로 있으면 기존 단일 파일 요약 모드
@@ -135,6 +135,7 @@ const USAGE = `사용법: croakcode-next [project] [options]
     --dir <경로>             실행 디렉터리
     --variant <수준>         추론 수준 (예: low, high)
     --thinking               추론 본문 표시
+    --check                  읽기 전용 상태 확인 (최대 4라운드)
     --yes                    허용목록 밖 shell 명령을 비대화형으로 승인
   session [--name <이름>] [--agent <역할>] [--model <별칭>]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
@@ -504,6 +505,7 @@ async function commandRun(argv: string[]): Promise<void> {
         "  --agent <역할>             에이전트 역할",
         "  --model, -m <별칭>         게이트 모델 별칭",
         "  --variant <수준>           추론 수준 (예: low, high)",
+        "  --check                    읽기 전용 상태 확인 (최대 4라운드)",
         "  --thinking                 추론 본문 표시",
         "  --attach, -a <이미지>      이미지 첨부(여러 번 사용 가능)",
         "  --file, -f <경로>          텍스트·이미지 파일 첨부(여러 번 사용 가능)",
@@ -522,6 +524,7 @@ async function commandRun(argv: string[]): Promise<void> {
   let agent: string | undefined
   let model: string | undefined
   let variant: string | undefined
+  let check = false
   let thinking = false
   let approveShell = false
   let dir: string | undefined
@@ -551,6 +554,8 @@ async function commandRun(argv: string[]): Promise<void> {
       model = next("--model")
     } else if (arg === "--variant") {
       variant = next("--variant")
+    } else if (arg === "--check") {
+      check = true
     } else if (arg === "--thinking") {
       thinking = true
     } else if (arg === "--attach" || arg === "-a") {
@@ -587,6 +592,7 @@ async function commandRun(argv: string[]): Promise<void> {
     !agent &&
     !model &&
     !variant &&
+    !check &&
     !thinking &&
     !byContinue &&
     !sessionId &&
@@ -613,6 +619,7 @@ async function commandRun(argv: string[]): Promise<void> {
     agent,
     model,
     variant,
+    check,
     thinking,
     approveShell,
     cwd: dir,
@@ -682,6 +689,7 @@ async function runAgent(
     agent?: string
     model?: string
     variant?: string
+    check?: boolean
     thinking?: boolean
     approveShell: boolean
     cwd?: string
@@ -743,6 +751,28 @@ async function runAgent(
     if (options.format !== "json") return
     process.stdout.write(`${JSON.stringify({ type, timestamp: Date.now(), sessionID: store.id, ...data })}\n`)
   }
+  const reportMessage = (message: Message): void => {
+    appended.push(message)
+    emitJson("message", { message })
+    if (message.role === "assistant") {
+      if (typeof message.content === "string" && message.content.trim()) {
+        emitJson("text", { part: { type: "text", text: message.content } })
+      }
+      for (const call of message.tool_calls ?? []) {
+        emitJson("tool_use", {
+          part: {
+            type: "tool",
+            tool: call.function.name,
+            callID: call.id,
+            input: call.function.arguments,
+          },
+        })
+      }
+    } else if (message.role === "tool") {
+      emitJson("tool_result", { toolCallID: message.tool_call_id, content: message.content })
+    }
+  }
+  const initialHistory = target?.messages.filter((message) => message.role !== "system") ?? []
   emitJson("session", {
     cwd,
     agent,
@@ -761,7 +791,7 @@ async function runAgent(
       model,
       reasoning: options.variant,
       thinking: options.thinking ? "show" : undefined,
-      history: target?.messages.filter((message) => message.role !== "system"),
+      history: initialHistory,
       snapshotID: target?.id ?? store.id,
       title: target?.title ?? options.title,
       modelTitle: !options.title,
@@ -769,25 +799,10 @@ async function runAgent(
       output,
       ask: async (question) => (options.approveShell && /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(question) ? "y" : ""),
       onAppend: (message) => {
-        appended.push(message)
-        store.persist(message)
-        emitJson("message", { message })
-        if (message.role === "assistant") {
-          if (typeof message.content === "string" && message.content.trim()) {
-            emitJson("text", { part: { type: "text", text: message.content } })
-          }
-          for (const call of message.tool_calls ?? []) {
-            emitJson("tool_use", {
-              part: {
-                type: "tool",
-                tool: call.function.name,
-                callID: call.id,
-                input: call.function.arguments,
-              },
-            })
-          }
-        } else if (message.role === "tool") {
-          emitJson("tool_result", { toolCallID: message.tool_call_id, content: message.content })
+        try {
+          store.persist(message)
+        } finally {
+          reportMessage(message)
         }
       },
       onTurnActivity: (activity) => {
@@ -801,7 +816,12 @@ async function runAgent(
           elapsedMs: activity.turnElapsedMs,
         })
       },
-      onReplace: (messages, reason) => store.replace(messages, reason),
+      onReplace: (messages, reason) => {
+        store.replace(messages, reason)
+        if (reason === undefined) {
+          for (const message of messages.slice(initialHistory.length + appended.length)) reportMessage(message)
+        }
+      },
       onAgent: (name) => store.setAgent(name),
       onTitle: (title) => {
         store.setTitle(title)
@@ -816,7 +836,7 @@ async function runAgent(
   }
   try {
     if (images.length > 0) session.attach(images)
-    await session.handleLine(finalPrompt)
+    await session.handleLine(options.check ? `/check ${finalPrompt}` : finalPrompt)
   } catch (error) {
     emitJson("error", { error: (error as Error).message })
     store.setStatus("error", (error as Error).message)

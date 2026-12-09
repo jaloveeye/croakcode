@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { createHistoryStore, createStore } from "./store"
 import { registerProject } from "./project"
-import type { Message } from "./chat"
+import { UNRUN_RESULT, type Message } from "./chat"
 import { canonicalJson } from "./gate"
 import { VERSION } from "./version"
 
@@ -112,6 +112,7 @@ function textEvents(text: string): unknown[] {
 
 type Mode =
   | "success"
+  | "repairRead"
   | "permit503"
   | "wrongArgs"
   | "write"
@@ -243,6 +244,11 @@ function startServer(mode: Mode): void {
           return new Response("bad tool id", { status: 400 })
         }
         const content = typeof tool.content === "string" ? tool.content : ""
+        if (mode === "repairRead") {
+          return content === UNRUN_RESULT
+            ? sse(textEvents(KOREAN_REPLY))
+            : Response.json({ error: { message: "unpermitted_tool 도구의 결과가 있다: read" } }, { status: 403 })
+        }
         let ok: boolean
         if (scenario === "glob") {
           ok = content.includes("README.md") && content.includes("OTHER.md")
@@ -1819,6 +1825,21 @@ exit 1
       expect(data.status).toBe("completed")
       expect(data.text).toContain(KOREAN_REPLY)
       expect(data.messages.some((message) => message.role === "tool")).toBe(true)
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run --check 는 permit 복구 후에도 응답과 도구 이벤트를 출력한다", async () => {
+    startServer("repairRead")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "--check", "--format", "json", "상태 확인"])
+      expect(result.code).toBe(0)
+      const events = result.stdout.trim().split("\n").map((line) => JSON.parse(line))
+      expect(events.filter((event) => event.type === "tool_result")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool_result")?.content).toBe(UNRUN_RESULT)
+      expect(events.find((event) => event.type === "done")?.text).toContain(KOREAN_REPLY)
     } finally {
       stopServer()
     }

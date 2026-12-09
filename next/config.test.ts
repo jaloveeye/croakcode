@@ -199,3 +199,24 @@ describe("config plugin", () => {
     })
   })
 })
+
+describe("experimental", () => {
+  test("이전 croakcode의 snake_case 실험 플래그를 읽는다", () => {
+    const project = join(root, "project")
+    write(join(project, "croakcode.json"), {
+      experimental: {
+        read_before_write: true,
+        read_dedup: true,
+        stable_prompt_prefix: false,
+        deferred_tools: true,
+      },
+    })
+    const config = loadConfig(project)
+    expect(config.experimental).toEqual({
+      readBeforeWrite: true,
+      readDedup: true,
+      stablePromptPrefix: false,
+      deferredTools: true,
+    })
+  })
+})

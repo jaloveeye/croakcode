@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SafeError } from "./fsafe"
@@ -100,9 +100,39 @@ describe("shell 실행", () => {
     expect(result.code).toBeNull()
   })
 
-  test("출력이 상한을 넘으면 자른다", async () => {
-    const result = await run("bun", ["-e", "process.stdout.write('x'.repeat(40000))"])
-    expect(result.truncated).toBe(true)
-    expect(result.output.length).toBeLessThanOrEqual(SHELL_MAX_OUTPUT_BYTES)
+  test.skipIf(process.platform === "win32")("취소하면 출력 파이프를 쓰는 셸 자손도 종료한다", async () => {
+    const controller = new AbortController()
+    const ready = join(root, "child-started")
+    const result = runShellArgv(
+      root,
+      ["sh", "-c", 'sleep 3.5 & : > "$1"; wait', "sh", ready],
+      5_000,
+      {},
+      controller.signal,
+    )
+    const startedBy = performance.now() + 1_500
+    while (!existsSync(ready) && performance.now() < startedBy) await Bun.sleep(10)
+    const started = existsSync(ready)
+    const cancelStarted = performance.now()
+    controller.abort()
+
+    await expect(result).rejects.toHaveProperty("name", "AbortError")
+    expect(started).toBe(true)
+    expect(performance.now() - cancelStarted).toBeLessThan(1500)
+  })
+
+  test("출력이 상한을 넘으면 자르고 원문을 보관한다", async () => {
+    const previous = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = join(root, "data")
+    try {
+      const result = await run("bun", ["-e", "process.stdout.write('x'.repeat(40000))"])
+      expect(result.truncated).toBe(true)
+      expect(result.output.length).toBeLessThanOrEqual(SHELL_MAX_OUTPUT_BYTES)
+      expect(result.outputPath).toBeDefined()
+      expect(readFileSync(result.outputPath!, "utf8")).toBe("x".repeat(40000))
+    } finally {
+      if (previous === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = previous
+    }
   })
 })

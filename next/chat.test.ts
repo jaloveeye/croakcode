@@ -459,3 +459,130 @@ test("compaction 중에는 idle 제한을 적용하지 않는다", async () => {
   )
   expect(turn.text).toBe("부분완료")
 })
+
+test("permit 403 복구는 같은 이름의 과거 결과를 모두 지우지 않고 최근 결과만 고친다", async () => {
+  const encoder = new TextEncoder()
+  const response = (chunks: unknown[]) =>
+    new Response(
+      encoder.encode(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n"),
+      { headers: { "content-type": "text/event-stream" } },
+    )
+  const bodies: Array<{ messages: Message[] }> = []
+  let call = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      call += 1
+      bodies.push(raw as { messages: Message[] })
+      if (call === 1) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: "[croak] 실행 허가 없이 실행한 도구의 결과가 있다: grep.",
+              provider_specific_fields: { violation: "unpermitted_tool" },
+            },
+          }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        )
+      }
+      return response([{ choices: [{ index: 0, delta: { content: "복구됨" }, finish_reason: "stop" }] }])
+    },
+  }
+  const turn = await chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [
+      { role: "user", content: "검색해" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "call_old", type: "function", function: { name: "grep", arguments: "{\"pattern\":\"old\"}" } },
+          { id: "call_new", type: "function", function: { name: "grep", arguments: "{\"pattern\":\"new\"}" } },
+        ],
+      },
+      { role: "tool", content: "old result", tool_call_id: "call_old" },
+      { role: "tool", content: "new result", tool_call_id: "call_new" },
+    ],
+    [],
+    async () => "",
+    1,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    () => {},
+  )
+  expect(turn.repairedTool).toBe("grep")
+  const results = bodies[1]?.messages.filter((message) => message.role === "tool")
+  expect(results?.map((message) => message.content)).toEqual(["old result", "[croak] 이 도구 호출은 실행되지 않았다."])
+})
+
+test("5xx 응답은 지수 백오프로 다시 요청한다", async () => {
+  const previous = process.env.CROAKCODE_RETRY_BASE_MS
+  process.env.CROAKCODE_RETRY_BASE_MS = "0"
+  try {
+    let call = 0
+    const gate = {
+      publicKey: generateKeyPairSync("ed25519").publicKey,
+      async post() {
+        call += 1
+        if (call === 1) return new Response("temporary", { status: 503 })
+        return new Response(
+          'data: {"choices":[{"index":0,"delta":{"content":"복구"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    }
+    const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "hi" }], [], async () => "", 1)
+    expect(call).toBe(2)
+    expect(turn.text).toBe("복구")
+  } finally {
+    if (previous === undefined) delete process.env.CROAKCODE_RETRY_BASE_MS
+    else process.env.CROAKCODE_RETRY_BASE_MS = previous
+  }
+})
+
+test("빈 응답은 턴마다 한 번 다시 요청한다", async () => {
+  let call = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      call += 1
+      if (call === 1) {
+        return new Response('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+          headers: { "content-type": "text/event-stream" },
+        })
+      }
+      return new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"두 번째"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  }
+  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "hi" }], [], async () => "", 1)
+  expect(call).toBe(2)
+  expect(turn.text).toBe("두 번째")
+})
+
+test("도구 실행이 중단되면 지금까지의 이력과 중단된 도구 결과를 돌려준다", async () => {
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      return sseResponse([{ tool: true }, { finish: "tool_calls" }])
+    },
+  }
+  let partial: Message[] | undefined
+  await expect(
+    chatTurn(
+      gate,
+      { sid: "s", rid: "r" },
+      [{ role: "user", content: "읽어" }],
+      [{ type: "function", function: { name: "read" } }],
+      async () => { throw new DOMException("aborted", "AbortError") },
+      2,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      { onPartial: (messages) => { partial = messages } },
+    ),
+  ).rejects.toThrow("aborted")
+  const assistant = partial?.find((message) => message.role === "assistant")
+  expect(assistant?.tool_calls?.[0]?.function.name).toBe("read")
+  expect(partial?.find((message) => message.role === "tool")?.content).toBe("[croak] 도구 실행이 중단되었다.")
+})

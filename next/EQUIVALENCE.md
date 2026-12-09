@@ -40,7 +40,7 @@
 | 기존 croakcode | `next/` | 상태 |
 |---|---|---|
 | (기본 TUI 실행) | 인자 없이 TTY에서 실행하면 `session` TUI, 비TTY는 사용법. 명령이 아닌 첫 인자는 업스트림 `$0 [project]`처럼 기본 TUI의 프로젝트 경로/옵션으로 전달된다. `tui-thread [project] [--model] [--agent] [--prompt] [--continue\|--session] [--fork] [--dangerously-skip-permissions]`는 같은 TUI의 업스트림 호환 별칭이다. `session [--name] [--agent <역할>] [--model <별칭>] [--prompt] [--tui\|--no-tui]` (자체 TUI, 상태줄에 모델·수준) | ✅ 기본 진입 동등(무인자 TTY), `tui-thread`는 △(별도 Worker 스레드 없음), TUI 품질은 △ |
-| `run` | `run [--format default\|text\|json\|final-json] [--agent] [--model\|-m] [--variant] [--thinking] [--attach] [--file\|-f] [--continue\|-c] [--session\|-s] [--fork] [--title] [--dir] [--yes] <프롬프트>` — 세션 도구·이력, `json` 줄 단위 이벤트·`final-json` 최종 객체, 이어가기·포크·텍스트 파일 첨부. 기존 `run <filename> [prompt]`는 파일 요약 호환 모드 | △ 원격 attach·MCP/플러그인 옵션 차이 |
+| `run` | `run [--format default\|text\|json\|final-json] [--agent] [--model\|-m] [--variant] [--thinking] [--check] [--attach] [--file\|-f] [--continue\|-c] [--session\|-s] [--fork] [--title] [--dir] [--yes] <프롬프트>` — 세션 도구·이력, `json` 줄 단위 이벤트·`final-json` 최종 객체, 이어가기·포크·텍스트 파일 첨부. 기존 `run <filename> [prompt]`는 파일 요약 호환 모드 | △ 원격 attach·MCP/플러그인 옵션 차이 |
 | `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|-l\|--session\|-s <id>\|--list\|--fork] [--max-count\|-n <n>] [--format table\|json] [--project <경로>\|--all] [--fork [--at <n>]] [--agent <역할>] [--model\|-m <별칭>] [--prompt <문장>] [--dangerously-skip-permissions]` — 기본 `--last/--list`는 현재 프로젝트 범위, `--all`은 전체 (run·기존 croakcode DB 이력 포함) | △ |
 | `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB가 있으면 새 세션·메시지를 자동 mirror, `CROAKCODE_LEGACY_WRITE=0`이면 끔) | ✅ |
 | `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async(텍스트·이미지 file 파트)·abort·todo·fork·셸 권한 조회/응답, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
@@ -86,11 +86,11 @@
 
 | 기존 croakcode | `next/ run` | `next/ session` | 상태 |
 |---|---|---|---|
-| `read` | ✅ | ✅ cwd 내 중첩 경로·offset/limit | ✅ |
+| `read` | ✅ | ✅ cwd 내 중첩 경로·큰 파일 줄 범위 읽기·16 KiB 반환 상한·8 MiB 탐색 상한 | △ 전체 읽기와 탐색 상한 차이 |
 | `write`, `edit` | ✗ | ✅ cwd 내 상대 경로·64KB·permit | △ |
 | `apply_patch` | ✗ | ✅ upstream `*** Begin Patch` 형식·다중 파일·permit | △ |
-| `glob`, `grep` | ✗ | ✅ 모델 도구 + 사용자 명령 `/find`·`/grep`·repo 캐시 경로 | △ |
-| `shell` | ✗ | ✅ 임의 argv·허용목록 밖 전용 승인 대화상자·전역/프로젝트/워크스페이스 단위 승인 규칙 영속·`/permissions deny` 편집·60초·출력 16KB·permit | △ 세부 규칙 차이 |
+| `glob`, `grep` | △ 모델 도구 | ✅ 모델 `grep`은 ripgrep 정규식·8 MiB 이하 소스·경로 검증. 사용자 `/find`·리터럴 `/grep`·repo 캐시 경로 | △ 정규식 엔진 설치·include 문법·탐색 한도·정렬 차이 |
+| `shell` | ✗ | ✅ 임의 argv·허용목록 밖 전용 승인 대화상자·전역/프로젝트/워크스페이스 단위 승인 규칙 영속·`/permissions deny` 편집·60초·출력 16KB·permit·턴 취소 시 모델 셸 종료 | △ 세부 규칙 차이. Windows는 직접 시작한 프로세스만 종료 |
 | `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책·다중 호출 병렬) + `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 태스크 조회/취소 API·permit nonce 재사용 방지·run/grant 레지스트리·principal 발급/폐기·grant capability/만료·세션 루트 run(1세션 1활성)·실행 직전 정책∩principal∩부모 run∩모든 grant∩scope 검사·규칙 기반 capability/scope/constraint 상승 차단·위임 권한 전용 승인 대화상자 | △ 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이 |
 | `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
 | `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL 텍스트 입력, TUI는 선택지·직접 입력 줄이 있는 대화상자 | △ |
@@ -305,13 +305,13 @@ TUI는 질문·선택지·직접 입력 줄을 대화상자에 보여 주며 답
 |---|---|---|
 | 풀스크린 대화 UI | 상단 상태줄을 제거하고 입력창 아래 모델·variant·에이전트·경로·진행 시간과 승인 모드를 표시한다. 세션·프로젝트·진행 상태는 OSC 0 탭 제목에 두고 종료 시 복원한다. `/status`는 버전·세션·계정·연결·승인·최근 토큰·맥락·설정 파일을 보여 준다 (`next/tui.ts`, `next/config.ts`) | △ 터미널별 OSC 지원 차이 |
 | 시작 안내(런치패드) | 여유 레이아웃은 옛 croakcode 홈처럼 개구리 로고(`▄▀▀▄▄▀▀▄`)+워드마크 옆 라벨 카드(모델·에이전트·디렉터리·세션)·소개(`터미널에서 대화로 코드를 고친다`)·`based on opencode`로 그리고 본문 세로 가운데 정렬하며, `AGENTS.md`/`CLAUDE.md`를 찾으면 지시문 힌트를 보여 준다. 새 로컬 세션에서 모델·에이전트·세션 id·작업 디렉터리·최근 세션(좁은 화면 2개·여유 레이아웃 3개, 28자 제한)·`?`/`/`/`@`/`!` 힌트를 보여 주고, 80칸 미만 큰 글꼴 터미널도 44×14 이상이면 개구리 4줄+워드마크를 텍스트 위에 보여 준다. 첫 글자를 입력해도 홈을 유지하고, 제출·사용자/모델/도구 대화·busy 전환 시 사라진다(세션 시작 로그와 플러그인 안내 같은 시스템성 안내만 있으면 유지 — 시작 직후 `(플러그인 건너뜀)` 경고가 홈을 지우던 문제 수정, 대화 로그 대신 `/logs`로 분리). 여유 레이아웃에서는 ↑/↓로 최근 세션을 골라(`❯`) Enter로 `Session.openSession`을 호출해 그 세션으로 다시 띄우고, Esc·입력으로 선택을 푼다. 현재 세션은 저장 id(`snapshotID`) 기준으로 제외한다. 이어가는 세션과 `choices`가 없는 원격 attach에는 표시하지 않으며 `--no-launchpad`/`launchpad:false`로 끈다 | △ 좁은 화면에서는 최근 세션 선택 불가 |
-| 진행/중단 표시 | 대화창과 메타가 같은 밀리초 시계를 사용. 스트림에서 프리필·추론·응답·도구 호출/실행 상태를 구분하고 승인과 질문 대기를 표시한다. 답변 아래 단계별 소요 시간을 보여 주고 Esc로 요청을 취소한다 (`next/chat.ts`, `next/session.ts`, `next/turn-timing.ts`, `next/tui.ts`) | △ 이전판 정체 감지 및 재시도 카운트다운은 미구현 |
+| 진행/중단 표시 | 대화창과 메타가 같은 밀리초 시계를 사용. 스트림에서 프리필·추론·응답·도구 호출/실행 상태를 구분하고 승인과 질문 대기를 표시한다. 답변 아래 단계별 소요 시간을 보여 주고 Esc로 요청과 실행 중인 모델 셸 명령을 취소한다 (`next/chat.ts`, `next/session.ts`, `next/shell.ts`, `next/turn-timing.ts`, `next/tui.ts`) | △ 이전판 정체 감지 및 재시도 카운트다운은 미구현 |
 | 마크다운/구문 강조 | 여러 줄 응답을 줄 단위로 나누고 제목·굵게·인라인 코드·링크·인용·목록·구분선과 표를 렌더링한다. 표는 셀을 `│`로 잇고 구분선 다음 행을 헤더로 강조하며 `─` 구분선을 남긴다. 좁은 화면에서는 표 행을 다음 줄로 접어 모든 셀 내용을 보여 준다. 코드 펜스는 마크다운 기호를 보존하고 키워드·문자열·숫자·주석을 정규식으로 강조한다 | △ 중첩 목록·언어별 정밀 구문 강조 없음 |
 | 목록 대화상자 | `/agents`·`/model`·`/skills`·`/mcp`·`/theme`·`/providers`·`/sessions` 입력 시 현재 항목과 설명을 목록으로 보여 주고 ↑/↓·j/k·PageUp/PageDown·휠·Enter·Esc로 고른다. 선택은 역할/모델 적용, 스킬 입력 삽입, MCP 재연결, 테마 즉시 적용으로 이어진다. `/providers`는 자격 증명 상태를 보여 주고 게이트 선택 시 `/login`을 실행해 확인 코드 입력 모드로 전환하며, `/sessions`는 저장 세션을 읽기 전용 타임라인 뷰어로, `/status`는 세션·토큰·비용·MCP·LSP·수정 파일을 읽기 전용으로 보여 준다. `/palette`·Ctrl+G는 주요 명령을 골라 입력줄에 채운다. 도구·셸·MCP·플러그인 승인은 전용 승인 대화상자에서 한 번 허용/세션 전체 허용/프로젝트 전체 허용/워크스페이스 전체 허용/모든 프로젝트에서 항상 허용/거부를 고르며 기본 선택은 거부다. Shift+Tab은 자동 승인을 켜고 끄며(대화상자 위에서도 동작, 대기 요청 즉시 once) 상태줄에 `· auto`를 표시하고 `/auto [on\|off]`로도 바꾼다. 위임 권한은 일시 판단이라 한 번 허용/거부만 고른다. `/projects`는 프로젝트 선택 대화상자로 새 세션을 열고, `/fork [메시지 번호]`는 현재 이력을 그 지점까지 새 세션 id로 복제해 TUI/REPL 호스트를 다시 띄우며, `/revert`는 사용자 턴 목록에서 고른 턴 이후를 되돌린다 | △ 공급자 전환(로그인만) 없음 |
 | 메시지 복사 액션 | `/copy`(기본 전체)·`/copy last`(마지막 assistant)·`/copy all`로 본문을 클립보드에 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다. 세션은 마크다운 헤더·메시지 순번·도구 호출을 포함한 트랜스크립트와 `lastAssistantText()`를 공급하며, 비TUI `/copy`는 같은 본문을 출력한다. 메시지 되돌리기는 `/revert` 대화상자를 쓴다 | △ |
 | 모델/에이전트 전환 | `/agents`로 에이전트를 바꾸고, `agent_cycle` 키바인드(기본 미바인딩)로 subagent를 건너뛰며 primary/all 역할을 순환한다. Tab은 입력 자동완성 수락(`completion_accept`, 기본 tab)에 쓰이고, `agentCycle: false`면 지정한 `agent_cycle` 키도 역할을 바꾸지 않는다 | △ 이전 역할 단축키 없음, 기본 키 없음 |
 | 파일 멘션 `@` | 입력 중 `@질의`로 프로젝트 파일 후보를 최대 6개 보여 주고(파일명 시작/포함/경로 순), 방향키 선택·Tab/Enter 삽입·Esc 닫기를 지원한다. 삽입은 `@경로 ` 텍스트이며 목록은 1.5초 캐시한다. 제출 시 `@경로`를 `<file path>` 블록으로 바꿔 파일 내용을 프롬프트에 붙이며 파일당 256KB·전체 1MB·바이너리/NUL 파일은 건너뛰고, 실제 경로가 cwd 밖인 심볼릭 링크는 첨부하지 않는다 | △ 디렉터리 확장·라인 범위 없음 |
-| 입력 자동완성 수락 | Tab(`completion_accept`, 설정 가능)으로 인라인 `/` 명령·`@` 파일 후보를 수락한다. assistant 응답에 MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 단서가 있으면 입력창에 다음 행동 제안을 흐리게 표시하고, 입력이 비었을 때 Tab으로 수락한다. 슬래시는 실행하지 않고 입력만 채우며, 후보가 없으면 탭 문자를 입력에 넣지 않는다. `keybinds.completion_accept: "none"`으로 끌 수 있다 (`next/follow-up.ts`, `next/tui.ts`) | △ 파일 경로 토큰·셸 히스토리 자동완성 없음 |
+| 입력 자동완성 수락 | `/` 명령 메뉴는 `autocomplete: false`여도 항상 열고, Tab(`completion_accept`, 설정 가능)으로 인라인 `/` 명령·`@` 파일 후보를 수락한다. `autocomplete` 설정은 `@` 파일 후보와 응답 뒤 Tab 다음 행동 제안에만 적용하고, 슬래시 메뉴의 Tab 수락은 유지한다. assistant 응답에 MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 단서가 있으면 입력창에 다음 행동 제안을 흐리게 표시하고, 입력이 비었을 때 Tab으로 수락한다. 슬래시는 실행하지 않고 입력만 채우며, 후보가 없으면 탭 문자를 입력에 넣지 않는다. `keybinds.completion_accept: "none"`으로 끌 수 있다 (`next/follow-up.ts`, `next/tui.ts`) | △ 파일 경로 토큰·셸 히스토리 자동완성 없음 |
 | thinking 모드 | 로컬에서는 답변 텍스트와 펼침 모드의 추론을 스트림 도착 시 표시한다. 완료한 답변은 추론 요약을 접고 펼칠 수 있다. 원격 attach는 단계와 완료된 메시지를 받는다 | △ 원격 답변 델타 미지원 |
 | 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI 전용 승인 대화상자에 명령 argv와 한 번 허용/세션 전체 허용/프로젝트 전체 허용/워크스페이스 전체 허용/모든 프로젝트에서 항상 허용/거부를 보여 주고(기본 거부, y/a/p/w/g/n 단축키, 요청 큐), 승인한 경우에만 permit 후 실행한다. 프로젝트 전체 허용은 cwd별, 워크스페이스 허용은 `ws:<디렉터리>` 범위, 전역 허용은 `*` 범위로 `approval_rules`에 저장돼 새 세션·ACP에도 적용된다. 승인 대화상자의 프로젝트/워크스페이스/전역 항상 거부는 같은 범위의 `deny` 규칙으로 저장하고, `/permissions [list\|remove <id>\|clear [project\|workspace\|global]]`와 `/permissions deny <권한> <패턴> [--project\|--workspace\|--global]`로 관리한다. REPL은 `[y/N]` 텍스트 승인으로 되돌아가며 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다. TUI Shift+Tab 자동 승인 토글은 실행 중 세션 스위치(`setAutoApprove`)와 연결되고, 원격 attach는 TUI가 once로 응답한다 | △ 세부 규칙 차이 |
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
@@ -465,17 +465,68 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 탐색 명령은 모델 도구·permit 경로를 타지 않는다. 대신 cwd 밖 탈출·절대 경로·비밀 경로(`.env`, `.ssh` 등)를
 거부하고, 심볼릭 링크를 건너뛰며, 목록/검색 건수와 출력 바이트를 상한으로 자른다(`next/scan.ts`).
 
+## 로컬 상태 확인 경로의 이전판 비교
+
+비교 기준은 이전 croakcode 작업 트리 `327367d` 및 제품 설정과 현재 `next/` 작업 트리다. 입력부터 모델 요청·탐색·도구 실행·응답 저장까지 비교했다. 관측된 68초는 이전판과의 동일 조건 A/B 시간이 아니라 패치 전 `next/` 세션의 실측이다.
+
+| 경로 | 이전 croakcode | `next/` | 확인 결과 |
+|---|---|---|---|
+| 기본 역할 | 제품 설정의 `dev-main`. 스킬 권한 기본 거부 | `default_agent`를 실제 세션 시작에 사용한다. 설정이 없을 때의 대체 기본값은 `orchestrator` | 동작은 설정으로 맞출 수 있다. 이전 제품은 `dev-main` 에이전트 파일과 설정을 함께 배포하고, `next`는 내장 기본값을 `orchestrator`로 둔다. [이전 설정](../upstream/.croakcode/croakcode.jsonc) · [역할 선택](agents.ts) · [세션 시작](session.ts) |
+| 요청 프롬프트와 도구 정의 | `stable_prompt_prefix`와 `deferred_tools`를 제품에서 사용한다. 날짜·경로를 접두부에서 분리하고 핵심 도구부터 제공한다 | 설정의 `experimental.stable_prompt_prefix`·`deferred_tools`를 읽는다. 아직 요청 구성에는 적용하지 않고, 일반 턴은 역할 도구 전체를, `/check`는 읽기 계열 네 도구만 보낸다 | 구조 차이가 남아 있다. `deferred_tools`는 첫 요청 도구 정의를 약 2,200토큰 줄이는 이전 제품 최적화다. [이전 요청](../upstream/packages/opencode/src/session/llm/request.ts) · [도구 분기](session.ts) · [설정 파서](config.ts) |
+| 모델과 추론 수준 | 모델 등록부의 `croak`과 variant를 게이트에 전달한다 | `reasoning_effort`를 전송하고, temperature/topP/topK는 보내지 않는다 | 모델 별칭과 추론 수준은 전달한다. 샘플링 옵션과 variant 병합은 이전 제품이 더 넓다. [요청 구성](chat.ts) |
+| 모델 `grep` | ripgrep 정규식. include glob과 검색 경로를 전달하고 수정 시각 내림차순으로 정렬한다 | 모델 도구는 설치된 `rg` 또는 이전 캐시의 `rg`로 정규식 검색한다. 경로 순 정렬, 5초 제한, 8 MiB 초과 파일 제외 | 정규식·대형 파일 검색은 복원했다. 정렬은 `next`가 결정적이고, 시간 제한과 파일 크기 상한은 `next`가 더 보수적이다. [이전 도구](../upstream/packages/opencode/src/tool/grep.ts) · [검색 구현](scan.ts) · [테스트](scan.test.ts) |
+| `glob`과 탐색 경계 | ripgrep 파일 열거, include 패턴, 100건, 수정 시각 정렬, 외부 디렉터리 승인 | 로컬 순회, 200건, 깊이 12, 일부 디렉터리 제외, 관리 캐시 절대 경로만 허용 | 대형 저장소에서 발견 파일과 정렬이 달라질 수 있다. `next`는 외부 디렉터리 접근을 열지 않아 경계가 더 좁다. [이전 glob](../upstream/packages/opencode/src/tool/glob.ts) · [현재 탐색](scan.ts) · [경로 정책](session.ts) |
+| `read`와 반복 읽기 | 최대 50 KiB, 2000줄, 줄당 2000자, 디렉터리 목록·이미지/PDF 반환. `read_dedup`과 `read_before_write`를 제품 설정으로 켠다 | 전체 16 KiB·범위 8 MiB, 2000줄. `experimental.read_dedup`·`read_before_write`를 구현했다. 디렉터리·이미지/PDF는 `read`가 아니라 `ls`·`glob`·이미지 첨부로 처리한다 | 범위 읽기·중복 제거·읽기 전 쓰기 검사는 동작한다. 반환 상한과 미디어 지원은 차이다. [이전 read](../upstream/packages/opencode/src/tool/read.ts) · [이전 읽기 상태](../upstream/packages/opencode/src/session/tools.ts) · [범위 읽기](fsafe.ts) · [읽기 상태](session.ts) |
+| 셸·취소 | 셸 명령과 승인 정책을 거치고 도구 실행의 취소 신호가 자식 프로세스를 종료한다 | argv 직접 실행이라 셸 연산자를 해석하지 않는다. 취소 신호는 Unix 프로세스 그룹까지 종료한다. 60초·16 KiB 상한 | 셸 구문 지원은 줄었지만 파이프·리다이렉션을 실행하지 않아 주입 위험이 작다. 취소는 실제 PTY에서 26ms 종료·142ms 중단 표시·다음 응답 119ms를 확인했다. [이전 셸](../upstream/packages/opencode/src/tool/shell.ts) · [현재 셸](shell.ts) |
+| 실행 허가와 복구 | 도구 실행 경계에서 실제 호출 인자로 permit을 검증하고 call ID에 허가를 연결한다 | 도구마다 permit을 받는다. 403 복구는 게이트가 준 call ID가 있으면 그 호출만, 없으면 같은 도구의 가장 최근 결과 하나만 미실행 표식으로 바꾼다 | 과거 정상 결과를 한꺼번에 지우던 문제를 고쳤다. 게이트가 호출 식별자를 주면 복구 범위가 정확해진다. [이전 허가](../upstream/packages/opencode/src/session/tools.ts) · [복구](chat.ts) |
+| 반복 감지·완료 | 같은 도구·같은 인자 3회를 검사하고, 에이전트 `steps` 한도와 마지막 단계의 도구 금지 프롬프트를 적용한다 | 같은 도구·같은 인자 3회를 canonical JSON으로 검사한다. 일반 턴 기본 32라운드, `/check`는 4라운드·8회 예산 | 인자가 모두 다른 37회 호출은 양쪽 모두 잡지 못한다. `next`의 32라운드 상한은 폭주를 막지만, 이전 제품처럼 마지막 라운드에서 요약을 강제하지는 않는다. [이전 반복 감지](../upstream/packages/opencode/src/session/processor.ts) · [이전 단계 제한](../upstream/packages/opencode/src/session/prompt.ts) · [현재 턴](chat.ts) |
+| 큰 출력과 문맥 압축 | 자른 도구 출력을 파일로 남기고 경로를 알려 준다. 제품 설정은 400줄/16 KiB, 오래된 출력 정리와 요약 재검증을 켠다 | 상한을 넘은 출력 원문을 `data/truncation/tool_*.txt`에 7일 보관하고 경로를 결과에 붙인다. 셸 출력도 원문을 보관하고 경로를 알린다. 자동 압축은 사용량 비율로 판단한다 | 모델 도구의 원문 재열람은 복원했다. 400줄 상한과 compaction verify는 남은 차이다. [이전 출력](../upstream/packages/opencode/src/tool/truncate.ts) · [보관 구현](truncate.ts) · [현재 압축](session.ts) |
+| 오류 재시도·타이밍 | 5xx·rate limit·`Retry-After`에 따라 지수 백오프로 재시도한다 | 408·409·429·5xx를 최대 3회 지수 백오프로 재시도하고 `Retry-After`를 존중한다. 빈 일반 응답은 턴당 한 번 재요청한다. 스트림 idle과 `/check` 8초 한도는 유지 | 일시 오류 복원력과 빈 응답 처리를 맞췄다. 사용량 패널의 정체 표시는 `next`에 없다. [이전 재시도](../upstream/packages/opencode/src/session/retry.ts) · [현재 요청](chat.ts) |
+| 응답 저장·중단 | text/reasoning/tool part를 스트리밍 중 저장하고, 중단된 도구는 `interrupted` 오류 part로 남긴다 | 턴이 끝나면 assistant/tool 메시지를 일괄 저장한다. 중단·오류 때는 지금까지의 이력을 `onPartial`로 저장하고, 실행하지 못한 도구에는 `ABORTED_RESULT`를 남겨 tool_call 짝을 맞춘다 | 재개 시 중단 전 대화가 남는다. 스트리밍 중 텍스트 자체의 실시간 저장은 이전 제품이 더 세밀하다. [이전 저장](../upstream/packages/opencode/src/session/processor.ts) · [부분 저장](chat.ts) · [세션 연결](session.ts) |
+
+### 2026-12-09 세부 차이 전체 기록
+
+| 항목 | 이전 croakcode | `next` (2026-12-09 작업 트리) | 상태 |
+|---|---|---|---|
+| 기본 역할 | `default_agent: dev-main`과 에이전트 파일 배포 | `default_agent` 설정을 사용하고, 미설정 시 `orchestrator` | 설정으로 동등화 가능 |
+| 시스템 접두부 | `stable_prompt_prefix`로 날짜·경로를 첫 user 메시지로 분리 | 매 턴 시스템에 역할·스킬·지시문을 넣음 | 차이 남음 |
+| 도구 정의 | `deferred_tools`로 core+`tool_search`/`tool_call`만 전송 | 역할 도구 전체 전송, `/check`만 4개 | 차이 남음 |
+| 도구 정렬 | 이름 알파벳 정렬 | 선언 순서 | 차이 남음(캐시 영향 미측정) |
+| 샘플링 | temperature/topP/topK/maxOutputTokens/variant | `reasoning_effort`만 | 차이 남음 |
+| 재시도 | 5xx·rate limit·Retry-After 지수 백오프 | 408/409/429/5xx 최대 3회, Retry-After, 빈 응답 1회 | **동등화** |
+| `grep` | ripgrep, mtime 정렬, 100건, partial 안내 | ripgrep, path 정렬, 5초, 8 MiB, 100건 | 정규식 동등, 정렬·상한 차이 |
+| `glob` | ripgrep, 100건, mtime 정렬 | 로컬 순회, 200건, 깊이 12 | 차이 남음 |
+| `read` | 50 KiB, 디렉터리·이미지/PDF, 줄 절단, dedup, read-before-write | 16 KiB, 범위 8 MiB, dedup/read-before-write 구현, 파일 전용 | 핵심 동작 동등화, 미디어·상한 차이 |
+| 읽기 전 쓰기 | `read_before_write` 기본 켬 | `experimental.read_before_write`로 켬 | **동등화(설정)** |
+| 중복 읽기 | `read_dedup` 기본 켬 | `experimental.read_dedup`로 켬 | **동등화(설정)** |
+| 큰 출력 | 전체를 truncation 파일에 저장, 400줄/16 KiB | 원문 파일 저장, 16 KiB 인라인, 모델 도구·셸 모두 적용 | **동등화**, 400줄 상한 차이 |
+| `webfetch` 추출 | `prompt`로 페이지에서 답 추출 | 본문만 반환 | 차이 남음 |
+| 반복 감지 | 도구+입력 3회, `steps` 한도 | 도구+입력 3회, 32라운드 | 인자 상이 반복은 둘 다 미탐지 |
+| 중단 도구 저장 | `interrupted` 오류 part | `ABORTED_RESULT` tool 메시지 | **동등화** |
+| permit 복구 | call ID 단위 | call ID 또는 최근 결과 하나 | **동등화** |
+| compaction | `isOverflow` + `verify` | 사용량 비율, verify 없음 | 차이 남음 |
+| 셸 출력 보관 | truncation 파일 | 원문 파일 저장 | **동등화** |
+| 셸 구문 | 셸 연산자 지원 | argv만 | `next`가 더 안전 |
+| 스트리밍 저장 | 이벤트마다 part 저장 | 턴 종료/중단 시 일괄 저장 | 차이 남음(중단은 보존) |
+
 ## 검증 근거
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **908 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, run JSON 이벤트, usage/cache 계산, 스트림 상한, 허가 복구 알림 억제, 스트리밍 중 입력 깜빡임 방지, 프롬프트 FIFO 큐, busy 명령 차단·Alt+S submit-now, 드래그 선택 화면 고정, compaction 즉시 진행 표시, 자동완성 기본 끔, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next --only-failures` | **930 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, run JSON 이벤트, usage/cache 계산, 스트림 상한, 허가 복구 알림 억제, 스트리밍 중 입력 깜빡임 방지, 프롬프트 FIFO 큐, busy 명령 차단·Alt+S submit-now, 드래그 선택 화면 고정, compaction 즉시 진행 표시, 자동완성 기본 끔, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
-| 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
+| 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트. 같은 이름의 과거 `grep` 결과는 남기고 최근 결과만 고치는 테스트를 추가했다 |
+| 오류 재시도·빈 응답 | **통과** (2026-12-09) | 503 후 재요청 성공, 빈 일반 응답 1회 재요청, `Retry-After`/`CROAKCODE_RETRY_BASE_MS` 경로 테스트 |
+| 중단·오류 부분 저장 | **통과** (2026-12-09) | 도구 실행 중단 시 assistant tool_call과 `ABORTED_RESULT` tool 메시지를 `onPartial`로 돌려주고, 세션 재개 요청에 중단 전 user 메시지와 결과가 포함되는 테스트 |
+| 큰 출력 원문 보관 | **통과** (2026-12-09) | `clampOutput(..., { save: true })`와 셸 16 KiB 초과 출력이 `data/truncation/tool_*.txt`에 원문을 쓰고 경로를 돌려주는 테스트 |
+| read_before_write/read_dedup | **통과** (2026-12-09) | 읽지 않은 파일 편집 거부, 읽은 뒤 편집 허용, 바뀌지 않은 2 KiB 이상 파일 재읽기를 `변경 없음` 안내로 대체하는 테스트. `experimental` snake_case 설정 파싱 테스트 |
 | 질문 대화상자 | **통과** (2026-12-09) | TUI에서 질문·선택지·직접 입력 줄 표시, Enter 선택과 직접 입력 제출, 세션 `askQuestion` 구조화 호출·대화 기록 `(나) [질문]`/`(사용자)` 테스트 |
 | 전체 명령 메뉴 | **통과** (2026-12-09) | `/` 입력 시 전체 명령 수와 스크롤 창 표시, ↑/↓로 화면 밖 `/permissions`까지 선택 테스트 |
 | 다음 행동 Tab 제안 | **통과** (2026-12-09) | MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 키워드 분류 테스트, TUI 입력창 `⇥` 제안 표시·Tab 수락·전송 시 제거, 세션 응답 후 `setSuggestion("create-mr")` 호출 테스트 |
+| 이전 검색 방식 복원 | **통과** (2026-12-09) | 동일 프로젝트에서 `discord\|webhook` 리터럴 0건, ripgrep 23건. 108 KiB 파일의 웹훅 설정 4줄을 찾았다. 최종 로컬 모델 실행은 파일 힌트 없이 6.42초, 모델 4라운드와 도구 6회로 구현 근거와 실제 발송 미확인을 답했다 |
+| 부분 읽기와 로컬 상태 확인 | **통과** (2026-12-09) | 대형 파일 지정 범위·바이너리 거부·4라운드/8회 도구 예산·마지막 요청의 도구 호출 금지·빈 응답/타임아웃·permit 복구 후 CLI 출력 테스트. 실제 로컬 모델은 탐색 범위를 지정하자 108 KiB 파일의 지정 줄을 읽고 6.92초에 답했다. 범위를 지정하지 않은 실행의 13.29초 결과에는 요약 실패가 표시됐다 |
+| 실행 중 셸 취소 | **통과** (2026-12-09) | 세션 취소 후 셸 프로세스 종료와 다음 프롬프트 응답, Unix에서 출력 파이프를 물려받은 자손 종료 확인(`next/session.test.ts`, `next/shell.test.ts`). 별도 실제 PTY에서 추론 `none`·로컬 대기 SSH·Esc 입력으로 비교했다. v0.7.17 설치본은 1.5초 안에 연결이 닫히지 않았고 수정본은 26ms에 연결을 닫았다. 중단 표시 142ms, 같은 세션의 다음 응답 119ms |
 | 응답 루프/정지 감지 | **통과** (2026-12-09) | 같은 도구·인자 3회에서 doom loop 중단/허용 콜백, TUI 대화상자 `계속/중단`과 비대화형 중단, 스트림 idle 30ms 후 부분 답변 `(나)` 보존, compaction idle 예외(120ms 지연 후 정상 완료) 테스트 |
 | 스트림 idle/compaction/부분 답변 | **통과** (2026-12-09) | 전체 상한 0(없음) + idle 기본 120초, `CROAKCODE_STREAM_IDLE_TIMEOUT_MS`·`CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS`·`CROAKCODE_CHAT_TIMEOUT_MS` 경로, compaction 요청 idle 0, 타임아웃 시 부분 답변과 한국어 오류 메시지 확인 |
 | 자동완성 기본 끔 | **통과** (2026-12-09) | `autocomplete: false` 기본값에서 `/`·`@` 후보와 Tab 제안이 뜨지 않고, `/help`·Ctrl+G·직접 입력은 유지되는지 테스트 |

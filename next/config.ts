@@ -36,6 +36,16 @@ export type ConfigCommand = {
   subtask?: boolean
 }
 
+/** 이전 croakcode의 `experimental` 동작을 next에서 켜는 스위치. */
+export type ConfigExperimental = {
+  readBeforeWrite?: boolean
+  readDedup?: boolean
+  /** 이전 croakcode 설정과 호환하려고 읽는다. 아직 요청 구성에는 적용하지 않는다. */
+  stablePromptPrefix?: boolean
+  /** 이전 croakcode 설정과 호환하려고 읽는다. 아직 도구 정의를 지연하지 않는다. */
+  deferredTools?: boolean
+}
+
 /** 설정 파일의 자동 압축 정책. `at`은 맥락 사용 비율(0~1)이다. */
 export type ConfigCompaction = {
   auto?: boolean
@@ -59,6 +69,8 @@ export type CroakConfig = {
   contextLimit?: number
   /** 자동 압축 정책. */
   compaction?: ConfigCompaction
+  /** 이전 croakcode의 실험적 동작. */
+  experimental?: ConfigExperimental
   /** 공급자 설정(게이트 범위에서는 참고용). */
   provider?: Record<string, unknown>
   /** 설치된 플러그인 스펙. 로더가 실제 엔트리를 해석한다. */
@@ -220,6 +232,23 @@ function merge(base: CroakConfig, file: string, scope: "global" | "project", sou
   if (strings(raw.instructions)) next.instructions = strings(raw.instructions)
   const contextLimit = parseContextLimit(raw.contextLimit)
   if (contextLimit !== undefined) next.contextLimit = contextLimit
+  if (raw.experimental && typeof raw.experimental === "object" && !Array.isArray(raw.experimental)) {
+    const source = raw.experimental as Record<string, unknown>
+    const experimental: ConfigExperimental = { ...(next.experimental ?? {}) }
+    const flag = (camel: string, snake: string) => {
+      const value = source[camel] ?? source[snake]
+      return typeof value === "boolean" ? value : undefined
+    }
+    const readBeforeWrite = flag("readBeforeWrite", "read_before_write")
+    if (readBeforeWrite !== undefined) experimental.readBeforeWrite = readBeforeWrite
+    const readDedup = flag("readDedup", "read_dedup")
+    if (readDedup !== undefined) experimental.readDedup = readDedup
+    const stablePromptPrefix = flag("stablePromptPrefix", "stable_prompt_prefix")
+    if (stablePromptPrefix !== undefined) experimental.stablePromptPrefix = stablePromptPrefix
+    const deferredTools = flag("deferredTools", "deferred_tools")
+    if (deferredTools !== undefined) experimental.deferredTools = deferredTools
+    if (Object.keys(experimental).length > 0) next.experimental = experimental
+  }
   if (raw.compaction && typeof raw.compaction === "object" && !Array.isArray(raw.compaction)) {
     const source = raw.compaction as Record<string, unknown>
     const compaction: ConfigCompaction = { ...(next.compaction ?? {}) }

@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.17")
+    expect(frame).toContain("CroakCode 0.7.18")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1480,7 +1480,7 @@ describe("tui 마우스/로그 스크롤", () => {
     expect(open.session.lines).toEqual(["바로 보내기"])
   })
 
-  test("autocomplete false면 슬래시·파일·Tab 제안을 표시하지 않는다", async () => {
+  test("autocomplete false여도 슬래시 명령 메뉴는 열고 파일·Tab 제안은 숨긴다", async () => {
     open = harness({
       width: 80,
       height: 24,
@@ -1489,8 +1489,11 @@ describe("tui 마우스/로그 스크롤", () => {
     })
     open.send("/")
     await sleep(30)
-    expect(open.frame()).not.toContain("전체")
-    expect(open.frame()).not.toContain("/model")
+    expect(open.frame()).toMatch(/전체 \d+개/)
+    expect(open.frame()).toContain("/model")
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("┃ /")
 
     open.send("\x15")
     open.send("@")

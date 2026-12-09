@@ -67,6 +67,11 @@ const DEFAULT_MAX_STREAM_BYTES = 8 * 1024 * 1024
 const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
+const CHECK_SUMMARY_TIMEOUT_MS = 8_000
+const CHECK_SUMMARY_MAX_TOKENS = 384
+const MAX_REQUEST_RETRIES = 3
+const RETRY_MAX_DELAY_MS = 30_000
+const CHECK_SUMMARY_UNAVAILABLE = "상태 확인을 마쳤으나 모델이 결과를 요약하지 못했습니다. 이 응답으로 상태를 확인할 수 없습니다."
 
 /** 환경 변수 밀리초. 0은 "제한 없음"으로 쓸 수 있게 그대로 돌려준다. */
 function envMs(name: string, fallback: number): number {
@@ -112,20 +117,30 @@ export type ChatTurnOptions = {
   compactionPending?: boolean
   /** 같은 도구 호출이 3번 반복됐을 때 계속할지 결정한다. 없으면 중단한다. */
   doomLoop?: (call: Call) => "continue" | "stop" | Promise<"continue" | "stop">
+  /** 실행할 도구 호출 수. 설정 시 마지막 모델 라운드는 도구 없이 정리한다. */
+  toolBudget?: number
+  /** 중단·오류로 끝날 때 지금까지의 이력을 저장할 수 있게 알린다. */
+  onPartial?: (messages: Message[], repairedTool?: string) => void
 }
 
 /** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
 export const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
 
+/** 중단·오류로 끝난 도구 호출의 결과 자리에 남기는 문자열. 다음 재개 요청의 짝을 맞춘다. */
+export const ABORTED_RESULT = "[croak] 도구 실행이 중단되었다."
+
 /** 게이트 HTTP 오류. 403 unpermitted_tool 복구에 상태와 본문이 필요하다. */
 export class ChatHttpError extends Error {
   readonly status: number
   readonly detail: string
-  constructor(status: number, detail: string) {
+  /** 서버가 Retry-After로 알려 준 대기 시간(ms). */
+  readonly retryAfterMs?: number
+  constructor(status: number, detail: string, retryAfterMs?: number) {
     const suffix = detail.slice(0, 300)
     super(`chat request failed: HTTP ${status}${suffix ? ` (${suffix})` : ""}`)
     this.status = status
     this.detail = detail
+    this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -146,9 +161,27 @@ const TOOLS = [
 
 const TOOL_CHOICE = { type: "function", function: { name: "read" } }
 
-function httpError(status: number, detail?: string): Error {
+function httpError(status: number, detail?: string, retryAfterMs?: number): Error {
   const normalized = detail?.replace(/\s+/g, " ").trim() ?? ""
-  return new ChatHttpError(status, normalized.slice(0, 2000))
+  return new ChatHttpError(status, normalized.slice(0, 2000), retryAfterMs)
+}
+
+/** 이전 croakcode처럼 5xx·429·408을 지수 백오프로 다시 시도한다. 403 복구와 별개다. */
+export function retryableStatus(status: number): boolean {
+  return status === 408 || status === 409 || status === 429 || status >= 500
+}
+
+/** 테스트가 기다리지 않도록 기준 지연을 환경 변수로 줄일 수 있다. */
+export function retryDelayMs(attempt: number, error?: unknown): number {
+  const explicit = error instanceof ChatHttpError ? error.retryAfterMs : undefined
+  if (explicit !== undefined && Number.isFinite(explicit) && explicit >= 0) return Math.min(explicit, RETRY_MAX_DELAY_MS)
+  const raw = Number(process.env.CROAKCODE_RETRY_BASE_MS)
+  const base = Number.isFinite(raw) && raw >= 0 ? raw : 2_000
+  return Math.min(base * 2 ** attempt, RETRY_MAX_DELAY_MS)
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 function streamError(reason: string): Error {
@@ -499,6 +532,7 @@ export async function completion(
   first: boolean,
   options?: {
     tools?: unknown[]
+    finalizeCheck?: boolean
     toolChoice?: unknown
     expect?: "tool" | "stop" | "any"
     model?: string
@@ -526,7 +560,7 @@ export async function completion(
   let requestTools = tools
   if (options?.plugin?.hooks.length) {
     requestMessages = await runMessagesTransform(options.plugin, requestMessages)
-    requestTools = await runToolDefinitions(options.plugin, requestTools)
+    if (!options.finalizeCheck) requestTools = await runToolDefinitions(options.plugin, requestTools)
     const system = requestMessages
       .filter((message) => message.role === "system")
       .map((message) => (typeof message.content === "string" ? message.content : ""))
@@ -541,6 +575,12 @@ export async function completion(
         ...requestMessages.filter((message) => message.role !== "system"),
       ]
     }
+  }
+  if (options?.finalizeCheck) {
+    requestMessages = [...requestMessages, {
+      role: "user",
+      content: "[croakcode 상태 확인] 앞의 요청에 대한 결론을 첫 문장에 쓴다. 확인한 근거와 확인하지 못한 점을 덧붙여 사용자 언어로 최대 세 문장으로 답한다. 추가 조사 계획이나 질문은 쓰지 않는다.",
+    }]
   }
   const model = gateModelID(options?.model)
   const body: Record<string, unknown> = {
@@ -557,7 +597,15 @@ export async function completion(
     await runChatParams(options.plugin, model, body)
     pluginHeaders = await runChatHeaders(options.plugin, String(body.model))
   }
-  if (expect === "tool") {
+  if (options?.finalizeCheck) {
+    delete body.tools
+    delete body.tool_choice
+    // 도구 이력을 지원하는 서버의 채팅 템플릿에 정의를 남기고, 새 호출은 명시적으로 막는다.
+    if (requestTools.length > 0) {
+      body.tools = requestTools
+      body.tool_choice = "none"
+    }
+  } else if (expect === "tool") {
     body.tools = requestTools
     body.tool_choice = toolChoice
   } else if (requestTools.length > 0) {
@@ -579,7 +627,17 @@ export async function completion(
 
   if (!response.ok) {
     const detail = await response.text().catch(() => "")
-    throw httpError(response.status, detail)
+    const retryAfterMs = (() => {
+      const ms = Number(response.headers.get("retry-after-ms"))
+      if (Number.isFinite(ms) && ms >= 0) return ms
+      const value = response.headers.get("retry-after")
+      if (!value) return undefined
+      const seconds = Number(value)
+      if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000)
+      const date = Date.parse(value)
+      return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined
+    })()
+    throw httpError(response.status, detail, retryAfterMs)
   }
 
   let result: StreamResult
@@ -593,7 +651,7 @@ export async function completion(
   }
 
   const allowed = new Set(
-    (requestTools as Array<{ function?: { name?: unknown } }>)
+    ((options?.finalizeCheck ? [] : requestTools) as Array<{ function?: { name?: unknown } }>)
       .map((tool) => tool.function?.name)
       .filter((name): name is string => typeof name === "string"),
   )
@@ -605,9 +663,11 @@ export async function completion(
     if (result.finishReason !== "tool_calls") throw streamError("expected tool_calls finish")
     if (result.calls.length === 0) throw streamError("missing tool call")
   } else if (expect === "stop") {
-    if (result.finishReason !== "stop") throw streamError("expected stop finish")
+    if (result.finishReason !== "stop" && !(options?.finalizeCheck && result.finishReason === "length")) {
+      throw streamError("expected stop finish")
+    }
     if (result.calls.length > 0) throw streamError("unexpected tool call")
-    if (result.text.trim().length === 0) throw streamError("empty response text")
+    if (result.text.trim().length === 0 && !options?.finalizeCheck) throw streamError("empty response text")
   }
 
   if (options?.plugin?.hooks.length && options.messageID) {
@@ -643,6 +703,14 @@ export async function chatTurn(
   const history = [...messages]
   let reasoningText = ""
   let repairedTool: string | undefined
+  let emptyRetried = false
+  const notifyPartial = (): void => {
+    try {
+      turnOptions?.onPartial?.(history, repairedTool)
+    } catch {
+      // 부분 이력 저장 실패가 원래 오류를 가리지 않는다.
+    }
+  }
   const totalTimeoutMs =
     turnOptions?.timeoutMs ?? (turnOptions?.compaction ? compactionTimeoutMs() : chatTimeoutMs())
   const idleTimeoutMs = turnOptions?.compaction
@@ -680,34 +748,44 @@ export async function chatTurn(
       /"tool"\s*:\s*"([^"]+)"/.exec(error.detail)
     return match?.[1]?.replace(/[.,;:]+$/, "") ?? null
   }
-  const repairUnpermitted = (tool: string): boolean => {
+  const repairUnpermitted = (tool: string, detail: string): boolean => {
+    const named = /(?:call[_-]?id|tool_call_id|callID)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]+)/i.exec(detail)?.[1]
     const ids = new Set<string>()
     for (const message of history) {
       for (const call of message.tool_calls ?? []) {
-        if (call.function.name === tool) ids.add(call.id)
+        if (call.function.name !== tool) continue
+        if (named && call.id !== named) continue
+        ids.add(call.id)
       }
     }
     if (ids.size === 0) return false
-    let changed = false
-    for (let index = 0; index < history.length; index++) {
-      const message = history[index]!
-      if (
-        message.role === "tool" &&
-        message.tool_call_id &&
-        ids.has(message.tool_call_id) &&
-        message.content !== UNRUN_RESULT
-      ) {
-        history[index] = { ...message, content: UNRUN_RESULT }
-        changed = true
-      }
+    // 게이트가 호출 식별자를 주지 않으면 가장 최근 결과 하나만 고친다.
+    // 같은 이름의 과거 정상 결과를 한꺼번에 지우지 않기 위해서다.
+    const candidates = history
+      .map((message, index) => ({ message, index }))
+      .filter(
+        ({ message }) =>
+          message.role === "tool" &&
+          message.tool_call_id !== undefined &&
+          message.tool_call_id !== null &&
+          ids.has(message.tool_call_id) &&
+          message.content !== UNRUN_RESULT,
+      )
+    const target = named ? candidates : candidates.slice(-1)
+    if (target.length === 0) return false
+    for (const { message, index } of target) {
+      history[index] = { ...message, content: UNRUN_RESULT }
     }
-    return changed
+    return true
   }
   const throwIfAborted = () => {
     if (signal?.aborted) throw new DOMException("aborted", "AbortError")
   }
   // 마지막 라운드의 사용량이 다음 요청의 맥락 크기에 가장 가깝다.
   let lastUsage: TokenUsage | null = null
+  let remainingCalls = turnOptions?.toolBudget
+  let permitRepairs = 0
+  let requestRetries = 0
   const emit = async (event: PluginEvent) => {
     try {
       await plugin?.onEvent?.(event)
@@ -734,7 +812,12 @@ export async function chatTurn(
   }
   for (let round = 0; round < maxRounds; round++) {
     throwIfAborted()
+    requestRetries = 0
     onPhase?.("requesting")
+    const finalCheck = remainingCalls !== undefined && (remainingCalls === 0 || round === maxRounds - 1)
+    const requestTimeoutMs = finalCheck && (totalTimeoutMs === 0 || totalTimeoutMs > CHECK_SUMMARY_TIMEOUT_MS)
+      ? CHECK_SUMMARY_TIMEOUT_MS
+      : totalTimeoutMs
     const messageID = `msg_${randomUUID()}`
     const created = Date.now()
     let stepStarted = false
@@ -765,12 +848,13 @@ export async function chatTurn(
       })
     }
     let result: Awaited<ReturnType<typeof completion>> | undefined
-    for (let attempt = 0; attempt <= 3; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       try {
         result = await completion(gate, ids, history, round === 0, {
           tools,
+          finalizeCheck: finalCheck,
           toolChoice: "auto",
-          expect: "any",
+          expect: finalCheck ? "stop" : "any",
           model,
           reasoning,
           plugin,
@@ -781,21 +865,51 @@ export async function chatTurn(
           } : undefined,
           signal,
           messageID,
-          timeoutMs: totalTimeoutMs,
+          timeoutMs: requestTimeoutMs,
           idleTimeoutMs,
+          maxTokens: finalCheck ? CHECK_SUMMARY_MAX_TOKENS : undefined,
         })
         break
       } catch (error) {
+        if (signal?.aborted) {
+          notifyPartial()
+          throw error
+        }
         // 이전에 허가 없이 실행된 도구 결과가 이력에 남아 게이트가 거부하면,
         // 그 결과를 미실행 표식으로 바꾸고 같은 요청을 다시 보낸다.
         const tool = unpermittedTool(error)
-        if (!tool || !repairUnpermitted(tool)) throw error
-        repairedTool = tool
-        onRecover?.(tool)
-        if (attempt === 3) throw error
+        if (tool && repairUnpermitted(tool, (error as ChatHttpError).detail)) {
+          repairedTool = tool
+          onRecover?.(tool)
+          if (permitRepairs < 8) {
+            permitRepairs += 1
+            continue
+          }
+        }
+        if (error instanceof ChatHttpError && retryableStatus(error.status) && requestRetries < MAX_REQUEST_RETRIES) {
+          await sleep(retryDelayMs(requestRetries, error))
+          requestRetries += 1
+          continue
+        }
+        if (!finalCheck && !emptyRetried && (error as Error).message.includes("empty response text")) {
+          emptyRetried = true
+          continue
+        }
+        if (!finalCheck) {
+          notifyPartial()
+          throw error
+        }
+        history.push({ role: "assistant", content: CHECK_SUMMARY_UNAVAILABLE, model: modelID })
+        return { text: CHECK_SUMMARY_UNAVAILABLE, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
       }
     }
     if (!result) throw new Error("chat request failed")
+    // 일반 턴의 빈 응답은 이전 croakcode처럼 한 번만 다시 요청한다.
+    if (!finalCheck && !emptyRetried && result.calls.length === 0 && !result.text.trim()) {
+      emptyRetried = true
+      round -= 1
+      continue
+    }
     if (result.reasoning.trim()) {
       reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning
     }
@@ -831,9 +945,12 @@ export async function chatTurn(
         },
       })
     }
+    const text = finalCheck && !result.text.trim()
+      ? CHECK_SUMMARY_UNAVAILABLE
+      : result.text
     const assistant: Message = {
       role: "assistant",
-      content: result.text.length > 0 ? result.text : null,
+      content: text.length > 0 ? text : null,
       tool_calls: result.calls.length > 0 ? result.calls : undefined,
       model: modelID,
       usage: result.usage,
@@ -841,39 +958,74 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) {
-      return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
+      return { text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
     }
-    // 같은 도구·같은 인자가 임계값만큼 연속되면 실행 전에 멈추거나 사용자에게 확인한다.
-    for (const call of result.calls) await checkDoomLoop(call)
-    const parallelCalls =
-      parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
-        ? result.calls
-        : null
-    if (parallelCalls) {
-      onPhase?.("tool", parallelCalls[0]?.function.name)
-      // 위임처럼 서로 독립적인 도구 호출은 동시에 실행하되, 대화에 남는 tool 메시지 순서는 원래 호출 순서를 유지한다.
-      const contents = new Array<string>(parallelCalls.length)
-      let next = 0
-      const worker = async (): Promise<void> => {
-        while (true) {
-          const index = next++
-          if (index >= parallelCalls.length) return
+    const calls = remainingCalls === undefined ? result.calls : result.calls.slice(0, remainingCalls)
+    if (remainingCalls !== undefined) remainingCalls -= calls.length
+    const hasResult = (id: string) =>
+      history.some((message) => message.role === "tool" && message.tool_call_id === id)
+    // 중단·실패로 끝나도 assistant 의 tool_call 과 tool 결과의 짝을 맞춰 이력을 저장한다.
+    const markAbortedResults = () => {
+      for (const call of calls) {
+        if (!hasResult(call.id)) history.push({ role: "tool", content: ABORTED_RESULT, tool_call_id: call.id })
+      }
+      for (const call of result.calls.slice(calls.length)) {
+        if (!hasResult(call.id)) history.push({ role: "tool", content: UNRUN_RESULT, tool_call_id: call.id })
+      }
+    }
+    try {
+      // 일반 턴은 같은 호출이 반복되면 실행 전에 멈추거나 사용자에게 확인한다.
+      if (turnOptions?.toolBudget === undefined) {
+        for (const call of calls) await checkDoomLoop(call)
+      }
+      const parallelCalls =
+        parallel && calls.length > 1 && calls.every((call) => parallel(call))
+          ? calls
+          : null
+      if (parallelCalls) {
+        onPhase?.("tool", parallelCalls[0]?.function.name)
+        // 위임처럼 서로 독립적인 도구 호출은 동시에 실행하되, 대화에 남는 tool 메시지 순서는 원래 호출 순서를 유지한다.
+        const contents = new Array<string | undefined>(parallelCalls.length)
+        let next = 0
+        const worker = async (): Promise<void> => {
+          while (true) {
+            const index = next++
+            if (index >= parallelCalls.length) return
+            throwIfAborted()
+            contents[index] = await execute(parallelCalls[index]!)
+          }
+        }
+        try {
+          await Promise.all(
+            Array.from({ length: Math.min(MAX_PARALLEL_TOOL_CALLS, parallelCalls.length) }, () => worker()),
+          )
+        } catch (error) {
+          for (const [index, call] of parallelCalls.entries()) {
+            if (contents[index] !== undefined) {
+              history.push({ role: "tool", content: contents[index]!, tool_call_id: call.id })
+            }
+          }
+          markAbortedResults()
+          notifyPartial()
+          throw error
+        }
+        for (const [index, call] of parallelCalls.entries()) {
+          history.push({ role: "tool", content: contents[index]!, tool_call_id: call.id })
+        }
+      } else {
+        for (const call of calls) {
           throwIfAborted()
-          contents[index] = await execute(parallelCalls[index]!)
+          onPhase?.("tool", call.function.name)
+          history.push({ role: "tool", content: await execute(call), tool_call_id: call.id })
         }
       }
-      await Promise.all(
-        Array.from({ length: Math.min(MAX_PARALLEL_TOOL_CALLS, parallelCalls.length) }, () => worker()),
-      )
-      for (const [index, call] of parallelCalls.entries()) {
-        history.push({ role: "tool", content: contents[index]!, tool_call_id: call.id })
+      for (const call of result.calls.slice(calls.length)) {
+        history.push({ role: "tool", content: UNRUN_RESULT, tool_call_id: call.id })
       }
-    } else {
-      for (const call of result.calls) {
-        throwIfAborted()
-        onPhase?.("tool", call.function.name)
-        history.push({ role: "tool", content: await execute(call), tool_call_id: call.id })
-      }
+    } catch (error) {
+      markAbortedResults()
+      notifyPartial()
+      throw error
     }
   }
   return {

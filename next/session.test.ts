@@ -8,7 +8,7 @@ import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
 import { argsHash, resetPermitsRequiredForTests, type Gate } from "./gate"
-import type { Message } from "./chat"
+import { ABORTED_RESULT, type Message } from "./chat"
 import type { PluginEvent } from "./plugins"
 import type { Ask, QuestionRequest } from "./question"
 import { loadTodos } from "./todo"
@@ -1221,6 +1221,67 @@ describe("read", () => {
     expect(whole).toBe("one\ntwo\nthree\nfour\n")
   })
 
+  test("16 KiB를 넘는 파일의 지정한 부분만 읽는다", async () => {
+    const repeated = "x".repeat(80) + "\n"
+    writeFileSync(join(root, "large.txt"), repeated.repeat(702) + "공지 설정\n도달 여부\n" + repeated)
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("read", { filePath: "large.txt", offset: 703, limit: 2 })
+        : textEvents("읽었다"),
+    )
+    const session = await openWith("read-large-range", [], { gate })
+    await session.handleLine("703줄부터 2줄만 읽어")
+
+    expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content)
+      .toBe("[703-704]\n703: 공지 설정\n704: 도달 여부\n... (다음 offset 705)")
+  })
+
+  test("read_before_write 는 읽지 않은 기존 파일의 편집을 거부한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ experimental: { read_before_write: true } }))
+    writeFileSync(join(root, "note.txt"), "old\n")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("edit", { filePath: "note.txt", oldString: "old", newString: "new" })
+        : textEvents("막혔다"),
+    )
+    const session = await openWith("read-before-write", [], { gate })
+    await session.handleLine("고쳐줘")
+    expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content)
+      .toContain("파일을 먼저 읽어야 한다")
+  })
+
+  test("read_before_write 는 읽은 뒤 편집을 허용하고 이후 상태를 갱신한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ experimental: { read_before_write: true } }))
+    writeFileSync(join(root, "note.txt"), "old\n")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("read", { filePath: "note.txt" })
+      if (index === 2) return tool("edit", { filePath: "note.txt", oldString: "old", newString: "new" })
+      return textEvents(index === 1 ? "읽었다" : "고쳤다")
+    })
+    const session = await openWith("read-before-write-ok", [], { gate })
+    await session.handleLine("읽어줘")
+    await session.handleLine("고쳐줘")
+    const edited = bodies[3]?.messages.find((message) => message.role === "tool" && (message.content ?? "").includes("곳을 바꿨다"))
+    expect(edited?.content).toContain("1곳을 바꿨다: note.txt")
+  })
+
+  test("read_dedup 은 바뀌지 않은 큰 파일의 재읽기를 짧게 대체한다", async () => {
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ experimental: { read_dedup: true } }))
+    writeFileSync(join(root, "big-note.txt"), "가".repeat(1500) + "\n")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index % 2 === 0 ? tool("read", { filePath: "big-note.txt" }) : textEvents("읽었다"),
+    )
+    const session = await openWith("read-dedup", [], { gate })
+    await session.handleLine("읽어줘")
+    await session.handleLine("다시 읽어줘")
+    const second = bodies[3]?.messages.filter((message) => message.role === "tool").at(-1)?.content
+    expect(second).toContain("변경 없음: big-note.txt")
+  })
+
   test("같은 permit nonce는 두 번째 도구 실행에서 거부된다", async () => {
     writeFileSync(join(root, "nonce.txt"), "한 번만")
     const bodies: CapturedBody[] = []
@@ -1271,6 +1332,95 @@ describe("read", () => {
     expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content).toContain("offset은 1 이상")
     await session.handleLine("밖을 읽어")
     expect(bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content).toContain("현재 디렉터리 밖")
+  })
+})
+
+describe("local check", () => {
+  test("호출 예산을 넘은 도구는 실행하지 않고 남은 요청에서 답변한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const calls = Array.from({ length: 10 }, (_, index) => ({
+      name: "read",
+      args: { filePath: "status.txt", offset: index + 1, limit: 1 },
+    }))
+    writeFileSync(join(root, "status.txt"), "상태\n".repeat(10))
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? multiTool(calls) : textEvents("로컬 상태를 확인했다"),
+    )
+    const session = await openWith("check-budget", out, { gate, modelTitle: true })
+    await session.handleLine("/check 상태 확인")
+
+    expect(bodies).toHaveLength(2)
+    expect(names(bodies[0]!)).toEqual(expect.arrayContaining(["read", "glob", "grep", "repo_overview"]))
+    expect(names(bodies[0]!)).toHaveLength(4)
+    expect(bodies[0]?.messages.at(-1)).toMatchObject({ role: "user", content: "상태 확인" })
+    expect(bodies[1]?.tool_choice).toBe("none")
+    expect(bodies[1]?.messages.at(-1)?.content).toContain("[croakcode 상태 확인]")
+    const results = bodies[1]?.messages.filter((message) => message.role === "tool") ?? []
+    expect(results).toHaveLength(10)
+    expect(results[7]?.content).toContain("8: 상태")
+    expect(results[8]?.content).toBe("[croak] 이 도구 호출은 실행되지 않았다.")
+    expect(results[9]?.content).toBe(results[8]?.content)
+    expect(out.join("")).toContain("로컬 상태를 확인했다")
+  })
+
+  test("호출 수가 남아 있어도 네 번째 라운드를 최종 답변에 쓴다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    writeFileSync(join(root, "status.txt"), "상태")
+    const gate = permitScriptGate(bodies, (body) =>
+      body.tool_choice === "none" ? textEvents("확인 범위를 마쳤다") : tool("read", { filePath: "status.txt" }),
+    )
+    const session = await openWith("check-rounds", out, { gate })
+    await session.handleLine("/check 상태 확인")
+
+    expect(bodies).toHaveLength(4)
+    expect(bodies[3]?.tool_choice).toBe("none")
+    expect(bodies[3]?.messages.filter((message) => message.role === "tool")).toHaveLength(3)
+    expect(out.join("")).toContain("확인 범위를 마쳤다")
+  })
+
+  test("정리 요청이 빈 본문을 보내면 확인 실패를 표시한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    writeFileSync(join(root, "status.txt"), "상태")
+    const gate = permitScriptGate(bodies, (body) =>
+      body.tool_choice === "none" ? textEvents(" ") : tool("read", { filePath: "status.txt" }),
+    )
+    const session = await openWith("check-empty-summary", out, { gate })
+    await session.handleLine("/check 상태 확인")
+
+    expect(bodies).toHaveLength(4)
+    expect(out.join("")).toContain("모델이 결과를 요약하지 못했습니다")
+    expect(out.join("")).not.toContain("empty response text")
+  })
+
+  test("정리 요청 시간 초과 후에도 확인 실패를 답변으로 남긴다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const appended: Message[] = []
+    let summary: { timeout: number; maxTokens?: number } | undefined
+    writeFileSync(join(root, "status.txt"), "상태")
+    const scripted = permitScriptGate(bodies, () => tool("read", { filePath: "status.txt" }))
+    const gate: Gate = {
+      ...scripted,
+      async post(...args) {
+        const [, raw, , timeout] = args
+        const body = raw as CapturedBody
+        if (body.tool_choice !== "none") return scripted.post(...args)
+        summary = { timeout, maxTokens: body.max_tokens }
+        throw new DOMException("timed out", "TimeoutError")
+      },
+    }
+    const session = await openWith("check-summary-timeout", out, {
+      gate,
+      onAppend: (message) => appended.push(message),
+    })
+    await session.handleLine("/check 상태 확인")
+
+    expect(summary).toEqual({ timeout: 8_000, maxTokens: 384 })
+    expect(appended.at(-1)).toMatchObject({ role: "assistant", content: expect.stringContaining("결과를 요약하지 못했습니다") })
+    expect(appended.filter((message) => message.role === "tool")).toHaveLength(3)
   })
 })
 
@@ -1903,6 +2053,8 @@ describe("session history", () => {
 type CapturedBody = {
   model?: string
   reasoning_effort?: string
+  tool_choice?: string
+  max_tokens?: number
   messages: Message[]
   tools?: Array<{ function?: { name?: string; description?: string } }>
 }
@@ -5009,6 +5161,39 @@ describe("chat abort", () => {
     expect(aborted).toBe(1)
     expect(out.join("")).toContain("(중단됨)")
     expect(session.abort()).toBe(false)
+  })
+
+  test("abort 는 실행 중인 셸을 종료하고 다음 프롬프트를 받는다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const started = join(root, "shell.pid")
+    const program = `await Bun.write(${JSON.stringify(started)}, String(process.pid)); await Bun.sleep(3500)`
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("shell", { command: "bun", args: ["-e", program] })
+        : textEvents("다음 답변"),
+    )
+    const session = await openWith("abort-shell", out, { gate, ask: async () => "y" })
+
+    const turn = session.handleLine("오래 걸리는 셸 작업")
+    await waitFor(() => existsSync(started))
+    const pid = Number(readFileSync(started, "utf8"))
+    const cancelStarted = performance.now()
+    expect(session.abort()).toBe(true)
+    await turn
+
+    expect(performance.now() - cancelStarted).toBeLessThan(1500)
+    expect(() => process.kill(pid, 0)).toThrow()
+    expect(bodies).toHaveLength(1)
+    expect(out.join("")).toContain("(중단됨)")
+    expect(session.abort()).toBe(false)
+
+    await session.handleLine("다음 프롬프트")
+    expect(out.join("")).toContain("다음 답변")
+    expect(bodies[1]?.messages.filter((message) => message.role === "user").map((message) => message.content))
+      .toEqual(["오래 걸리는 셸 작업", "다음 프롬프트"])
+    expect(bodies[1]?.messages.find((message) => message.role === "tool" && message.content === ABORTED_RESULT))
+      .toBeDefined()
   })
 })
 

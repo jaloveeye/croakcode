@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MAX_FILE_BYTES, resolveInside } from "./fsafe"
@@ -8,6 +8,7 @@ import {
   findFiles,
   globToRegExp,
   grepFiles,
+  grepRegexFiles,
   listDir,
   MAX_LIST_ENTRIES,
   normalizeGlob,
@@ -134,11 +135,53 @@ describe("grepFiles", () => {
   })
 })
 
+describe("grepRegexFiles", () => {
+  test.skipIf(!Bun.which("rg"))("큰 파일에서 정규식으로 검색하고 비밀·링크 경로를 제외한다", async () => {
+    write("src/large.ts", "x".repeat(90).concat("\n").repeat(702) + "DISCORD_ALERT_ENABLED\n")
+    write("src/other.ts", "webhook is enabled\n")
+    write("log.md", "discord\n")
+    write(".env", "DISCORD_SECRET=fixture\n")
+    symlinkSync(join(root, ".env"), join(root, "src", "outside.ts"))
+
+    const result = await grepRegexFiles(root, "discord|webhook", "**/*.ts")
+    expect(result.hits).toEqual([
+      { file: "src/large.ts", line: 703, text: "DISCORD_ALERT_ENABLED" },
+      { file: "src/other.ts", line: 1, text: "webhook is enabled" },
+    ])
+    expect(result.truncated).toBe(false)
+  })
+
+  test.skipIf(!Bun.which("rg"))("잘못된 정규식은 빈 검색 결과로 처리하지 않는다", async () => {
+    await expect(grepRegexFiles(root, "(")).rejects.toHaveProperty("code", "grep_failed")
+  })
+
+  test.skipIf(!Bun.which("rg"))("하이픈으로 시작하는 검색어와 파일명을 리터럴 인자로 넘긴다", async () => {
+    write("-sample.txt", "flag --needle\n")
+    const result = await grepRegexFiles(root, "--needle", "*.txt")
+    expect(result.hits).toEqual([{ file: "-sample.txt", line: 1, text: "flag --needle" }])
+  })
+})
+
 describe("clampOutput", () => {
   test("상한 이하면 그대로, 넘으면 자른다", () => {
     expect(clampOutput("short", 10)).toEqual({ text: "short", truncated: false })
     const result = clampOutput("가".repeat(10), 10)
     expect(result.truncated).toBe(true)
     expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(10)
+  })
+
+  test("save 옵션이면 원문을 보관하고 경로를 돌려준다", () => {
+    const previous = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = join(root, "data")
+    try {
+      const text = "가".repeat(20)
+      const result = clampOutput(text, 10, { save: true, label: "grep" })
+      expect(result.truncated).toBe(true)
+      expect(result.outputPath).toBeDefined()
+      expect(readFileSync(result.outputPath!, "utf8")).toBe(text)
+    } finally {
+      if (previous === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = previous
+    }
   })
 })

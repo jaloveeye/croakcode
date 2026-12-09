@@ -5,6 +5,7 @@ import { repoCacheDir } from "./paths"
 export const MAX_FILE_BYTES = 16 * 1024
 export const MAX_WRITE_BYTES = 64 * 1024
 const READ_LIMIT = MAX_FILE_BYTES + 1
+const MAX_RANGE_SCAN_BYTES = 8 * 1024 * 1024
 const WRITE_DENY_DIRS = [".git", ".hg", ".svn"]
 
 const DENY_DIRS = [
@@ -300,7 +301,7 @@ export function validateReadTarget(cwd: string, rawPath: string): string {
   return real
 }
 
-export function readFileBounded(filename: string): string {
+function withReadFile<T>(filename: string, read: (fd: number, size: number) => T): T {
   let fd: number
   try {
     fd = openSync(filename, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
@@ -310,22 +311,7 @@ export function readFileBounded(filename: string): string {
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile()) fail("read_failed", "일반 파일이 아니다")
-    if (stat.size > MAX_FILE_BYTES) fail("read_failed", "파일이 너무 크다")
-    const buffer = Buffer.alloc(READ_LIMIT)
-    let total = 0
-    while (total < READ_LIMIT) {
-      const n = readSync(fd, buffer, total, READ_LIMIT - total, total)
-      if (n <= 0) break
-      total += n
-    }
-    if (total > MAX_FILE_BYTES) fail("read_failed", "파일이 너무 크다")
-    const bytes = buffer.subarray(0, total)
-    if (bytes.includes(0)) fail("read_failed", "NUL 문자가 포함되어 있다")
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-    } catch {
-      fail("read_failed", "UTF-8로 해석할 수 없다")
-    }
+    return read(fd, stat.size)
   } finally {
     try {
       closeSync(fd)
@@ -333,4 +319,80 @@ export function readFileBounded(filename: string): string {
       // 닫기 실패는 무시한다
     }
   }
+}
+
+function decodeFile(bytes: Uint8Array, decoder = new TextDecoder("utf-8", { fatal: true }), stream = false): string {
+  if (bytes.includes(0)) fail("read_failed", "NUL 문자가 포함되어 있다")
+  try {
+    return decoder.decode(bytes, { stream })
+  } catch {
+    fail("read_failed", "UTF-8로 해석할 수 없다")
+  }
+}
+
+function readBounded(fd: number, size: number): string {
+  if (size > MAX_FILE_BYTES) fail("read_failed", "파일이 너무 크다")
+  const buffer = Buffer.alloc(READ_LIMIT)
+  let total = 0
+  while (total < READ_LIMIT) {
+    const n = readSync(fd, buffer, total, READ_LIMIT - total, total)
+    if (n === 0) break
+    total += n
+  }
+  if (total > MAX_FILE_BYTES) fail("read_failed", "파일이 너무 크다")
+  return decodeFile(buffer.subarray(0, total))
+}
+
+export function readFileBounded(filename: string): string {
+  return withReadFile(filename, readBounded)
+}
+
+/** 필요한 마지막 줄까지만 검사한다. 끝까지 읽지 않았으면 전체 줄 수를 반환하지 않는다. */
+export function readFileRange(filename: string, offset: number, limit: number): { lines: string[]; total?: number } {
+  return withReadFile(filename, (fd, size) => {
+    if (size <= MAX_FILE_BYTES) {
+      const lines = readBounded(fd, size).split("\n")
+      return { lines: lines.slice(offset - 1, offset - 1 + limit), total: lines.length }
+    }
+
+    const buffer = Buffer.alloc(8 * 1024)
+    const selected = Buffer.alloc(MAX_FILE_BYTES)
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    let selectedBytes = 0
+    let scanned = 0
+    let line = 1
+    for (;;) {
+      const length = readSync(fd, buffer, 0, Math.min(buffer.length, MAX_RANGE_SCAN_BYTES + 1 - scanned), scanned)
+      if (length === 0) {
+        decodeFile(buffer.subarray(0, 0), decoder)
+        const lines = line < offset ? [] : decodeFile(selected.subarray(0, selectedBytes)).split("\n")
+        return { lines, total: line }
+      }
+      const chunk = buffer.subarray(0, length)
+      let start = 0
+      while (start < length) {
+        const newline = chunk.indexOf(10, start)
+        const end = newline < 0 ? length : newline + 1
+        if (scanned + end > MAX_RANGE_SCAN_BYTES) fail("read_failed", "줄 범위 탐색 한도(8 MiB)를 넘었다")
+        if (line >= offset) {
+          const bytes = end - start
+          if (selectedBytes + bytes > MAX_FILE_BYTES) {
+            fail("read_failed", "요청한 줄 범위가 16 KiB를 넘는다. limit을 줄여 다시 요청한다")
+          }
+          chunk.copy(selected, selectedBytes, start, end)
+          selectedBytes += bytes
+        }
+        if (newline >= 0) {
+          if (line - offset + 1 === limit) {
+            decodeFile(chunk.subarray(0, end), decoder)
+            return { lines: decodeFile(selected.subarray(0, selectedBytes - 1)).split("\n") }
+          }
+          line += 1
+        }
+        start = end
+      }
+      decodeFile(chunk, decoder, true)
+      scanned += length
+    }
+  })
 }

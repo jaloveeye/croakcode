@@ -1921,6 +1921,7 @@ export function createTui(
     { name: "copy", summary: L("마지막 assistant 메시지나 전체 트랜스크립트를 복사한다", "Copy the last assistant message or transcript") },
     { name: "compact", summary: L("이전 대화를 요약해 줄인다", "Summarize earlier conversation") },
     { name: "context", summary: L("컨텍스트 한도와 사용률을 본다", "Show context limit and usage") },
+    { name: "check", summary: L("로컬 상태를 읽기 전용으로 확인한다", "Check local status with read-only tools") },
     { name: "undo", summary: L("마지막 턴을 되돌린다", "Undo the last turn") },
     { name: "redo", summary: L("되돌린 턴을 복구한다", "Restore an undone turn") },
     { name: "fork", summary: L("현재 세션을 복제해 새 세션으로 이어간다", "Fork this session and continue") },
@@ -2427,10 +2428,8 @@ export function createTui(
 
   /** 입력줄이 `/명령` 한 토큰일 때 인라인 메뉴 후보를 갱신한다. */
   const refreshSlash = () => {
-    if (!state.autocomplete) {
-      state.slash = null
-      return
-    }
+    // `/` 명령 메뉴는 명령을 찾는 기본 UI다. 자동완성 설정은 @파일과
+    // Tab 다음 행동 제안에만 적용하고, 슬래시 메뉴는 항상 연다.
     const before = state.input.slice(0, state.cursor)
     if (!before.startsWith("/") || /\s/.test(before)) {
       state.slash = null
@@ -2535,8 +2534,9 @@ export function createTui(
    * 입력만 채워, Enter 로 실행하는 흐름을 유지한다. 제안이 없으면 false.
    */
   const acceptCompletion = (): boolean => {
-    if (!state.autocomplete) return false
+    // 슬래시 메뉴는 autocomplete 설정과 무관하게 항상 열리므로 Tab 수락도 허용한다.
     if (acceptSlash(false)) return true
+    if (!state.autocomplete) return false
     if (acceptMention()) return true
     if (state.input.length === 0 && state.suggestion) {
       const text = suggestionText(state.suggestion)
