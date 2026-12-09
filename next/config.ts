@@ -209,9 +209,10 @@ export function configPlugin(value: unknown, file: string, scope: "global" | "pr
   }
 }
 
-function merge(base: CroakConfig, file: string, scope: "global" | "project"): CroakConfig {
+function merge(base: CroakConfig, file: string, scope: "global" | "project", sources?: string[]): CroakConfig {
   const raw = readObject(file)
   if (!raw) return base
+  if (Object.keys(raw).length > 0) sources?.push(file)
   const next: CroakConfig = { ...base }
   if (typeof raw.model === "string" && raw.model.trim()) next.model = raw.model.trim()
   const defaultAgent = raw.default_agent ?? raw.defaultAgent
@@ -288,17 +289,17 @@ export function legacyConfigDir(): string {
  * 프로젝트 설정은 cwd 부터 repo root(`.git`)까지 상위 디렉터리를 순서대로 읽어 워크스페이스 공통값을 상속한다.
  * 지원 파일: `croakcode.json`, `.croakcode/croakcode.json`, `.opencode/opencode.json` 등.
  */
-export function loadConfig(cwd: string = process.cwd()): CroakConfig {
+export function loadConfig(cwd: string = process.cwd(), sources?: string[]): CroakConfig {
   const root = resolve(cwd)
   let config: CroakConfig = {}
   // 설치 스크립트가 쓰는 기존 전역 설정(`~/.croakcode`)을 먼저 읽고, next 데이터 디렉터리 설정이 덮는다.
   for (const dir of [legacyConfigDir(), dataDir()]) {
     for (const name of ["config.json", "croakcode.jsonc", "croakcode.json", "opencode.json"]) {
-      config = merge(config, resolve(dir, name), "global")
+      config = merge(config, resolve(dir, name), "global", sources)
     }
   }
   for (const dir of ancestorDirs(root).reverse()) {
-    for (const name of CANDIDATES) config = merge(config, resolve(dir, name), "project")
+    for (const name of CANDIDATES) config = merge(config, resolve(dir, name), "project", sources)
   }
   return config
 }

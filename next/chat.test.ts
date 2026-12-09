@@ -1,5 +1,6 @@
+import { generateKeyPairSync } from "node:crypto"
 import { describe, expect, test } from "bun:test"
-import { gateModelID, toWireMessage, type Message } from "./chat"
+import { chatTurn, gateModelID, toWireMessage, type Message } from "./chat"
 
 describe("toWireMessage", () => {
   test("모델·사용량·비용 메타데이터는 서버 요청에서 뺀다", () => {
@@ -32,4 +33,89 @@ describe("gateModelID", () => {
     expect(gateModelID(undefined)).toBe("croak")
     expect(gateModelID("")).toBe("croak")
   })
+})
+
+
+test("스트림은 추론·답변을 구분하고 답변이 완료되기 전에도 본문을 전달한다", async () => {
+  const phaseLog: string[] = []
+  let firstAnswer!: () => void
+  const receivedFirst = new Promise<void>((resolve) => { firstAnswer = resolve })
+  const stream = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = stream.writable.getWriter()
+  const encoder = new TextEncoder()
+  const send = (payload: unknown) => writer.write(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`))
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    post: async () => new Response(stream.readable, { headers: { "content-type": "text/event-stream" } }),
+  }
+  const turn = chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [{ role: "user", content: "hello" }],
+    [],
+    async () => "",
+    1,
+    undefined, undefined, undefined, undefined, undefined,
+    (phase) => phaseLog.push(phase),
+    ({ text }) => { if (text === "hello") firstAnswer() },
+  )
+  try {
+    await send({ choices: [{ index: 0, delta: { reasoning_content: "thinking" } }] })
+    await send({ choices: [{ index: 0, delta: { content: "hello" } }] })
+    await receivedFirst
+    expect(phaseLog).toEqual(["requesting", "reasoning", "responding"])
+    await send({ choices: [{ index: 0, delta: { content: " world" }, finish_reason: "stop" }] })
+    await writer.write(encoder.encode("data: [DONE]\n\n"))
+    expect((await turn).text).toBe("hello world")
+  } finally {
+    await writer.abort().catch(() => {})
+  }
+})
+
+test("도구를 실행하는 동안 도구 이름과 함께 tool 단계를 알린다", async () => {
+  const phases: Array<[string, string | undefined]> = []
+  const encoder = new TextEncoder()
+  const response = (chunks: unknown[]) =>
+    new Response(
+      encoder.encode(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n"),
+      { headers: { "content-type": "text/event-stream" } },
+    )
+  let call = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      call += 1
+      if (call === 1) {
+        return response([
+          {
+            choices: [{
+              index: 0,
+              delta: {
+                tool_calls: [{
+                  index: 0,
+                  id: "call_1",
+                  type: "function",
+                  function: { name: "read", arguments: "{\"filePath\":\"a\"}" },
+                }],
+              },
+            }],
+          },
+          { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+        ])
+      }
+      return response([{ choices: [{ index: 0, delta: { content: "done" }, finish_reason: "stop" }] }])
+    },
+  }
+  const turn = await chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [{ role: "user", content: "hello" }],
+    [{ type: "function", function: { name: "read" } }],
+    async () => "ok",
+    2,
+    undefined, undefined, undefined, undefined, undefined,
+    (phase, detail) => phases.push([phase, detail]),
+  )
+  expect(phases).toContainEqual(["tool", "read"])
+  expect(turn.text).toBe("done")
 })

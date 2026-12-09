@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { configDir } from "./auth"
 import { DEFAULT_MODEL, type TokenUsage } from "./chat"
@@ -57,6 +58,12 @@ export function normalizeLevel(raw: string | undefined | null): string | null {
   const value = (raw ?? "").trim()
   if (!value || !LEVEL_RE.test(value)) return null
   return value
+}
+
+/** 저장한 수준이 지금 모델에 없으면 그 모델의 기본 수준으로 되돌린다. */
+export function resolveReasoningLevel(level: string | null, info: ModelInfo | null | undefined): string | null {
+  if (level === null || !info || info.levels.includes(level)) return level
+  return info.defaultLevel && info.levels.includes(info.defaultLevel) ? info.defaultLevel : null
 }
 
 function text(value: unknown): string | null {
@@ -271,6 +278,38 @@ export function modelsFromProviderHook(raw: unknown): ModelInfo[] {
 export function mergeModelLists(primary: ModelInfo[], secondary: ModelInfo[]): ModelInfo[] {
   const seen = new Set(primary.map((model) => model.id))
   return [...primary, ...secondary.filter((model) => !seen.has(model.id))]
+}
+
+function variantPreferencePath(model: string) {
+  const key = createHash("sha256").update(model).digest("hex")
+  const directory = join(configDir(), "variants")
+  return { directory, file: join(directory, `${key}.json`) }
+}
+
+export function readVariantPreference(model: string): string | null {
+  try {
+    const value: unknown = JSON.parse(readFileSync(variantPreferencePath(model).file, "utf8"))
+    return typeof value === "string" ? normalizeLevel(value) : null
+  } catch {
+    return null
+  }
+}
+
+export function saveVariantPreference(model: string, level: string | null): void {
+  const { directory, file } = variantPreferencePath(model)
+  const temp = `${file}.${randomUUID()}.tmp`
+  try {
+    if (level === null) {
+      rmSync(file, { force: true })
+      return
+    }
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    writeFileSync(temp, JSON.stringify(level), { mode: 0o600 })
+    renameSync(temp, file)
+  } catch {
+    // The current session still applies the selection if the preference cannot be saved.
+    try { rmSync(temp, { force: true }) } catch {}
+  }
 }
 
 function cachePath(): string {

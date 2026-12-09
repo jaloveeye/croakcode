@@ -1,3 +1,4 @@
+import type { TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import type { openGate } from "./gate"
 import { imageDataUrl, type ImageAttachment } from "./image"
@@ -167,7 +168,9 @@ function parseUsage(raw: unknown): TokenUsage | null {
   }
 }
 
-function parseEvent(data: string, state: StreamState, onFirst?: () => void): boolean {
+type StreamProgress = (phase: TurnPhase, preview: { text: string; reasoning: string }) => void
+
+function parseEvent(data: string, state: StreamState, onFirst?: () => void, onProgress?: StreamProgress): boolean {
   if (data === "[DONE]") return true
 
   let chunk: unknown
@@ -202,19 +205,24 @@ function parseEvent(data: string, state: StreamState, onFirst?: () => void): boo
     const delta = c.delta
     if (delta && typeof delta === "object") {
       const d = delta as Record<string, unknown>
+      let phase: TurnPhase | undefined
       if (typeof d.content === "string" && d.content.length > 0) {
         state.text += d.content
+        phase = "responding"
       }
       // LiteLLM/OpenAI 호환 서버는 추론 조각을 reasoning_content 로 보낸다.
       // 일부 서버는 reasoning 을 쓰므로 둘 다 받되, 같은 조각을 두 번 더하지 않는다.
       if (typeof d.reasoning_content === "string" && d.reasoning_content.length > 0) {
         state.reasoning += d.reasoning_content
+        phase ??= "reasoning"
       } else if (typeof d.reasoning === "string" && d.reasoning.length > 0) {
         state.reasoning += d.reasoning
+        phase ??= "reasoning"
       }
       const toolCalls = d.tool_calls
       if (toolCalls !== undefined) {
         if (!Array.isArray(toolCalls)) throw streamError("tool_calls is not an array")
+        if (toolCalls.length) phase ??= "tool-call"
         for (const raw of toolCalls) {
           if (!raw || typeof raw !== "object") throw streamError("tool call is not an object")
           const tc = raw as Record<string, unknown>
@@ -237,6 +245,7 @@ function parseEvent(data: string, state: StreamState, onFirst?: () => void): boo
           }
         }
       }
+      if (phase && onProgress) onProgress(phase, { text: state.text, reasoning: state.reasoning })
     }
 
     if (typeof c.finish_reason === "string" && c.finish_reason.length > 0) {
@@ -248,7 +257,7 @@ function parseEvent(data: string, state: StreamState, onFirst?: () => void): boo
   return false
 }
 
-async function readStream(response: Response, onFirst?: () => void): Promise<StreamResult> {
+async function readStream(response: Response, onFirst?: () => void, onProgress?: StreamProgress): Promise<StreamResult> {
   if (!response.body) throw streamError("missing body")
 
   const reader = response.body.getReader()
@@ -278,7 +287,7 @@ async function readStream(response: Response, onFirst?: () => void): Promise<Str
       }
     }
     if (dataLines.length === 0) return false
-    return parseEvent(dataLines.join("\n"), state, onFirst)
+    return parseEvent(dataLines.join("\n"), state, onFirst, onProgress)
   }
 
   try {
@@ -351,6 +360,7 @@ export async function completion(
     plugin?: ChatPluginContext
     /** 첫 스트림 청크가 도착했을 때. step-start 이벤트 타이밍에 쓴다. */
     onFirst?: () => void
+    onProgress?: StreamProgress
     /** 실행 중단 신호. 요청과 스트림 읽기를 함께 취소한다. */
     signal?: AbortSignal
     /** 이 응답의 메시지 ID. `experimental.text.complete` 훅 입력에 쓴다. */
@@ -416,7 +426,7 @@ export async function completion(
     throw httpError(response.status, detail)
   }
 
-  const result = await readStream(response, options?.onFirst)
+  const result = await readStream(response, options?.onFirst, options?.onProgress)
 
   const allowed = new Set(
     (requestTools as Array<{ function?: { name?: unknown } }>)
@@ -448,8 +458,6 @@ export async function completion(
 }
 
 /** TUI 상태줄에 보여 줄 한 턴의 진행 단계. */
-export type ChatPhase = "requesting" | "responding" | "tool"
-
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
 export async function chatTurn(
   gate: ReturnType<typeof openGate>,
@@ -463,7 +471,8 @@ export async function chatTurn(
   plugin?: ChatPluginContext,
   parallel?: (call: Call) => boolean,
   signal?: AbortSignal,
-  onPhase?: (phase: ChatPhase) => void,
+  onPhase?: (phase: TurnPhase, detail?: string) => void,
+  onPreview?: (preview: { text: string; reasoning: string }) => void,
 ): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null }> {
   const history = [...messages]
   let reasoningText = ""
@@ -503,7 +512,6 @@ export async function chatTurn(
     const created = Date.now()
     let stepStarted = false
     const onFirst = () => {
-      onPhase?.("responding")
       if (!plugin || stepStarted) return
       stepStarted = true
       void emit({
@@ -537,6 +545,10 @@ export async function chatTurn(
       reasoning,
       plugin,
       onFirst,
+      onProgress: onPhase || onPreview ? (phase, preview) => {
+        onPhase?.(phase)
+        onPreview?.(preview)
+      } : undefined,
       signal,
       messageID,
     })
@@ -585,12 +597,12 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage }
-    onPhase?.("tool")
     const parallelCalls =
       parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
         ? result.calls
         : null
     if (parallelCalls) {
+      onPhase?.("tool", parallelCalls[0]?.function.name)
       // 위임처럼 서로 독립적인 도구 호출은 동시에 실행하되, 대화에 남는 tool 메시지 순서는 원래 호출 순서를 유지한다.
       const contents = new Array<string>(parallelCalls.length)
       let next = 0
@@ -611,6 +623,7 @@ export async function chatTurn(
     } else {
       for (const call of result.calls) {
         throwIfAborted()
+        onPhase?.("tool", call.function.name)
         history.push({ role: "tool", content: await execute(call), tool_call_id: call.id })
       }
     }

@@ -27,7 +27,8 @@ export function tuiText(language: TuiLanguage, ko: string, en: string): string {
 /** which-key/키바인드 패널에 보여 줄 영어 설명. 없는 항목은 한국어 설명을 유지한다. */
 const KEYBIND_EN: Record<string, string> = {
   app_exit: "Abort the session and close the TUI",
-  input_submit: "Send the input line",
+  input_submit: "Send the prompt",
+  input_newline: "Insert a newline in the prompt",
   session_abort: "Abort the running request and keep the session",
   input_backspace: "Delete the character before the cursor",
   input_delete: "Delete the character after the cursor",

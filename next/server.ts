@@ -1,3 +1,4 @@
+import type { TurnActivity } from "./turn-timing"
 import { spawnSync } from "node:child_process"
 import { randomUUID, timingSafeEqual } from "node:crypto"
 import { readdirSync } from "node:fs"
@@ -533,6 +534,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   const liveSessions = new Map<string, Session>()
   const cancelRequested = new Set<string>()
   const lastErrors = new Map<string, string>()
+  const currentTurns = new Map<string, TurnActivity>()
   const approvals = new Map<
     string,
     {
@@ -778,6 +780,13 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
             })
           })
         },
+        onTurnActivity: (activity) => {
+          currentTurns.set(id, activity)
+          if (activity.activity === "busy") {
+            const { activity: type, ...details } = activity
+            publish("session.status", { sessionID: id, status: { type, ...details } })
+          }
+        },
         onAppend: (message) => {
           store.persist(message)
           publish("message.updated", { sessionID: id, info: message })
@@ -829,7 +838,9 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
   ): Promise<Array<Record<string, unknown>>> => {
     if (active.has(id)) throw new ServerError(409, "session_busy", "세션이 이미 실행 중이다")
     lastErrors.delete(id)
-    publish("session.status", { sessionID: id, status: { type: "busy" } })
+    const startedAt = Date.now()
+    currentTurns.set(id, { activity: "busy", phase: "requesting", turnStartedAt: startedAt })
+    publish("session.status", { sessionID: id, status: { type: "busy", phase: "requesting", turnStartedAt: startedAt } })
     const promise = runPrompt(id, input, body)
     active.set(id, promise)
     void promise
@@ -839,9 +850,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       .finally(() => {
         active.delete(id)
         const error = lastErrors.get(id)
+        const turnElapsedMs = currentTurns.get(id)?.turnElapsedMs
+        currentTurns.delete(id)
         publish("session.status", {
           sessionID: id,
-          status: { type: error ? "error" : "idle", ...(error ? { error } : {}) },
+          status: { type: error ? "error" : "idle", turnElapsedMs, ...(error ? { error } : {}) },
         })
       })
     return promise
@@ -1627,12 +1640,16 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         if (path === "/session/status" && request.method === "GET") {
           const status: Record<string, unknown> = {}
           for (const row of listHistory(MAX_LIST_LIMIT * 5)) {
+            const turn = currentTurns.get(row.id)
             status[row.id] = {
               type: active.has(row.id) ? "busy" : row.status === "error" ? "error" : "idle",
+              phase: turn?.phase,
+              phaseDetail: turn?.phaseDetail,
+              turnStartedAt: turn?.turnStartedAt,
               ...(lastErrors.has(row.id) ? { error: lastErrors.get(row.id) } : {}),
             }
           }
-          for (const id of active.keys()) status[id] = { type: "busy" }
+          for (const id of active.keys()) status[id] ??= { type: "busy", turnStartedAt: currentTurns.get(id)?.turnStartedAt }
           return respond(status)
         }
 

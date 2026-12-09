@@ -405,10 +405,12 @@ describe("attach", () => {
     const created = await newSession(server, { title: "실시간 세션" })
     const id = created.id as string
     const lines: string[] = []
+    const progress: string[] = []
     const remote = await createRemoteSession({
       url: server.url,
       session: id,
       output: (line: string) => lines.push(line),
+      onStatus: (status) => { if (status.phase) progress.push(status.phase) },
     })
     await remote.connected
     lines.length = 0
@@ -420,6 +422,8 @@ describe("attach", () => {
     for (let i = 0; i < 100 && !lines.some((line) => line === "[assistant] 원격 응답"); i++) await sleep(10)
     expect(lines).toContain("[user] 다른 창에서 보낸 말")
     expect(lines).toContain("[assistant] 원격 응답")
+    expect(progress).toContain("requesting")
+    expect(progress).toContain("responding")
   })
 
   test("승인 콜백으로 서버의 셸 승인을 처리한다", async () => {

@@ -1,3 +1,4 @@
+import type { TurnPhase } from "./turn-timing"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import type { Status, Theme } from "./tui-config"
@@ -192,69 +193,20 @@ export function sidebarFooter(version: string): string {
 }
 
 /** 브랜치가 있으면 `/work/app:main`, 없으면 `~` 축약 경로. */
-export function directoryLabel(cwd: string, home: string, branch?: string): string {
-  const short = home && (cwd === home || cwd.startsWith(`${home}/`)) ? `~${cwd.slice(home.length)}` : cwd
-  return branch ? `${short}:${branch}` : short
+export function phaseText(phase: TurnPhase, language: TuiLanguage, detail?: string): string {
+  const labels: Record<TurnPhase, [string, string]> = {
+    requesting: ["요청 중", "requesting"],
+    reasoning: ["추론 중", "reasoning"],
+    responding: ["응답 중", "responding"],
+    "tool-call": ["도구 호출 작성 중", "preparing tool call"],
+    tool: ["도구 실행 중", "running tool"],
+    permission: ["권한 승인 대기", "waiting for approval"],
+    question: ["질문 응답 대기", "waiting for reply"],
+  }
+  const label = tuiText(language, ...labels[phase])
+  return detail ? `${label} · ${detail}` : label
 }
 
-export type StatusLineInput = {
-  name: string
-  model?: string
-  reasoning?: string
-  phase?: Status["phase"]
-  elapsed: number
-  busyFrame: string
-  todos?: { done: number; total: number }
-  peers: number
-  inbound: string
-}
-
-export function statusLeft(input: StatusLineInput, language: TuiLanguage = "ko"): string {
-  const modelRaw = input.model ? ` · ${input.model}${input.reasoning ? `/${input.reasoning}` : ""}` : ""
-  return ` ${input.name}${modelRaw}`
-}
-
-/** 상단 상태줄과 입력창 위 고정 줄이 같은 단계 이름을 쓰도록 한곳에서 고른다. */
-export function phaseText(
-  phase: StatusLineInput["phase"],
-  elapsed: number,
-  language: TuiLanguage = "ko",
-): string {
-  const L = (ko: string, en: string) => tuiText(language, ko, en)
-  if (phase === "responding") return L("응답 중", "responding")
-  if (phase === "tool") return L("도구 실행 중", "running tool")
-  if (elapsed >= 2) return L("생각 중", "thinking")
-  return L("요청 중", "requesting")
-}
-
-export function statusRight(input: StatusLineInput, language: TuiLanguage = "ko"): string {
-  const phase = phaseText(input.phase, input.elapsed, language)
-  const act = input.phase ? `${input.busyFrame} ${phase}${input.elapsed > 0 ? ` ${input.elapsed}s` : ""}` : `○ idle`
-  const todoRaw = input.todos && input.todos.total > 0 ? ` · ${input.todos.done}/${input.todos.total} todos` : ""
-  return `${act} · ${input.peers} peers · ${input.inbound}${todoRaw} `
-}
-
-/** 상태줄 한 줄. 왼쪽 이름은 테마 이름색, 오른쪽은 busy/idle 색으로 칠한다. */
-export function renderStatusLine(
-  left: string,
-  right: string,
-  limit: number,
-  color: boolean,
-  theme: Theme,
-  busy: boolean,
-): string {
-  const gap = Math.max(0, limit - width(left) - width(right))
-  if (!color) return `${REVERSE}${truncate(left, limit)}${" ".repeat(gap)}${right}${RESET}`
-  const seg = (fg: string, text: string) => `${BG(theme.barBg)}${fg}${text}${RESET}`
-  const actWidth = width(right.split(" · ")[0] ?? "")
-  return (
-    `${BG(theme.barBg)}${seg(FG(theme.barName), truncate(left, limit))}${" ".repeat(gap)}` +
-    `${seg(FG(busy ? theme.busy : theme.idle), right.slice(0, actWidth))}` +
-    `${seg(FG(theme.barText), right.slice(actWidth))}${RESET}`
-  )
-}
-
-/** `~` 축약 경로(사이드바/상태줄 공통). */
 export function shortenPath(path: string, home: string): string {
   return home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
 }

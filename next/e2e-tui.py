@@ -25,7 +25,8 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ANSI = re.compile(r"\x1b\[[0-9;?]* ?[A-Za-z]")
+ANSI = re.compile(r"\x1b(?:\[[0-9;?]* ?[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+TITLE = re.compile(r"\x1b\]0;([^\x1b\x07]*)\x1b\\")
 
 failures = []
 
@@ -48,7 +49,7 @@ class Session:
         if self.pid == 0:
             if cwd:
                 os.chdir(cwd)
-            command = [bin_path] + (args or ["session", "--name", name, "--tui"])
+            command = [bin_path] + (args if args is not None else ["session", "--name", name, "--tui"])
             try:
                 os.execvpe(bin_path, command, env)
             except Exception:
@@ -169,12 +170,15 @@ def main():
         time.sleep(1.2)
         default.read(0.3)
         default_screen = default.screen()
-        # 버전은 화면 오른쪽 끝이라 잘릴 수 있다. 세션 이름/입력 힌트로 화면 진입을 확인한다.
+        # 탭 제목은 화면 밖 제어 시퀀스이므로 화면 문자열과 따로 검사한다.
         check("무인자 실행 시 TUI", "session-" in default_screen or "Enter 전송" in default_screen, default_screen[-200:])
         # 옛 croakcode 홈: 개구리 로고 + 라벨 카드 + 입력 박스.
         check("홈 개구리 로고", "▄▀▀▄▄▀▀▄" in default_screen, default_screen[-600:])
         check("홈 라벨 카드", "based on opencode" in default_screen, default_screen[-600:])
-        check("홈 입력창", "┃" in default_screen and "╹" in default_screen, default_screen[-400:])
+        check("홈 입력창", "┃" in default_screen and "Enter 전송" in default_screen, default_screen[-400:])
+        default.send("\x1b[5~\x1b[<64;40;10M")
+        default.read(0.3)
+        check("빈 홈에서 스크롤 위치가 표시되지 않는다", "새 메시지" not in default.screen() and "최신에서" not in default.screen())
         default.send("/quit\r")
         default.wait_exit()
 
@@ -187,10 +191,15 @@ def main():
         alpha.read(0.3)
         beta.read(0.3)
 
-        check("alpha 상태줄 표시", "alpha" in alpha.screen(), alpha.screen()[-200:])
+        check("alpha 탭 제목", any("croakcode · alpha · work" in title for title in TITLE.findall(alpha.buf)))
+        beta.send("/status\r")
+        beta.read(0.5)
         screen_beta = beta.screen()
-        check("beta 가 peer 2 로 인식", "2 peers" in screen_beta, screen_beta[-200:])
-        check("색상 코드(배경) 적용", "\x1b[48;5;24m" in beta.buf)
+        check("beta /status에서 연결된 세션 수 확인", "연결된 세션  2" in screen_beta, screen_beta[-1200:])
+        check("/status 버전과 승인 정책", "버전  0.7.1" in screen_beta and "승인  정책에 따라 요청" in screen_beta)
+        beta.send("q")
+        beta.read(0.3)
+        check("입력창 배경색 적용", "\x1b[48;5;235m" in beta.buf)
 
         print("[1b] alpha 사이드바")
         alpha.send("\x02")  # Ctrl+B
@@ -356,7 +365,7 @@ def main():
             time.sleep(1.0)
             attach.read(0.4)
             attach_screen = attach.screen()
-            check("attach 세션 헤더", f"세션에 연결됨: " in attach_screen and session_id in attach_screen, attach_screen[-300:])
+            check("attach 세션 헤더", "세션에 연결됨: " in attach_screen and session_id in attach_screen, attach_screen[-300:])
             attach.send("/todos\r")
             time.sleep(0.4)
             attach.read(0.4)

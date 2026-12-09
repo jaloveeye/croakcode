@@ -1,3 +1,4 @@
+import { isTurnPhase, type TurnActivity } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import { MAX_ATTACHMENTS, describeImage, imageDataUrl, type ImageAttachment } from "./image"
 import { openInbox, resolvePeer, sendMessage, type Inbox, type InboundMessage } from "./peers"
@@ -27,7 +28,7 @@ type RemoteMessage = {
   parts?: Array<Record<string, unknown>>
 }
 
-type RemoteStatus = Record<string, { type?: string; error?: string }>
+type RemoteStatus = Record<string, { type?: string; error?: string } & Partial<Omit<TurnActivity, "activity">>>
 
 export type AttachOptions = {
   /** `http://localhost:4096` 같은 서버 주소. */
@@ -114,6 +115,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
   let eventsAbort: AbortController | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let resolveReconnect: (() => void) | null = null
+  let eventsConnected = false
   let resolveConnected!: () => void
   const connected = new Promise<void>((resolve) => {
     resolveConnected = resolve
@@ -201,6 +203,11 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       name: title,
       inbound: "remote",
       activity: busy || remote?.type === "busy" ? "busy" : "idle",
+      phase: isTurnPhase(remote?.phase) ? remote.phase : undefined,
+      phaseDetail: typeof remote?.phaseDetail === "string" ? remote.phaseDetail : undefined,
+      turnStartedAt: typeof remote?.turnStartedAt === "number" && Number.isFinite(remote.turnStartedAt) ? remote.turnStartedAt : undefined,
+      turnElapsedMs: typeof remote?.turnElapsedMs === "number" && Number.isFinite(remote.turnElapsedMs) ? remote.turnElapsedMs : undefined,
+      remoteConnected: eventsConnected,
       peers: 0,
       sessionId: info?.id,
       cwd: info?.directory,
@@ -774,6 +781,10 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
         [sessionID]: {
           type: typeof status.type === "string" ? status.type : undefined,
           error: typeof status.error === "string" ? status.error : undefined,
+          phase: isTurnPhase(status.phase) ? status.phase : undefined,
+          phaseDetail: typeof status.phaseDetail === "string" ? status.phaseDetail : undefined,
+          turnStartedAt: typeof status.turnStartedAt === "number" ? status.turnStartedAt : undefined,
+          turnElapsedMs: typeof status.turnElapsedMs === "number" ? status.turnElapsedMs : undefined,
         },
       }
       notifyStatus()
@@ -799,6 +810,8 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
           throw new AttachError(`http_${response.status}`, "이벤트 스트림을 열 수 없다")
         }
         failures = 0
+        eventsConnected = true
+        notifyStatus()
         resolveConnected()
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
@@ -819,6 +832,10 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
         if (closed) return
       } finally {
         if (eventsAbort === controller) eventsAbort = null
+        if (eventsConnected) {
+          eventsConnected = false
+          if (!closed) notifyStatus()
+        }
       }
       if (closed) return
       failures += 1

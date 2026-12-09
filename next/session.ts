@@ -1,3 +1,4 @@
+import { formatElapsed, type TurnActivity, type TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
@@ -17,12 +18,16 @@ import {
 import {
   DEFAULT_MODEL,
   listModels,
+  readModelCache,
+  readVariantPreference,
+  saveVariantPreference,
   mergeModelLists,
   estimateCost,
   modelsFromPluginConfig,
   modelsFromProviderHook,
   normalizeLevel,
   providerModelMap,
+  resolveReasoningLevel,
   normalizeModelId,
   type ModelCost,
   type ModelInfo,
@@ -226,20 +231,6 @@ const PERMISSION_TOOLS = [
   "mcp",
 ]
 
-/** 작업 시간을 Claude Code처럼 `4m`, `1m 23s`, `12s`로 줄인다. */
-function formatWorkDuration(ms: number): string {
-  const secs = Math.max(0, Math.round(ms / 1000))
-  if (secs < 60) return `${secs}s`
-  if (secs < 3600) {
-    const mins = Math.floor(secs / 60)
-    const rest = secs % 60
-    return rest > 0 ? `${mins}m ${rest}s` : `${mins}m`
-  }
-  const hours = Math.floor(secs / 3600)
-  const rest = Math.floor((secs % 3600) / 60)
-  return rest > 0 ? `${hours}h ${rest}m` : `${hours}h`
-}
-
 function formatClock(date: Date): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
 }
@@ -339,6 +330,7 @@ export type SessionOptions = {
   snapshotID?: string
   /** 새로 생성된 메시지를 받는다(이력 영속용). */
   onAppend?: (message: Message) => void
+  onTurnActivity?: (activity: TurnActivity) => void
   /** /undo·/redo·/compact 로 이력 전체가 바뀔 때 호출된다(이력 영속용). */
   onReplace?: (messages: Message[], reason?: "undo" | "redo" | "compact") => void
   /** 세션 에이전트 역할. 없으면 기본 역할(orchestrator)을 쓴다. */
@@ -967,7 +959,8 @@ export async function answerCroakForHistory(options: {
 
 export async function startSession(options: SessionOptions): Promise<Session> {
   const cwd = options.cwd ?? process.cwd()
-  const config = loadConfig(cwd)
+  const configSources: string[] = []
+  const config = loadConfig(cwd, configSources)
   const configuredPermissions = permissionRules(config.permission)
   // 세션이 시작된 디렉터리를 프로젝트/워크스페이스 레지스트리에 남긴다. 실패해도 세션은 계속한다.
   let registeredProject: ReturnType<typeof registerCurrent>["project"] | null = null
@@ -1018,8 +1011,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${requestedModel}`)
     activeModel = model
   }
-  let activeReasoning: string | null = null
+  let activeReasoning = options.tui ? readVariantPreference(activeModel) : null
   let knownModels: ModelInfo[] | null = null
+  const cachedModels = options.tui ? readModelCache() : null
   // 사이드바 Context 섹션에 보여줄 마지막 모델 라운드 사용량과 세션 누적 비용(USD).
   let lastUsage: TokenUsage | null = null
   let sessionCost = 0
@@ -1037,6 +1031,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let approveShell = options.approveShell === true
   const lines: string[] = []
   let history: Message[] = options.history ? [...options.history] : []
+  lastUsage = history.findLast((message) => message.usage !== undefined)?.usage ?? null
+  for (const message of history) sessionCost += message.cost ?? 0
   // /image 나 TUI 붙여넣기로 모아 둔 이미지. 다음 사용자 메시지에 함께 보낸다.
   let pendingImages: ImageAttachment[] = []
   // /undo 로 잘라낸 이력과 되돌리기 전 파일 상태. 새 대화를 시작하면 비운다.
@@ -1055,6 +1051,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let currentTurnFiles: Map<string, FileSnapshot> | null = null
   // 진행 중인 모델 요청. /abort·원격 중단·ACP cancel 이 즉시 취소한다.
   let activeAbort: AbortController | null = null
+  let setTurnPhase: ((phase: TurnPhase, detail?: string) => void) | undefined
+  let activeTool: string | undefined
+  let displayedTurnComplete = false
   // 실행 중인 위임 태스크. /tasks cancel 과 세션 종료가 하위 실행을 즉시 취소한다.
   const taskControllers = new Map<string, AbortController>()
   // 끝난 백그라운드 태스크의 결과를 다음 모델 턴의 시스템 프롬프트에 한 번 알린다.
@@ -1093,7 +1092,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const content = text.replace("[REDACTED]", "").trim()
     const summary = content ? reasoningSummary(content) : { title: "", body: "" }
     const title = summary.title ? ` · ${summary.title}` : ""
-    emit(`(작업: Worked for ${formatWorkDuration(elapsedMs)} | ${formatClock(finishedAt)}${title})`)
+    emit(`(작업: Worked for ${formatElapsed(elapsedMs)} | ${formatClock(finishedAt)}${title})`)
     if (options.tui) {
       if (!summary.body) return
       for (const line of summary.body.split("\n")) emit(`(작업 본문) ${line}`)
@@ -1111,13 +1110,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   /** TUI는 다음 handleLine 입력을, REPL은 입력 큐의 다음 줄을 질문 답으로 쓴다. */
   const askUser = async (prompt: string): Promise<string> => {
     for (const line of prompt.split("\n")) emit(line)
-    if (options.ask) return options.ask(prompt)
-    if (approveShell && /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(prompt)) return "y"
-    if (options.tui) {
-      return new Promise((resolve) => {
-        pendingQuestion = resolve
-      })
+    const approval = /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(prompt)
+    if (options.ask || options.tui) {
+      setTurnPhase?.(approval ? "permission" : "question", approval ? activeTool : undefined)
+      try {
+        if (options.ask) return await options.ask(prompt)
+        if (approveShell && approval) return "y"
+        return await new Promise((resolve) => { pendingQuestion = resolve })
+      } finally {
+        setTurnPhase?.("tool", activeTool)
+      }
     }
+    if (approveShell && approval) return "y"
     if (!lineQueue) return ""
     return (await lineQueue.next()) ?? ""
   }
@@ -1154,9 +1158,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         ? { id: registeredWorkspace.id, name: registeredWorkspace.name, directory: registeredWorkspace.directory }
         : undefined
       try {
+        setTurnPhase?.("permission", request.tool)
         decision = await options.approve(workspace ? { ...request, workspace } : request)
       } catch {
         return "deny"
+      } finally {
+        setTurnPhase?.("tool", activeTool)
       }
       if (decision === "deny" || decision.startsWith("always-deny-")) {
         if (decision !== "deny" && alwaysAllowed && request.rule) {
@@ -1216,14 +1223,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   /** 활성 모델의 맥락 한도를 알면 돌려준다. 설정 override가 모델 메타데이터보다 우선한다. */
   const contextLimit = (id: string): number | null => {
     if (contextLimitOverride) return contextLimitOverride
-    const known = knownModels?.find((model) => model.id === id)
+    const known = (knownModels ?? cachedModels)?.find((model) => model.id === id)
     if (known?.limits) return known.limits.context
     return pluginModels.find((model) => model.id === id)?.limits?.context ?? null
   }
 
   /** 활성 모델의 가격표를 알면 돌려준다. 모델 목록을 아직 안 불렀어도 플러그인 설정·provider 훅은 쓴다. */
   const modelCost = (id: string): ModelCost | null => {
-    const known = knownModels?.find((model) => model.id === id)
+    const known = (knownModels ?? cachedModels)?.find((model) => model.id === id)
     if (known?.cost) return known.cost
     return pluginModels.find((model) => model.id === id)?.cost ?? null
   }
@@ -1247,7 +1254,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     } catch {
       peers = 0
     }
-    const nextActivity = activity ?? (inbox.info.status === "busy" ? "busy" : "idle")
+    const nextActivity = activity ?? (inbox.info.status === "busy" && !displayedTurnComplete ? "busy" : "idle")
     options.tui.setStatus({
       name: heldName,
       title: sessionTitle || undefined,
@@ -1258,13 +1265,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       todoItems: todos.map((todo) => ({ status: todo.status, content: todo.content })),
       model: activeModel,
       reasoning: activeReasoning ?? undefined,
+      configSources,
+      defaultReasoning: ((knownModels ?? cachedModels)?.find((model) => model.id === activeModel) ??
+        pluginModels.find((model) => model.id === activeModel))?.defaultLevel ?? undefined,
       agent: activeAgent.name,
       thinking: thinkingMode,
       sessionId: snapshotID,
       cwd,
       usage: lastUsage ?? undefined,
       contextLimit: contextLimit(activeModel) ?? undefined,
-      cost: sessionCost,
+      cost: sessionCost || (modelCost(activeModel) && lastUsage ? 0 : undefined),
       mcp: mcp.servers.map((server) => ({ name: server.name, state: server.state, tools: server.tools })),
       lsp: lspStatus.length > 0 ? lspStatus : undefined,
       files:
@@ -3283,10 +3293,35 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const controller = new AbortController()
     activeAbort = controller
     const workStartedAt = Date.now()
-    let sawTool = false
+    let phaseStartedAt = workStartedAt
+    let currentPhase: TurnPhase | undefined
+    let currentDetail: string | undefined
+    const durations = new Map<TurnPhase, number>()
+    let previewText = ""
+    const recordPhase = (now: number) => {
+      if (currentPhase) durations.set(currentPhase, (durations.get(currentPhase) ?? 0) + Math.max(0, now - phaseStartedAt))
+      phaseStartedAt = now
+    }
+    const publishTurn = (activity: TurnActivity) => {
+      options.onTurnActivity?.(activity)
+      options.tui?.setStatus(activity)
+    }
+    setTurnPhase = (phase, detail) => {
+      if (phase === currentPhase && detail === currentDetail) return
+      recordPhase(Date.now())
+      currentPhase = phase
+      currentDetail = detail
+      if (phase === "requesting") {
+        previewText = ""
+        options.tui?.setTurnPreview?.(null)
+      }
+      if (phase === "tool") activeTool = detail
+      publishTurn({ activity: "busy", phase, phaseDetail: detail, turnStartedAt: workStartedAt })
+    }
+    displayedTurnComplete = false
     inbox.setStatus("busy")
+    setTurnPhase("requesting")
     syncStatus("busy")
-    options.tui?.setStatus({ phase: "requesting" })
     try {
       const useModel = model ?? activeModel
       // 다른 모델로 보내는 요청에는 현재 모델의 추론 수준을 붙이지 않는다.
@@ -3318,10 +3353,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         pluginContext(activeAgent),
         (call) => call.function.name === "task",
         controller.signal,
-        (phase) => {
-          if (phase === "tool") sawTool = true
-          options.tui?.setStatus({ phase })
-        },
+        setTurnPhase,
+        options.tui ? (preview) => {
+          previewText = preview.text
+          options.tui?.setTurnPreview?.(preview)
+        } : undefined,
       )
       if (result.usage) {
         lastUsage = result.usage
@@ -3338,10 +3374,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           }
         }
       }
-      // 사고/도구가 없어도 AI 턴마다 Worked for 요약을 남겨 대화 중간에서 작업 시간을 보여 준다.
-      emitReasoning(result.reasoning, Date.now() - workStartedAt, new Date())
+      const finishedAt = new Date()
+      const elapsed = finishedAt.getTime() - workStartedAt
+      recordPhase(finishedAt.getTime())
+      options.tui?.setTurnPreview?.(null)
+      emitReasoning(result.reasoning, elapsed, finishedAt)
       emit(`(나) ${result.text}`)
+      options.tui?.writeTurnTiming?.(elapsed, durations)
       succeeded = true
+      displayedTurnComplete = true
+      publishTurn({ activity: "idle", turnElapsedMs: elapsed })
       // 첫 사용자 턴이 끝나면 제목이 없을 때 첫 요청에서 한 줄 제목을 만든다.
       if (!sessionTitle && history.filter((message) => message.role === "user").length === 1) {
         const first = history.find((message) => message.role === "user")
@@ -3363,8 +3405,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         }
       }
     } catch (error) {
-      if (controller.signal.aborted) emit("(중단됨)")
-      else {
+      options.tui?.setTurnPreview?.(null)
+      if (controller.signal.aborted) {
+        if (previewText) emit(`(나) ${previewText}`)
+        emit("(중단됨)")
+      } else {
         const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
         emit(`(오류) ${reason}`)
         const event: PluginEvent = {
@@ -3388,6 +3433,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       currentTurnFiles = null
       if (activeAbort === controller) activeAbort = null
+      setTurnPhase = undefined
+      activeTool = undefined
+      displayedTurnComplete = false
+      if (!succeeded) publishTurn({ activity: "idle", turnElapsedMs: Date.now() - workStartedAt })
       inbox.setStatus("idle")
       syncStatus("idle")
       await announceIdle()
@@ -4105,11 +4154,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           info.levels.length === 0
             ? "이 모델은 추론 수준을 지원하지 않는다."
             : "선택하면 현재 모델의 추론 수준을 바꾼다.",
-        items: info.levels.map((level) => ({
-          value: level,
-          label: level === info.defaultLevel ? `${level} (기본)` : level,
-          current: level === (activeReasoning ?? info.defaultLevel),
-        })),
+        items: info.levels.length > 0 ? [
+          ...info.levels.map((level) => ({
+            value: level,
+            label: level === info.defaultLevel ? `${level} (기본)` : level,
+            current: level === activeReasoning,
+          })),
+          {
+            value: "default",
+            label: info.defaultLevel ? `모델 기본값 (${info.defaultLevel})` : "모델 기본값",
+            current: activeReasoning === null,
+          },
+        ] : [],
       }
     }
     if (kind === "skills") {
@@ -4301,6 +4357,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     emitBlock(text)
   }
 
+  /** 저장한 추론 수준이 지금 모델 목록에 없으면 모델 기본값으로 돌린다. */
+  const reconcileReasoning = () => {
+    const info = (knownModels ?? cachedModels)?.find((model) => model.id === activeModel)
+    const resolved = resolveReasoningLevel(activeReasoning, info)
+    if (resolved === activeReasoning) return
+    activeReasoning = resolved
+    if (options.tui) saveVariantPreference(activeModel, null)
+  }
+
   const loadKnownModels = async (): Promise<string | null> => {
     if (knownModels) return null
     try {
@@ -4308,6 +4373,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       knownModels = mergeModelLists(list.models, pluginModels)
       modelsFromCache = list.source === "cache"
       modelsFromPlugin = false
+      reconcileReasoning()
+      syncStatus()
       return null
     } catch (error) {
       // 게이트 목록을 못 받아도 플러그인 config/provider 훅이 준 모델은 쓸 수 있다.
@@ -4315,6 +4382,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         knownModels = pluginModels
         modelsFromCache = false
         modelsFromPlugin = true
+        reconcileReasoning()
+        syncStatus()
         return null
       }
       return error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
@@ -4366,7 +4435,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit(`오류: ${id} 모델은 '${level}' 수준을 지원하지 않는다 (지원: ${info.levels.join(", ") || "없음"})`)
       return
     }
-    if (!level) level = info?.defaultLevel ?? null
+    if (level && options.tui) saveVariantPreference(id, level)
+    if (!level) {
+      const saved = options.tui ? readVariantPreference(id) : null
+      level = saved && (!info || info.levels.includes(saved)) ? saved : info?.defaultLevel ?? null
+    }
     activeModel = id
     activeReasoning = level
     emit(`모델: ${activeModel}${activeReasoning ? ` (${activeReasoning})` : ""}`)
@@ -4400,6 +4473,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       emit("`/variant <수준>`으로 추론 수준을 바꾼다.")
       return
     }
+    if (arg.toLowerCase() === "default" || arg === "기본") {
+      activeReasoning = null
+      if (options.tui) saveVariantPreference(activeModel, null)
+      emit(`추론 수준: 기본 (${currentModel})`)
+      syncStatus()
+      return
+    }
     const level = normalizeLevel(arg)
     if (!level) {
       emit(`오류: 추론 수준이 올바르지 않다: ${arg}`)
@@ -4414,6 +4494,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return
     }
     activeReasoning = level
+    if (options.tui) saveVariantPreference(activeModel, level)
     emit(`추론 수준: ${activeReasoning} (${currentModel})`)
     if (failure) emit(`모델 목록을 가져오지 못해 확인 없이 설정했다: ${failure}`)
     syncStatus()
@@ -5628,7 +5709,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   emit(`세션 시작: ${inbox.info.name} (${inbox.info.id}) 수신 규칙: ${inbound} 에이전트: ${activeAgent.name}`)
   if (held.length > 0) emit(`보류 중인 메시지 ${held.length}건이 있다. /held 로 확인하라.`)
+  reconcileReasoning()
   syncStatus("idle")
+  if (options.tui && !cachedModels?.some((model) => model.id === activeModel)) void loadKnownModels()
 
   return session
 }

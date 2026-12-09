@@ -11,6 +11,9 @@ import {
   normalizeModelId,
   parseModelCost,
   parseModelList,
+  readVariantPreference,
+  resolveReasoningLevel,
+  saveVariantPreference,
 } from "./models"
 import type { Gate } from "./gate"
 
@@ -172,4 +175,32 @@ describe("model list", () => {
     ])
     expect(modelsFromProviderHook(null)).toEqual([])
   })
+})
+
+
+test("선택한 추론 수준은 모델별로 보존하고 기본값으로 복원할 수 있다", () => {
+  const model = "litellm-head/croak"
+  saveVariantPreference(model, "high")
+  saveVariantPreference("another-model", "low")
+  expect(readVariantPreference(model)).toBe("high")
+  expect(readVariantPreference("another-model")).toBe("low")
+  saveVariantPreference(model, null)
+  expect(readVariantPreference(model)).toBeNull()
+  expect(readVariantPreference("another-model")).toBe("low")
+})
+
+test("지원하지 않는 저장 수준은 모델 기본값으로 되돌린다", () => {
+  const info = {
+    id: "croak",
+    display: "사내 모델",
+    levels: ["low", "high"],
+    defaultLevel: "high",
+    limits: null,
+    cost: null,
+  }
+  expect(resolveReasoningLevel("high", info)).toBe("high")
+  expect(resolveReasoningLevel("none", info)).toBe("high")
+  expect(resolveReasoningLevel("none", { ...info, levels: [], defaultLevel: null })).toBeNull()
+  expect(resolveReasoningLevel(null, info)).toBeNull()
+  expect(resolveReasoningLevel("high", null)).toBe("high")
 })
