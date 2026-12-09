@@ -49,11 +49,11 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-09 |
-| 기준 커밋 | `db4bf2d` (v0.7.4) |
+| 기준 커밋 | `db4bf2d` 기반 워킹트리 (v0.7.5 준비) |
 | 비교 대상 | `next/` (배포 소스, `package:release` → `dist/release/<version>`) vs `upstream/` (이전 `croakcode`) |
-| `next` 테스트 기록 | 871 pass / 0 fail (`bun test ./next`, 47개 파일, 2026-12-09). `bun run build:next` 통과. Linux PTY E2E 42개 검사 통과(무인자 홈·탭 제목·홈 스크롤·`/status`·종료 resume 안내·로컬/원격 TUI). 모델 내부 스트림·모델별 추론 수준 저장·밀리초 진행 갱신·멀티라인 입력·resume 이전 대화 복원·질문 대화상자·403 permit 복구·전체 명령 메뉴 테스트 포함 |
+| `next` 테스트 기록 | 877 pass / 0 fail (`bun test ./next`, 48개 파일, 2026-12-09). `bun run build:next` 통과. Linux PTY E2E 42개 검사 통과(무인자 홈·탭 제목·홈 스크롤·`/status`·종료 resume 안내·로컬/원격 TUI). 모델 내부 스트림·모델별 추론 수준 저장·밀리초 진행 갱신·멀티라인 입력·resume 이전 대화 복원·질문 대화상자·403 permit 복구·전체 명령 메뉴·다음 행동 Tab 제안 테스트 포함 |
 | 루트 테스트 기록 | 181 pass / 0 fail (`scripts/phase1-headless-check.sh` 선행, `bun run test`, 2026-12-09) |
-| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. `v0.7.0`(CI run 47749994418)·`v0.7.1`(CI run 48196237844)·`v0.7.2`(CI run 48200514499)·`v0.7.3`(CI run 48203283846)을 GitHub Release로 게시했다. v0.7.3 게시본 linux-x64 체크섬·`--version`=`0.7.3`·`resume --session` 이전 대화 표시를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-101732`). `v0.7.4`(CI run 48209495633)는 403 permit 자동 복구·질문 대화상자·전체 명령 메뉴를 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.4`·TUI 전체 명령 메뉴·resume 이전 대화를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-110225`). 게이트 `/download` 매니페스트는 아직 `latest 0.6.16`이라 게이트 기반 업그레이드에는 반영되지 않았다. 별도 `croakcode-next` 채널도 유지한다 |
+| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. `v0.7.0`(CI run 47749994418)·`v0.7.1`(CI run 48196237844)·`v0.7.2`(CI run 48200514499)·`v0.7.3`(CI run 48203283846)을 GitHub Release로 게시했다. v0.7.3 게시본 linux-x64 체크섬·`--version`=`0.7.3`·`resume --session` 이전 대화 표시를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-101732`). `v0.7.4`(CI run 48209495633)는 403 permit 자동 복구·질문 대화상자·전체 명령 메뉴를 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.4`·TUI 전체 명령 메뉴·resume 이전 대화를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-110225`). `v0.7.5`는 응답 뒤 다음 행동 Tab 제안 릴리스로 준비 중이다. 게이트 `/download` 매니페스트는 아직 `latest 0.6.16`이라 게이트 기반 업그레이드에는 반영되지 않았다. 별도 `croakcode-next` 채널도 유지한다 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
 
 ## 3. 실행 모델 / 에이전트
@@ -254,7 +254,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 | stats | 도구/모델/프로젝트별 | 세션/메시지/역할별 + 토큰·비용·도구·모델별, cwd 프로젝트별 집계·`--project` 필터 | 부분~동등 | 기간별 비용/토큰 비율·중앙값 없음 |
 | debug | 넓음 | 일부 | 부분 | 진단 범위 |
 | completion | 동적 | 정적 | 부분 | 명령/옵션 자동 완성 |
-| 테스트 | 루트 테스트 | `next` 871개, 루트 181개, Linux PTY E2E 42개 검사 통과 (2026-12-09) | 동등 | 실제 게이트와 Windows/macOS 터미널은 이번 검증에서 다루지 않았다 |
+| 테스트 | 루트 테스트 | `next` 877개, 루트 181개, Linux PTY E2E 42개 검사 통과 (2026-12-09) | 동등 | 실제 게이트와 Windows/macOS 터미널은 이번 검증에서 다루지 않았다 |
 | 소스 결합 | — | 없음. `next/templates/`의 내장 명령 템플릿 사용 | 동등 | — |
 
 `next/`는 런타임과 소스 모두 독립적이다. `next/commands.ts`의 내장 `init`/`review` 템플릿은
@@ -352,6 +352,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-09 | follow-up-suggestion | assistant 응답의 MR·PR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 단서를 보고 입력창에 다음 행동 제안을 흐리게 표시한다. 입력이 비어 있을 때 `Tab`으로 제안을 수락하고, 전송·중단·새 턴에서 지운다(`next/follow-up.ts`, `next/tui.ts`, `next/session.ts`, 테스트) | `bun test next/follow-up.test.ts` 4 pass / 0 fail, `bun test ./next` 877개, `bun run build:next` 통과 |
 | 2026-12-09 | v0.7.4 | 게이트 403 `unpermitted_tool` 자동 복구, `question` 대화상자, `/` 전체 명령 메뉴를 넣고 패치 버전을 올린다(`next/chat.ts`, `next/session.ts`, `next/gate.ts`, `next/tui.ts`, `next/question.ts`, `next/version.ts`, `README.md`) | `bun test ./next` 871 pass / 0 fail, `bun run test:next` 868 pass / 0 fail, 루트 181 pass / 0 fail, PTY E2E 42개 검사, `bun run build:next` 통과. `release` run 48209495633 성공, 게시 자산 5개+`SHA256SUMS`+`manifest.json`, linux-x64 체크섬 OK·`--version`=`0.7.4`, GitHub latest·비prerelease, 로컬 설치본 교체 후 `/` 전체 명령·resume 이전 대화 확인 |
 | 2026-12-09 | permit-recovery | 게이트가 `403 unpermitted_tool`로 거부하면 이력에 남은 해당 도구 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 같은 요청을 다시 보내고, 이후 도구는 실행 전에 permit을 요청한다. 수정된 이력은 저장본에도 반영한다(`next/chat.ts`, `next/session.ts`, `next/gate.ts`, 테스트) | `bun test next/chat.test.ts` 6 pass / 0 fail, `bun test ./next` 871개, `bun run build:next` 통과 |
 | 2026-12-09 | question-dialog | `question` 도구를 대화 로그의 텍스트 입력 대신 선택지·직접 입력 줄이 있는 대화상자로 받는다. 답은 대화 기록에 `(나) [질문]`/`(사용자)`로 남기고, 복수 선택·직접 입력을 지원한다(`next/tui.ts`, `next/session.ts`, `next/question.ts`, 테스트) | `bun test next/tui.test.ts` 150 pass / 0 fail, `bun test next/session.test.ts` 168 pass / 0 fail, `bun test ./next` 871개, `bun run build:next` 통과 |

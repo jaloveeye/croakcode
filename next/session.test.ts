@@ -1977,6 +1977,7 @@ async function openWith(
     onSwitchProject?: (cwd: string) => void
     onFork?: (fork: LoadedHistory) => void
     onOpenSession?: (history: LoadedHistory) => void
+    tui?: unknown
   },
 ): Promise<Session> {
   const session = await startSession({
@@ -2000,6 +2001,7 @@ async function openWith(
     onSwitchProject: options.onSwitchProject,
     onFork: options.onFork,
     onOpenSession: options.onOpenSession,
+    tui: options.tui as never,
   })
   opened.push(session)
   return session
@@ -2873,6 +2875,28 @@ describe("config permission", () => {
     expect(openedHistories).toHaveLength(0)
     expect(out.join("")).toContain("이미 이 세션에 있다")
     expect(out.join("")).toContain("세션을 찾지 못했다")
+  })
+
+  test("응답이 MR을 언급하면 TUI에 다음 행동 제안을 보낸다", async () => {
+    const kinds: Array<string | null> = []
+    const tui = {
+      writeLine() {},
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+      setSuggestion(kind: string | null) {
+        kinds.push(kind)
+      },
+    }
+    const session = await openWith("follow-up", [], {
+      gate: scriptGate([], () => textEvents("변경 사항을 MR로 올려야 합니다.")),
+      tui,
+    })
+    await session.handleLine("진행해")
+    expect(kinds[0]).toBeNull()
+    expect(kinds).toContain("create-mr")
   })
 
   test("이어가는 세션은 이전 대화를 TUI 로그 형식으로 돌려준다", async () => {

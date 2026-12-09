@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.4")
+    expect(frame).toContain("CroakCode 0.7.5")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1965,6 +1965,18 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.frame()).toContain("  로그인 코드")
     expect(open.frame()).toContain("브라우저에 표시된 확인 코드")
+  })
+
+  test("응답 뒤 다음 행동 제안을 입력창에 보여 주고 Tab으로 수락한다", async () => {
+    open = harness({ width: 80, height: 24 })
+    open.tui.setSuggestion!("create-mr")
+    await sleep(30)
+    expect(open.frame()).toContain("⇥ MR을 올려줘")
+    expect(open.frame()).toContain("Tab 제안 수락")
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("┃ MR을 올려줘")
+    expect(open.frame()).not.toContain("⇥ MR을 올려줘")
   })
 
   test("이어가는 세션은 시작할 때 이전 대화를 로그에 보여 준다", async () => {

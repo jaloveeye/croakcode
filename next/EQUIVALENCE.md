@@ -311,7 +311,7 @@ TUI는 질문·선택지·직접 입력 줄을 대화상자에 보여 주며 답
 | 메시지 복사 액션 | `/copy`(기본 전체)·`/copy last`(마지막 assistant)·`/copy all`로 본문을 클립보드에 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다. 세션은 마크다운 헤더·메시지 순번·도구 호출을 포함한 트랜스크립트와 `lastAssistantText()`를 공급하며, 비TUI `/copy`는 같은 본문을 출력한다. 메시지 되돌리기는 `/revert` 대화상자를 쓴다 | △ |
 | 모델/에이전트 전환 | `/agents`로 에이전트를 바꾸고, `agent_cycle` 키바인드(기본 미바인딩)로 subagent를 건너뛰며 primary/all 역할을 순환한다. Tab은 입력 자동완성 수락(`completion_accept`, 기본 tab)에 쓰이고, `agentCycle: false`면 지정한 `agent_cycle` 키도 역할을 바꾸지 않는다 | △ 이전 역할 단축키 없음, 기본 키 없음 |
 | 파일 멘션 `@` | 입력 중 `@질의`로 프로젝트 파일 후보를 최대 6개 보여 주고(파일명 시작/포함/경로 순), 방향키 선택·Tab/Enter 삽입·Esc 닫기를 지원한다. 삽입은 `@경로 ` 텍스트이며 목록은 1.5초 캐시한다. 제출 시 `@경로`를 `<file path>` 블록으로 바꿔 파일 내용을 프롬프트에 붙이며 파일당 256KB·전체 1MB·바이너리/NUL 파일은 건너뛰고, 실제 경로가 cwd 밖인 심볼릭 링크는 첨부하지 않는다 | △ 디렉터리 확장·라인 범위 없음 |
-| 입력 자동완성 수락 | Tab(`completion_accept`, 설정 가능)으로 인라인 `/` 명령·`@` 파일 후보를 수락한다. 슬래시는 실행하지 않고 입력만 채우며, 후보가 없으면 탭 문자를 입력에 넣지 않는다. `keybinds.completion_accept: "none"`으로 끌 수 있다 | △ 파일 경로 토큰·셸 히스토리 자동완성 없음 |
+| 입력 자동완성 수락 | Tab(`completion_accept`, 설정 가능)으로 인라인 `/` 명령·`@` 파일 후보를 수락한다. assistant 응답에 MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 단서가 있으면 입력창에 다음 행동 제안을 흐리게 표시하고, 입력이 비었을 때 Tab으로 수락한다. 슬래시는 실행하지 않고 입력만 채우며, 후보가 없으면 탭 문자를 입력에 넣지 않는다. `keybinds.completion_accept: "none"`으로 끌 수 있다 (`next/follow-up.ts`, `next/tui.ts`) | △ 파일 경로 토큰·셸 히스토리 자동완성 없음 |
 | thinking 모드 | 로컬에서는 답변 텍스트와 펼침 모드의 추론을 스트림 도착 시 표시한다. 완료한 답변은 추론 요약을 접고 펼칠 수 있다. 원격 attach는 단계와 완료된 메시지를 받는다 | △ 원격 답변 델타 미지원 |
 | 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI 전용 승인 대화상자에 명령 argv와 한 번 허용/세션 전체 허용/프로젝트 전체 허용/워크스페이스 전체 허용/모든 프로젝트에서 항상 허용/거부를 보여 주고(기본 거부, y/a/p/w/g/n 단축키, 요청 큐), 승인한 경우에만 permit 후 실행한다. 프로젝트 전체 허용은 cwd별, 워크스페이스 허용은 `ws:<디렉터리>` 범위, 전역 허용은 `*` 범위로 `approval_rules`에 저장돼 새 세션·ACP에도 적용된다. 승인 대화상자의 프로젝트/워크스페이스/전역 항상 거부는 같은 범위의 `deny` 규칙으로 저장하고, `/permissions [list\|remove <id>\|clear [project\|workspace\|global]]`와 `/permissions deny <권한> <패턴> [--project\|--workspace\|--global]`로 관리한다. REPL은 `[y/N]` 텍스트 승인으로 되돌아가며 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다. TUI Shift+Tab 자동 승인 토글은 실행 중 세션 스위치(`setAutoApprove`)와 연결되고, 원격 attach는 TUI가 once로 응답한다 | △ 세부 규칙 차이 |
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
@@ -469,12 +469,13 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **871 pass / 0 fail** (2026-12-09) | 47개 파일 전체. 응답·추론 스트림, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **877 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 응답·추론 스트림, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
 | 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
 | 질문 대화상자 | **통과** (2026-12-09) | TUI에서 질문·선택지·직접 입력 줄 표시, Enter 선택과 직접 입력 제출, 세션 `askQuestion` 구조화 호출·대화 기록 `(나) [질문]`/`(사용자)` 테스트 |
 | 전체 명령 메뉴 | **통과** (2026-12-09) | `/` 입력 시 전체 명령 수와 스크롤 창 표시, ↑/↓로 화면 밖 `/permissions`까지 선택 테스트 |
+| 다음 행동 Tab 제안 | **통과** (2026-12-09) | MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 키워드 분류 테스트, TUI 입력창 `⇥` 제안 표시·Tab 수락·전송 시 제거, 세션 응답 후 `setSuggestion("create-mr")` 호출 테스트 |
 | `bun run test` | **181 pass / 0 fail** (2026-12-09) | 기존 헤드리스 스모크 선행. 루트 통합/E2E와 릴리스 패키징/설치 |
 | `node --test tests/next-release.test.mjs` | **2 pass / 0 fail** (2026-12-07) | next tar.gz/zip·`SHA256SUMS`·manifest 생성, `install-next.sh` 설치/실행, 기존 `croakcode` 보존, 손상 아카이브 체크섬 거부, `package-release.py`가 `next`를 `bin/croakcode`+`config/`+product `croakcode` manifest로 패키징 |
 | `bun run package:release` + 임시 HOME `install.sh` | **통과** (2026-12-07) | linux-x64/arm64·darwin-x64/arm64·windows-x64 5개 아카이브·`SHA256SUMS`·product `croakcode` manifest 생성, 로컬 HTTPS 게이트에서 linux-x64 `install.sh` 설치 후 `--version`=`0.7.0`·`~/.croakcode` 설정 생성, 패키지된 설정으로 `debug config` 실행 |

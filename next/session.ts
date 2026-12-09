@@ -94,6 +94,7 @@ import { commandArguments, discoverCommands, expandCommand, type Command } from 
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
 import { askQuestionsOutcome, type Ask, type Question, type QuestionProgress } from "./question"
+import { suggestFollowUp } from "./follow-up"
 import {
   addApprovalRule,
   addGlobalApprovalRule,
@@ -3336,6 +3337,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     inbox.setStatus("busy")
     setTurnPhase("requesting")
     syncStatus("busy")
+    options.tui?.setSuggestion?.(null)
     try {
       const useModel = model ?? activeModel
       // 다른 모델로 보내는 요청에는 현재 모델의 추론 수준을 붙이지 않는다.
@@ -3406,6 +3408,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       options.tui?.setTurnPreview?.(null)
       emitReasoning(result.reasoning, elapsed, finishedAt)
       emit(`(나) ${result.text}`)
+      options.tui?.setSuggestion?.(suggestFollowUp(result.text))
       options.tui?.writeTurnTiming?.(elapsed, durations)
       succeeded = true
       displayedTurnComplete = true
@@ -3432,6 +3435,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
     } catch (error) {
       options.tui?.setTurnPreview?.(null)
+      options.tui?.setSuggestion?.(null)
       if (controller.signal.aborted) {
         if (previewText) emit(`(나) ${previewText}`)
         emit("(중단됨)")

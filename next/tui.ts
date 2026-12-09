@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve, sep } from "node:path"
 import type { TokenUsage } from "./chat"
 import { load as loadAuth } from "./auth"
 import type { QuestionRequest } from "./question"
+import type { FollowUpKind } from "./follow-up"
 import {
   SESSION_SLASH_COMMANDS,
   type ApprovalDecision,
@@ -342,6 +343,8 @@ export type Tui = {
   approve(request: ApprovalRequest): Promise<ApprovalDecision>
   /** 질문 도구의 선택지·직접 입력을 대화상자 안에서 받는다. */
   askQuestion?(request: QuestionRequest): Promise<string>
+  /** 응답 뒤 입력창에 Tab으로 수락할 다음 행동 제안을 띄운다. */
+  setSuggestion?(kind: FollowUpKind | null): void
   /** 입력 처리를 시작한다(세션 준비 후). */
   start(session: Session): void
   /** 화면을 원복하고 종료한다. */
@@ -399,6 +402,8 @@ export function createTui(
     /** 마지막 AI 턴의 총 소요 시간(ms). */
     lastTurnMs: null as number | null,
     preview: null as { text: string; reasoning: string } | null,
+    /** assistant 응답 뒤 입력창에 흐리게 보여 줄 다음 행동 제안. */
+    suggestion: null as FollowUpKind | null,
     logScroll: 0,
     input: "",
     cursor: 0,
@@ -427,6 +432,28 @@ export function createTui(
 
   /** 현재 언어로 한국어/영어 문구를 고른다. */
   const L = (ko: string, en: string) => tuiText(state.language, ko, en)
+  const suggestionText = (kind: FollowUpKind): string => {
+    switch (kind) {
+      case "create-mr":
+        return L("MR을 올려줘", "Open an MR")
+      case "run-tests":
+        return L("테스트를 실행해줘", "Run the tests")
+      case "commit":
+        return L("변경 사항을 커밋해줘", "Commit the changes")
+      case "build":
+        return L("빌드를 실행해줘", "Build the project")
+      case "deploy":
+        return L("배포해줘", "Deploy it")
+      case "review":
+        return L("변경 사항을 리뷰해줘", "Review the changes")
+      case "docs":
+        return L("문서를 업데이트해줘", "Update the docs")
+      case "confirm":
+        return L("네, 진행해 주세요", "Yes, go ahead")
+      case "continue":
+        return L("다음 단계를 진행해줘", "Continue with the next step")
+    }
+  }
   const homeVisible = () => state.home && state.log.every(isLaunchpadNeutral)
   const placeholderExamples = () => (state.language === "en" ? PROMPT_PLACEHOLDERS_EN : PROMPT_PLACEHOLDERS)
   /** 입력창 위아래 여백. 너무 낮은 화면에서는 대화 공간을 위해 생략한다. */
@@ -820,9 +847,11 @@ export function createTui(
       const fits = displayWidth(example) <= bodyWidth
       line = state.loginCode
         ? L("브라우저에 표시된 확인 코드", "Code shown in the browser")
-        : state.status.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits
-          ? example
-          : L("메시지를 입력하세요", "Type a message")
+        : state.suggestion
+          ? `⇥ ${suggestionText(state.suggestion)}`
+          : state.status.activity !== "busy" && (state.session?.attachments().length ?? 0) === 0 && fits
+            ? example
+            : L("메시지를 입력하세요", "Type a message")
     }
     const text = truncate(line, bodyWidth)
     const filler = " ".repeat(Math.max(0, bodyWidth - displayWidth(text)))
@@ -975,7 +1004,10 @@ export function createTui(
           ? L("↑/↓ 선택 · Tab 삽입 · Esc 닫기", "↑/↓ select · Tab insert · Esc close")
           : s.activity === "busy"
             ? L(`Esc 중단 · /help · PgUp/PgDn 스크롤${attachRaw}`, `Esc abort · /help · PgUp/PgDn scroll${attachRaw}`)
-            : L(`Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`, `Enter send${attachRaw} · / commands · @ files · ? keys · PgUp/PgDn`)
+            : `${state.suggestion && state.input.length === 0 ? L("Tab 제안 수락 · ", "Tab accept · ") : ""}${L(
+                `Enter 전송${attachRaw} · / 명령 · @ 파일 · ? 단축키 · PgUp/PgDn`,
+                `Enter send${attachRaw} · / commands · @ files · ? keys · PgUp/PgDn`,
+              )}`
     const noticeText = state.notice ? `${state.notice.tone === "error" ? "!" : "·"} ${state.notice.text}` : ""
     return { scrollHint, baseHint, noticeText }
   }
@@ -1978,6 +2010,7 @@ export function createTui(
     state.cursor = 0
     state.slash = null
     state.mention = null
+    state.suggestion = null
     state.home = false
     state.recentSel = -1
     schedule()
@@ -2016,6 +2049,7 @@ export function createTui(
       state.input = ""
       state.cursor = 0
       state.historyIdx = -1
+      state.suggestion = null
       schedule()
       void state.session.handleLine(`/image ${JSON.stringify(imagePath)}`)
       return
@@ -2026,6 +2060,7 @@ export function createTui(
     state.mention = null
     state.historyIdx = -1
     state.logScroll = 0
+    state.suggestion = null
     // `/login` 뒤에는 코드를 일반 대화로 보내지 않고 로그인 교환에 쓴다.
     // 코드는 민감할 수 있으므로 입력 히스토리에는 남기지 않는다.
     if (state.loginCode) {
@@ -2423,6 +2458,12 @@ export function createTui(
   const acceptCompletion = (): boolean => {
     if (acceptSlash(false)) return true
     if (acceptMention()) return true
+    if (state.input.length === 0 && state.suggestion) {
+      const text = suggestionText(state.suggestion)
+      state.suggestion = null
+      setInput(text, text.length)
+      return true
+    }
     return false
   }
 
@@ -3344,6 +3385,10 @@ export function createTui(
     },
     approve,
     askQuestion,
+    setSuggestion(kind: FollowUpKind | null) {
+      state.suggestion = kind
+      schedule()
+    },
     start(session: Session) {
       state.session = session
       // 이어가는 세션은 이전 대화를 먼저 채워 빈 화면에서 시작하지 않게 한다.
