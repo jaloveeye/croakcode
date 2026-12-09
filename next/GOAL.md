@@ -49,11 +49,11 @@
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-09 |
-| 기준 커밋 | `ca83ac3` 기반 워킹트리 (v0.7.2 준비) |
+| 기준 커밋 | `3e5eb9f` (v0.7.2) |
 | 비교 대상 | `next/` (배포 소스, `package:release` → `dist/release/<version>`) vs `upstream/` (이전 `croakcode`) |
 | `next` 테스트 기록 | 864 pass / 0 fail (`bun test ./next`, 47개 파일, 2026-12-09). `bun run build:next` 통과. Linux PTY E2E 42개 검사 통과(무인자 홈·탭 제목·홈 스크롤·`/status`·종료 resume 안내·로컬/원격 TUI). 모델 내부 스트림·모델별 추론 수준 저장·밀리초 진행 갱신·멀티라인 입력 테스트 포함 |
 | 루트 테스트 기록 | 181 pass / 0 fail (`scripts/phase1-headless-check.sh` 선행, `bun run test`, 2026-12-09) |
-| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. `v0.7.0`(CI run 47749994418)과 `v0.7.1`(CI run 48196237844)을 GitHub Release로 게시했고, `v0.7.2`는 종료 resume 안내 수정 릴리스로 준비 중이다. 게이트 `/download` 매니페스트는 아직 `latest 0.6.16`이라 게이트 기반 업그레이드에는 반영되지 않았다. 별도 `croakcode-next` 채널도 유지한다 |
+| 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. `v0.7.0`(CI run 47749994418)·`v0.7.1`(CI run 48196237844)·`v0.7.2`(CI run 48200514499)를 GitHub Release로 게시했고, v0.7.2 게시본 linux-x64 체크섬·`--version`=`0.7.2`·TUI 종료 resume 안내를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-095853`). 게이트 `/download` 매니페스트는 아직 `latest 0.6.16`이라 게이트 기반 업그레이드에는 반영되지 않았다. 별도 `croakcode-next` 채널도 유지한다 |
 | 소스 결합 | 없음. 내장 명령 템플릿은 `next/templates/`에 포함 |
 
 ## 3. 실행 모델 / 에이전트
@@ -352,6 +352,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-09 | v0.7.2 | 세션 정상 종료 시 `croakcode resume --session <id>` 안내를 추가하고 패치 버전을 올린다(`next/cli.ts`, `next/cli.test.ts`, `next/e2e-tui.py`, `next/version.ts`, `README.md`) | `bun test ./next` 864 pass / 0 fail, `bun run test:next` 861 pass / 0 fail, 루트 181 pass / 0 fail, PTY E2E 42개 검사, `bun run build:next` 통과. `release` run 48200514499 성공, 게시 자산 5개+`SHA256SUMS`+`manifest.json`, linux-x64 체크섬 OK·`--version`=`0.7.2`, GitHub latest·비prerelease, 로컬 설치본 교체 후 TUI에서 resume 안내 확인 |
 | 2026-12-09 | resume-hint-on-exit | 세션을 정상 종료하면 현재 저장 세션을 다시 열 수 있는 `croakcode resume --session <id>` 안내를 출력한다. TUI/REPL `session`·`resume`의 `/quit`·Ctrl+Q·Ctrl+D 종료를 포함하고, 프로젝트 전환·포크·세션 열기로 이어지는 종료에는 출력하지 않는다(`next/cli.ts`, `next/cli.test.ts`, `next/e2e-tui.py`) | `bun test ./next` 864개, `bun run test:next` 861개, 루트 181개, PTY E2E 42개 검사. `bun run build:next` 통과 |
 | 2026-12-09 | tui-input-status-polish | 입력창 바깥 메타·터미널 탭 제목·`/status` 정보를 정리한다. 홈 스크롤, 밀리초 진행 동기화, 실시간 답변·추론, 기본 variant와 모델별 선택 유지, 긴 입력과 여러 줄 붙여넣기를 보강하고, 순차 도구 실행도 도구 이름과 함께 `tool` 단계로 표시한다. 스크롤 중에는 자라나는 미리보기를 숨기고, 지원하지 않는 저장 variant는 모델 기본값으로 되돌린다 (`next/tui.ts`, `next/chat.ts`, `next/session.ts`, `next/models.ts`, `next/attach.ts`, `next/server.ts`) | `bun test ./next` 862개, 루트 181개, PTY E2E 41개 검사. `bun run build:next` 통과 |
 | 2026-12-08 | tui-variant-shortcut-padding | 모델 선택 전에도 기본 모델(`croak`)의 추론 수준을 `/variant`로 고를 수 있게 공급자 접두사(`litellm-head/`)를 정규화하고 목록 실패 시 기본 수준을 제공한다. 메타에 추론강도(미선택 시 `기본`)와 현재 시각 대신 **응답 총 소요 시간**을 표시한다. Ctrl+C는 복사용으로 남겨 아무 동작도 할당하지 않고, 종료는 Ctrl+Q로 옮긴다. 사용자 입력 블록 아래에도 배경 여백을 넣고, busy 스피너 갱신은 상태줄+메타만 다시 그린다(`next/session.ts`, `next/tui.ts`, `next/tui-config.ts`, 테스트) | `bun test next/tui.test.ts` 143 pass / 0 fail, `bun test next/session.test.ts` 167 pass / 0 fail, `bun run test:next` 845 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 접두사 모델 `/variant`·Ctrl+C 중단/Ctrl+Q 종료·사용자 여백·응답 시간 메타 테스트 통과 |
