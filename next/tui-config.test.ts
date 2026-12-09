@@ -5,6 +5,7 @@ import { join } from "node:path"
 import {
   EDITOR_ACTIONS,
   defaultKeybinds,
+  defaultTuiConfig,
   hexTo256,
   keyFromSequence,
   loadThemeFiles,
@@ -194,4 +195,11 @@ describe("tui-config 사용자 테마", () => {
     expect(config.mode).toBe("light")
     expect(config.mouse).toBe(false)
   })
+})
+
+
+test("autocomplete는 기본 false이고 설정으로 켤 수 있다", () => {
+  expect(defaultTuiConfig().autocomplete).toBe(false)
+  expect(parseTuiConfig({ autocomplete: true }).autocomplete).toBe(true)
+  expect(parseTuiConfig({ autocomplete: false }).autocomplete).toBe(false)
 })

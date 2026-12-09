@@ -381,6 +381,8 @@ export function createTui(
     home: options.launchpad !== false && config.launchpad !== false,
     /** Shift+Tab 자동 승인 모드. 켜면 승인 대화상자 없이 once로 응답한다. */
     autoApprove: options.autoApprove === true,
+    /** 자동완성 후보/다음 행동 제안 표시 여부(기본 false). */
+    autocomplete: config.autocomplete === true,
     /** UI 언어(메뉴·힌트·상태). 기본은 한국어, tui.json/환경 변수로 바꾼다. */
     language: detectTuiLanguage(config.language) as TuiLanguage,
     /** 각 화면 행에 표시된 작업 요약 id. 클릭으로 그 블록을 접고 펼친다. */
@@ -2390,6 +2392,10 @@ export function createTui(
 
   /** 커서 앞의 `@질의`를 찾아 파일 후보를 갱신한다. 공백이 끼면 닫는다. */
   const refreshMention = () => {
+    if (!state.autocomplete) {
+      state.mention = null
+      return
+    }
     const before = state.input.slice(0, state.cursor)
     const at = before.lastIndexOf("@")
     if (at < 0) {
@@ -2421,6 +2427,10 @@ export function createTui(
 
   /** 입력줄이 `/명령` 한 토큰일 때 인라인 메뉴 후보를 갱신한다. */
   const refreshSlash = () => {
+    if (!state.autocomplete) {
+      state.slash = null
+      return
+    }
     const before = state.input.slice(0, state.cursor)
     if (!before.startsWith("/") || /\s/.test(before)) {
       state.slash = null
@@ -2525,6 +2535,7 @@ export function createTui(
    * 입력만 채워, Enter 로 실행하는 흐름을 유지한다. 제안이 없으면 false.
    */
   const acceptCompletion = (): boolean => {
+    if (!state.autocomplete) return false
     if (acceptSlash(false)) return true
     if (acceptMention()) return true
     if (state.input.length === 0 && state.suggestion) {
@@ -3502,7 +3513,7 @@ export function createTui(
     approve,
     askQuestion,
     setSuggestion(kind: FollowUpKind | null) {
-      state.suggestion = kind
+      state.suggestion = state.autocomplete ? kind : null
       schedule()
     },
     setQueued(count: number) {

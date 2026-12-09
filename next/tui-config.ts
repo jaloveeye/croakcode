@@ -294,6 +294,8 @@ export type TuiConfig = {
   launchpad?: boolean
   /** 세션 중 사이드바를 켜 둘지 여부(기본 false). Ctrl+B는 이 값을 뒤집는다. */
   sidebar?: boolean
+  /** 슬래시/@ 인라인 후보와 Tab 다음 행동 제안을 표시할지 여부(기본 false). */
+  autocomplete?: boolean
 }
 
 export function defaultTuiConfig(): TuiConfig {
@@ -306,6 +308,7 @@ export function defaultTuiConfig(): TuiConfig {
     agentCycle: true,
     launchpad: true,
     sidebar: false,
+    autocomplete: false,
   }
 }
 
@@ -490,6 +493,7 @@ export function parseTuiConfig(raw: unknown): TuiConfig {
   if (typeof raw.agentCycle === "boolean") config.agentCycle = raw.agentCycle
   if (typeof raw.launchpad === "boolean") config.launchpad = raw.launchpad
   if (typeof raw.sidebar === "boolean") config.sidebar = raw.sidebar
+  if (typeof raw.autocomplete === "boolean") config.autocomplete = raw.autocomplete
 
   if (isRecord(raw.keybinds)) {
     for (const [action, value] of Object.entries(raw.keybinds)) {

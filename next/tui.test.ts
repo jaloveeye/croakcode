@@ -264,7 +264,7 @@ function harness(
       writeClipboard: options.writeClipboard,
       listFiles: options.listFiles,
       color: options.color,
-      config: options.config ?? { theme: "opencode", keybinds: defaultKeybinds(), language: "ko" },
+      config: { autocomplete: true, ...(options.config ?? { theme: "opencode", keybinds: defaultKeybinds(), language: "ko" }) },
       plugins: options.plugins,
       launchpad: options.launchpad ?? false,
       autoApprove: options.autoApprove,
@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.16")
+    expect(frame).toContain("CroakCode 0.7.17")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1478,6 +1478,29 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(100)
     expect(open.session.interrupts).toBe(1)
     expect(open.session.lines).toEqual(["바로 보내기"])
+  })
+
+  test("autocomplete false면 슬래시·파일·Tab 제안을 표시하지 않는다", async () => {
+    open = harness({
+      width: 80,
+      height: 24,
+      config: { theme: "opencode", keybinds: defaultKeybinds(), language: "ko", autocomplete: false },
+      listFiles: () => ["foo.ts"],
+    })
+    open.send("/")
+    await sleep(30)
+    expect(open.frame()).not.toContain("전체")
+    expect(open.frame()).not.toContain("/model")
+
+    open.send("\x15")
+    open.send("@")
+    await sleep(30)
+    expect(open.frame()).not.toContain("foo.ts")
+
+    open.send("\x15")
+    open.tui.setSuggestion?.("create-mr")
+    await sleep(30)
+    expect(open.frame()).not.toContain("MR을 올려줘")
   })
 
   test("대기 중인 프롬프트 수를 입력 힌트에 표시한다", async () => {
