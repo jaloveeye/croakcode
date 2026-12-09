@@ -19,6 +19,7 @@ import type { QuestionRequest } from "./question"
 import type { FollowUpKind } from "./follow-up"
 import {
   SESSION_SLASH_COMMANDS,
+  isBusyBlockedCommand,
   type ApprovalDecision,
   type ApprovalRequest,
   type Session,
@@ -2063,6 +2064,11 @@ export function createTui(
       return
     }
     const line = state.input
+    const blocked = !state.loginCode ? /^\/([^\s]+)/.exec(line.trim()) : null
+    if (blocked && state.status.activity === "busy" && isBusyBlockedCommand(blocked[1]!)) {
+      notice(L(`답변이 끝난 뒤 실행할 수 있다: /${blocked[1]}`, `Wait for the answer before running /${blocked[1]}`))
+      return
+    }
     const imagePath = imagePathFromInput(line)
     if (imagePath && state.session) {
       state.selection = null
@@ -2331,6 +2337,36 @@ export function createTui(
   }
 
   let mentionCache: { root: string; at: number; files: string[] } | null = null
+  /** 현재 답변을 중단하고 입력을 바로 보낸다. 도구/질문 대기 중에는 큐로 넘긴다. */
+  const submitNow = async () => {
+    if (!state.session || state.loginCode) {
+      submit()
+      return
+    }
+    if (state.status.activity !== "busy") {
+      submit()
+      return
+    }
+    const phase = state.status.phase
+    if (phase === "question") {
+      // 질문 대기 중 입력은 답이므로 중단하지 않는다.
+      submit()
+      return
+    }
+    if (phase === "tool" || phase === "permission") {
+      notice(L("도구가 끝나면 바로 보낸다.", "Will send when the tool finishes."))
+      submit()
+      return
+    }
+    if (!state.input.trim() && (state.session.attachments?.().length ?? 0) === 0) return
+    notice(L("현재 답변을 중단하고 바로 보낸다.", "Interrupting the answer and sending now."))
+    await state.session.interrupt().catch(() => {})
+    for (let waited = 0; waited < 3000 && state.status.activity === "busy"; waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    submit()
+  }
+
   const mentionFiles = (): string[] => {
     const root = state.status.cwd || process.cwd()
     if (mentionCache?.root === root && Date.now() - mentionCache.at < 1_500) return mentionCache.files
@@ -2604,6 +2640,9 @@ export function createTui(
       case "input_submit":
         // IME 조합 글자가 반영된 뒤 제출되도록 한 틱 미룬다.
         deferSubmit()
+        return
+      case "prompt_submit_now":
+        void submitNow()
         return
       case "session_abort":
         if (abortRequest()) addLog("(중단) 진행 중인 요청을 취소했다.")

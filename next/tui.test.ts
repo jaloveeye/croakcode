@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.13")
+    expect(frame).toContain("CroakCode 0.7.14")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1437,6 +1437,28 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     expect(open.frame()).toContain("line 13")
     expect(open.frame()).not.toContain("new line")
+  })
+
+  test("답변 중 상태 변경 슬래시 명령은 입력을 유지하고 거부한다", async () => {
+    open = harness({ width: 80, height: 24 })
+    open.tui.setStatus({ activity: "busy", phase: "responding" })
+    open.send("/compact\r")
+    await sleep(30)
+    expect(open.session.lines).toEqual([])
+    expect(open.frame()).toContain("/compact")
+    expect(open.frame()).toContain("답변이 끝난 뒤 실행할 수 있다")
+  })
+
+  test("Alt+S 는 현재 답변을 중단하고 입력을 바로 보낸다", async () => {
+    open = harness({ width: 80, height: 24 })
+    open.tui.setStatus({ activity: "busy", phase: "responding" })
+    open.send("바로 보내기")
+    open.send("\x1bs")
+    await sleep(20)
+    open.tui.setStatus({ activity: "idle" })
+    await sleep(100)
+    expect(open.session.interrupts).toBe(1)
+    expect(open.session.lines).toEqual(["바로 보내기"])
   })
 
   test("대기 중인 프롬프트 수를 입력 힌트에 표시한다", async () => {

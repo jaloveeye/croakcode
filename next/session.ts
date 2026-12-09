@@ -268,6 +268,16 @@ export const SESSION_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   "image", "held", "view", "send", "title", "rename", "inbound", "notify",
 ])
 
+/** 답변 중에는 즉시 실행하면 안 되는 상태 변경 명령. */
+export const BUSY_BLOCKED_COMMANDS: ReadonlySet<string> = new Set([
+  "compact", "undo", "redo", "fork", "croak", "tasks", "workspaces",
+  "login", "logout", "permissions", "agent-perm", "mcp",
+])
+
+export function isBusyBlockedCommand(command: string): boolean {
+  return BUSY_BLOCKED_COMMANDS.has(command)
+}
+
 export class SessionError extends Error {
   code: string
   constructor(code: string, message: string) {
@@ -5437,6 +5447,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     const [command, ...rest] = trimmed.slice(1).split(/\s+/)
     const argText = trimmed.slice(1 + (command?.length ?? 0)).trim()
+
+    if (command && turnRunning && isBusyBlockedCommand(command)) {
+      emit(`(대기) 답변이 끝난 뒤 실행해야 한다: /${command}`)
+      return
+    }
 
     if (command) {
       try {

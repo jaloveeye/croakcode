@@ -3033,6 +3033,9 @@ describe("config permission", () => {
     expect(queued).toContain(1)
     expect(bodies.length).toBe(1)
 
+    await session.handleLine("/compact")
+    expect(lines.join("")).toContain("(대기) 답변이 끝난 뒤 실행해야 한다: /compact")
+
     releaseFirst?.()
     await first
     for (let i = 0; i < 20 && calls < 2; i++) await Bun.sleep(10)
