@@ -13,7 +13,7 @@ import {
 import { randomUUID } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, resolve, sep } from "node:path"
-import type { TokenUsage } from "./chat"
+import { contextTokens, type TokenUsage } from "./chat"
 import { load as loadAuth } from "./auth"
 import type { QuestionRequest } from "./question"
 import type { FollowUpKind } from "./follow-up"
@@ -1803,7 +1803,7 @@ export function createTui(
     const account = credentials?.user?.email ?? credentials?.user?.name
     const number = new Intl.NumberFormat(state.language)
     const usage = s.usage
-    const used = usage && usage.input + usage.output + usage.reasoning + usage.cache.read + usage.cache.write
+    const used = usage ? contextTokens(usage) : undefined
     const limit = s.contextLimit
     const unknown = L("확인되지 않음", "Unknown")
     const line = (label: string, value: unknown) =>

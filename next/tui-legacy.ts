@@ -136,7 +136,7 @@ export function sidebarSections(status: Status, language: TuiLanguage = "ko"): S
   if (status.thinking) line(`thinking ${status.thinking}`)
 
   const tokens = status.usage
-    ? status.usage.input + status.usage.output + status.usage.reasoning + status.usage.cache.read + status.usage.cache.write
+    ? status.usage.input + status.usage.output
     : 0
   section("context")
   line(`${tokens.toLocaleString()} tokens`)

@@ -63,7 +63,7 @@ export function gateModelID(value?: string): string {
   const prefix = "litellm-head/"
   return model.startsWith(prefix) ? model.slice(prefix.length) || DEFAULT_MODEL : model
 }
-const MAX_BUFFER_BYTES = 512 * 1024
+const DEFAULT_MAX_STREAM_BYTES = 8 * 1024 * 1024
 const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
@@ -82,6 +82,11 @@ export function chatTimeoutMs(): number {
 /** compaction 요청의 전체 상한. idle을 끄는 대신 넉넉한 전체 상한을 둔다. */
 export function compactionTimeoutMs(): number {
   return envMs("CROAKCODE_COMPACTION_TIMEOUT_MS", 30 * 60_000)
+}
+
+/** 스트림 원시 바이트 상한. 기본 8MiB, 0이면 끈다. */
+export function maxStreamBytes(): number {
+  return envMs("CROAKCODE_MAX_STREAM_BYTES", DEFAULT_MAX_STREAM_BYTES)
 }
 
 /** 정상 턴의 스트림 idle 상한. 기본 120초. 0이면 끈다. */
@@ -195,6 +200,11 @@ export type TokenUsage = {
 
 const EMPTY_USAGE: TokenUsage = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 
+/** 다음 요청의 맥락 크기. 입력 토큰에는 캐시가, 출력 토큰에는 추론이 이미 포함된다. */
+export function contextTokens(usage: TokenUsage): number {
+  return usage.input + Math.max(usage.output, usage.reasoning)
+}
+
 type StreamState = {
   text: string
   reasoning: string
@@ -210,17 +220,50 @@ function count(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
 }
 
-/** OpenAI 호환 usage를 플러그인 이벤트용 토큰 수로 바꾼다. */
+/** 여러 공급자(OpenAI·Anthropic·OpenRouter/LiteLLM) usage를 공통 토큰 수로 바꾼다. */
 function parseUsage(raw: unknown): TokenUsage | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const usage = raw as Record<string, unknown>
   const prompt = usage.prompt_tokens_details as Record<string, unknown> | undefined
   const completion = usage.completion_tokens_details as Record<string, unknown> | undefined
+  const outputDetails = usage.output_tokens_details as Record<string, unknown> | undefined
+  const inputDetails = usage.input_tokens_details as Record<string, unknown> | undefined
+  const cache = usage.cache as Record<string, unknown> | undefined
+  const first = (...values: unknown[]): number => {
+    for (const value of values) {
+      const parsed = count(value)
+      if (parsed > 0) return parsed
+    }
+    return 0
+  }
+  const cacheRead = first(
+    prompt?.cached_tokens,
+    inputDetails?.cached_tokens,
+    usage.cache_read_input_tokens,
+    usage.cache_read_tokens,
+    usage.prompt_cache_hit_tokens,
+    cache?.read,
+  )
+  const cacheWrite = first(
+    usage.cache_creation_input_tokens,
+    usage.cache_write_input_tokens,
+    usage.cache_write_tokens,
+    cache?.write,
+  )
+  const promptTokens = count(usage.prompt_tokens)
+  // Anthropic input_tokens는 캐시를 제외하므로 총 입력으로 정규화한다.
+  const input = promptTokens > 0 ? promptTokens : count(usage.input_tokens) + cacheRead + cacheWrite
+  const output = first(usage.completion_tokens, usage.output_tokens)
+  const reasoning = first(
+    completion?.reasoning_tokens,
+    outputDetails?.reasoning_tokens,
+    usage.reasoning_tokens,
+  )
   return {
-    input: count(usage.prompt_tokens),
-    output: count(usage.completion_tokens),
-    reasoning: count(completion?.reasoning_tokens),
-    cache: { read: count(prompt?.cached_tokens), write: 0 },
+    input,
+    output,
+    reasoning,
+    cache: { read: cacheRead, write: cacheWrite },
   }
 }
 
@@ -256,10 +299,21 @@ function parseEvent(data: string, state: StreamState, onFirst?: () => void, onPr
     const c = choice as Record<string, unknown>
     if (c.index !== 0) continue
 
-    if (state.finishReason !== null) throw streamError("delta after finish")
-
     const delta = c.delta
-    if (delta && typeof delta === "object") {
+    const d = delta && typeof delta === "object" ? (delta as Record<string, unknown>) : null
+    const hasPayload =
+      d !== null &&
+      ((typeof d.content === "string" && d.content.length > 0) ||
+        (typeof d.reasoning_content === "string" && d.reasoning_content.length > 0) ||
+        (typeof d.reasoning === "string" && d.reasoning.length > 0) ||
+        (Array.isArray(d.tool_calls) && d.tool_calls.length > 0))
+    // include_usage 청크는 finish 뒤에 빈 delta와 usage만 다시 보낸다.
+    if (state.finishReason !== null) {
+      if (hasPayload) throw streamError("delta after finish")
+      continue
+    }
+
+    if (d) {
       const d = delta as Record<string, unknown>
       let phase: TurnPhase | undefined
       if (typeof d.content === "string" && d.content.length > 0) {
@@ -378,7 +432,11 @@ async function readStream(
       if (!value) continue
 
       total += value.byteLength
-      if (total > MAX_BUFFER_BYTES) throw streamError("response too large")
+      const maxBytes = maxStreamBytes()
+      if (maxBytes > 0 && total > maxBytes) {
+        const label = maxBytes >= 1024 * 1024 ? `${Math.round(maxBytes / (1024 * 1024))}MiB` : `${maxBytes}B`
+        throw streamError(`응답 스트림이 ${label} 제한을 넘었습니다`)
+      }
 
       buffer += decoder.decode(value, { stream: true })
       buffer = buffer.replace(/\r\n/g, "\n")
@@ -488,6 +546,8 @@ export async function completion(
   const body: Record<string, unknown> = {
     model,
     stream: true,
+    // OpenAI 호환 서버가 스트리밍 마지막 청크에 usage를 싣도록 요청한다.
+    stream_options: { include_usage: true },
     messages: requestMessages.map(toWireMessage),
   }
   if (options?.reasoning) body.reasoning_effort = options.reasoning

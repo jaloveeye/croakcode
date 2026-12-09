@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto"
 import { describe, expect, test } from "bun:test"
-import { chatTurn, gateModelID, toWireMessage, type Message } from "./chat"
+import { chatTurn, contextTokens, gateModelID, toWireMessage, type Message } from "./chat"
 
 describe("toWireMessage", () => {
   test("모델·사용량·비용 메타데이터는 서버 요청에서 뺀다", () => {
@@ -176,7 +176,7 @@ test("게이트가 허가 없는 도구 결과를 거부하면 미실행 표식�
   expect(retried?.content).toBe("[croak] 이 도구 호출은 실행되지 않았다.")
 })
 
-function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: string }>): Response {
+function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: string; usage?: unknown }>): Response {
   const encoder = new TextEncoder()
   const body = events
     .map((event) => {
@@ -192,11 +192,96 @@ function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: 
         : event.content
           ? { content: event.content }
           : {}
-      return `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: event.finish ?? null }] })}\n\n`
+      return `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: event.finish ?? null }], ...(event.usage ? { usage: event.usage } : {}) })}\n\n`
     })
     .join("")
   return new Response(`${body}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
 }
+
+test("스트림 바이트 제한은 환경 변수로 조정하고 0이면 끈다", async () => {
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      return sseResponse([{ content: "안녕", finish: "stop" }])
+    },
+  }
+  const run = () =>
+    chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "hi" }], [], async () => "", 1)
+  const previous = process.env.CROAKCODE_MAX_STREAM_BYTES
+  try {
+    process.env.CROAKCODE_MAX_STREAM_BYTES = "50"
+    await expect(run()).rejects.toThrow("제한을 넘었습니다")
+    process.env.CROAKCODE_MAX_STREAM_BYTES = "0"
+    const turn = await run()
+    expect(turn.text).toBe("안녕")
+  } finally {
+    if (previous === undefined) delete process.env.CROAKCODE_MAX_STREAM_BYTES
+    else process.env.CROAKCODE_MAX_STREAM_BYTES = previous
+  }
+})
+
+test("OpenAI usage와 cached_tokens를 읽고 include_usage를 요청한다", async () => {
+  let body: Record<string, unknown> | undefined
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      body = raw as Record<string, unknown>
+      return sseResponse([
+        { content: "안녕", finish: "stop" },
+        {
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 20,
+            completion_tokens_details: { reasoning_tokens: 5 },
+            prompt_tokens_details: { cached_tokens: 40 },
+          },
+        },
+      ])
+    },
+  }
+  const turn = await chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [{ role: "user", content: "hi" }],
+    [],
+    async () => "",
+    1,
+  )
+  expect(turn.usage).toEqual({ input: 100, output: 20, reasoning: 5, cache: { read: 40, write: 0 } })
+  expect(contextTokens(turn.usage!)).toBe(120)
+  expect(body?.stream_options).toEqual({ include_usage: true })
+})
+
+test("Anthropic usage를 총 입력·캐시 쓰기로 정규화한다", async () => {
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      return sseResponse([
+        {
+          content: "안녕",
+          finish: "stop",
+          usage: {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_input_tokens: 40,
+            cache_creation_input_tokens: 2,
+            output_tokens_details: { reasoning_tokens: 3 },
+          },
+        },
+      ])
+    },
+  }
+  const turn = await chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [{ role: "user", content: "hi" }],
+    [],
+    async () => "",
+    1,
+  )
+  expect(turn.usage).toEqual({ input: 52, output: 5, reasoning: 3, cache: { read: 40, write: 2 } })
+  expect(contextTokens(turn.usage!)).toBe(57)
+})
 
 test("같은 도구 호출이 3번 반복되면 실행 전에 중단한다", async () => {
   let posted = 0

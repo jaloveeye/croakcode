@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url"
 import { authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { chatTurn, completion, gateModelID, UNRUN_RESULT, type Call, type Message, type TokenUsage } from "./chat"
+import { chatTurn, completion, contextTokens, gateModelID, UNRUN_RESULT, type Call, type Message, type TokenUsage } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -5061,10 +5061,6 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       syncStatus("idle")
     }
   }
-
-  /** 사이드바와 같은 방식으로 마지막 턴의 맥락 사용 토큰을 센다. */
-  const contextTokens = (usage: TokenUsage): number =>
-    usage.input + usage.output + usage.reasoning + usage.cache.read + usage.cache.write
 
   /** 다음 턴이 끝나면 자동 압축이 필요한 상태인지. 필요하면 idle halt를 미룬다. */
   const autoCompactNeeded = (): boolean => {

@@ -1680,6 +1680,24 @@ describe("session history", () => {
     expect(out.join("")).not.toContain("설정 override")
   })
 
+  test("/context 는 이력의 마지막 usage에서 캐시를 중복 계산하지 않는다", async () => {
+    const out: string[] = []
+    const history: Message[] = [
+      { role: "user", content: "앞" },
+      {
+        role: "assistant",
+        content: "뒤",
+        usage: { input: 100, output: 20, reasoning: 5, cache: { read: 40, write: 2 } },
+      },
+    ]
+    const session = await openWith("context-usage", out, { history })
+    await session.handleLine("/context 1000")
+    out.length = 0
+    await session.handleLine("/context")
+    expect(out.join("")).toContain("1,000 토큰")
+    expect(out.join("")).toContain("120 사용(12%)")
+  })
+
   test("/context 로 바꾼 한도와 비율이 자동 압축에 즉시 적용된다", async () => {
     const out: string[] = []
     const replaced: Message[][] = []
