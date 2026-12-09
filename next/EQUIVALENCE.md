@@ -40,7 +40,7 @@
 | 기존 croakcode | `next/` | 상태 |
 |---|---|---|
 | (기본 TUI 실행) | 인자 없이 TTY에서 실행하면 `session` TUI, 비TTY는 사용법. 명령이 아닌 첫 인자는 업스트림 `$0 [project]`처럼 기본 TUI의 프로젝트 경로/옵션으로 전달된다. `tui-thread [project] [--model] [--agent] [--prompt] [--continue\|--session] [--fork] [--dangerously-skip-permissions]`는 같은 TUI의 업스트림 호환 별칭이다. `session [--name] [--agent <역할>] [--model <별칭>] [--prompt] [--tui\|--no-tui]` (자체 TUI, 상태줄에 모델·수준) | ✅ 기본 진입 동등(무인자 TTY), `tui-thread`는 △(별도 Worker 스레드 없음), TUI 품질은 △ |
-| `run` | `run [--format text\|json] [--agent] [--model\|-m] [--variant] [--thinking] [--attach] [--file\|-f] [--continue\|-c] [--session\|-s] [--fork] [--title] [--dir] [--yes] <프롬프트>` — 세션 도구·이력·JSON 출력, 이어가기·포크·텍스트 파일 첨부. 기존 `run <filename> [prompt]`는 파일 요약 호환 모드 | △ 업스트림 이벤트 JSON·원격 attach·MCP/플러그인 옵션 차이 |
+| `run` | `run [--format default\|text\|json\|final-json] [--agent] [--model\|-m] [--variant] [--thinking] [--attach] [--file\|-f] [--continue\|-c] [--session\|-s] [--fork] [--title] [--dir] [--yes] <프롬프트>` — 세션 도구·이력, `json` 줄 단위 이벤트·`final-json` 최종 객체, 이어가기·포크·텍스트 파일 첨부. 기존 `run <filename> [prompt]`는 파일 요약 호환 모드 | △ 원격 attach·MCP/플러그인 옵션 차이 |
 | `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|-l\|--session\|-s <id>\|--list\|--fork] [--max-count\|-n <n>] [--format table\|json] [--project <경로>\|--all] [--fork [--at <n>]] [--agent <역할>] [--model\|-m <별칭>] [--prompt <문장>] [--dangerously-skip-permissions]` — 기본 `--last/--list`는 현재 프로젝트 범위, `--all`은 전체 (run·기존 croakcode DB 이력 포함) | △ |
 | `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB가 있으면 새 세션·메시지를 자동 mirror, `CROAKCODE_LEGACY_WRITE=0`이면 끔) | ✅ |
 | `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async(텍스트·이미지 file 파트)·abort·todo·fork·셸 권한 조회/응답, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
@@ -469,7 +469,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **892 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **893 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, run JSON 이벤트, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
 | 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
@@ -478,6 +478,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | 다음 행동 Tab 제안 | **통과** (2026-12-09) | MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 키워드 분류 테스트, TUI 입력창 `⇥` 제안 표시·Tab 수락·전송 시 제거, 세션 응답 후 `setSuggestion("create-mr")` 호출 테스트 |
 | 응답 루프/정지 감지 | **통과** (2026-12-09) | 같은 도구·인자 3회에서 doom loop 중단/허용 콜백, TUI 대화상자 `계속/중단`과 비대화형 중단, 스트림 idle 30ms 후 부분 답변 `(나)` 보존, compaction idle 예외(120ms 지연 후 정상 완료) 테스트 |
 | 스트림 idle/compaction/부분 답변 | **통과** (2026-12-09) | 전체 상한 0(없음) + idle 기본 120초, `CROAKCODE_STREAM_IDLE_TIMEOUT_MS`·`CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS`·`CROAKCODE_CHAT_TIMEOUT_MS` 경로, compaction 요청 idle 0, 타임아웃 시 부분 답변과 한국어 오류 메시지 확인 |
+| run JSON 이벤트/종료 코드 | **통과** (2026-12-09) | `--format json`에서 `session`·`phase`·`message`·`text`·`tool_use`·`tool_result`·`done` 줄 단위 이벤트와 timestamp/sessionID, `final-json` 최종 객체, 사용법 오류 exit 2 확인 |
 | 세션/run CLI S1 | **통과** (2026-12-09) | `resume` `-l/-s/-m/-n`·`--project`/`--all`/목록 JSON, `run` `-c/-s/--fork/--title/-f/--dir/--variant` 이어가기·텍스트 파일 첨부·cwd·제목·잘못된 추론 수준 거부 테스트 |
 | 스트리밍 스크롤 앵커 | **통과** (2026-12-09) | 미리보기 20줄을 띄운 뒤 휠 업으로 현재 답변을 보는 상태에서 2줄을 더 추가해도 보던 `stream N` 줄이 유지되는지 테스트 |
 | 좁은 화면 표 접기 | **통과** (2026-12-09) | 40×24 TUI에서 긴 표 행을 입력해 `기술적으로` 이후 `가능하나`·`MS가`가 다음 줄에 표시되는지 테스트 |

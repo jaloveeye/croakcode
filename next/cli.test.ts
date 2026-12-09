@@ -1803,11 +1803,11 @@ exit 1
     }
   })
 
-  test("run --format json 은 세션과 메시지를 함께 출력한다", async () => {
+  test("run --format final-json 은 세션과 메시지를 함께 출력한다", async () => {
     startServer("success")
     try {
       const workspace = makeWorkspace()
-      const result = await runCli(workspace, ["run", "--format", "json", "파일을", "요약해줘"])
+      const result = await runCli(workspace, ["run", "--format", "final-json", "파일을", "요약해줘"])
       expect(result.code).toBe(0)
       const data = JSON.parse(result.stdout) as {
         sessionID: string
@@ -1829,7 +1829,7 @@ exit 1
     try {
       const workspace = makeWorkspace()
       const id = seedHistory(workspace)
-      const result = await runCli(workspace, ["run", "-c", "--format", "json", "이어서"])
+      const result = await runCli(workspace, ["run", "-c", "--format", "final-json", "이어서"])
       expect(result.code).toBe(0)
       const data = JSON.parse(result.stdout) as { sessionID: string; status: string }
       expect(data.sessionID).toBe(id)
@@ -1851,7 +1851,7 @@ exit 1
     try {
       const workspace = makeWorkspace()
       const id = seedHistory(workspace)
-      const result = await runCli(workspace, ["run", "-s", id, "--fork", "--format", "json", "포크"])
+      const result = await runCli(workspace, ["run", "-s", id, "--fork", "--format", "final-json", "포크"])
       expect(result.code).toBe(0)
       const data = JSON.parse(result.stdout) as { sessionID: string }
       expect(data.sessionID).not.toBe(id)
@@ -1876,7 +1876,7 @@ exit 1
     try {
       const workspace = makeWorkspace()
       writeFileSync(join(workspace, "note.txt"), "첨부 파일 내용\n")
-      const result = await runCli(workspace, ["run", "--file", "note.txt", "--format", "json", "확인"])
+      const result = await runCli(workspace, ["run", "--file", "note.txt", "--format", "final-json", "확인"])
       expect(result.code).toBe(0)
       const data = JSON.parse(result.stdout) as { messages: Message[] }
       const user = data.messages.find((message) => message.role === "user")
@@ -1900,7 +1900,7 @@ exit 1
         "--title",
         "실행 제목",
         "--format",
-        "json",
+        "final-json",
         "안녕",
       ])
       expect(result.code).toBe(0)
@@ -1949,6 +1949,30 @@ exit 1
     const result = await runCli(workspace, ["run", "--variant", "BAD", "안녕"])
     expect(result.code).not.toBe(0)
     expect(result.stderr).toContain("추론 수준")
+  })
+
+  test("run --format json 은 줄 단위 이벤트를 출력한다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "--format", "json", "파일을", "요약해줘"])
+      expect(result.code).toBe(0)
+      const events = result.stdout
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { type: string; sessionID?: string; timestamp?: number; part?: { type?: string } })
+      expect(events[0]?.type).toBe("session")
+      expect(events[0]?.sessionID).toStartWith("ses_")
+      expect(events.some((event) => event.type === "phase")).toBe(true)
+      expect(events.some((event) => event.type === "message")).toBe(true)
+      expect(events.some((event) => event.type === "text")).toBe(true)
+      expect(events.some((event) => event.type === "tool_use")).toBe(true)
+      expect(events.some((event) => event.type === "tool_result")).toBe(true)
+      expect(events.at(-1)?.type).toBe("done")
+      expect(events.every((event) => typeof event.timestamp === "number")).toBe(true)
+    } finally {
+      stopServer()
+    }
   })
 
   test("run 은 설정의 기본 모델과 에이전트를 사용한다", async () => {

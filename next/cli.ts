@@ -389,6 +389,14 @@ function firstUserMessage(filename: string, prompt: string): string {
   ].join("\n")
 }
 
+function usageExitCode(error: unknown): number {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code !== "string") return 1
+  if (code === "usage" || code === "model_invalid" || code === "reasoning_invalid") return 2
+  if (code.startsWith("attachment_")) return 2
+  return 1
+}
+
 function safeErrorReason(error: unknown): string {
   if (error instanceof CliError) return `${error.code}: ${error.message}`
   if (
@@ -491,7 +499,8 @@ async function commandRun(argv: string[]): Promise<void> {
         "사용법: croakcode-next run [옵션] <프롬프트...>",
         "",
         "  <filename> [prompt]        기존 단일 파일 요약 모드(파일이 실제로 있을 때)",
-        "  --format text|json        출력 형식 (기본: text)",
+        "  --format default|text|json|final-json",
+        "                            출력 형식 (기본: text, json=이벤트, final-json=최종 객체)",
         "  --agent <역할>             에이전트 역할",
         "  --model, -m <별칭>         게이트 모델 별칭",
         "  --variant <수준>           추론 수준 (예: low, high)",
@@ -509,7 +518,7 @@ async function commandRun(argv: string[]): Promise<void> {
     return
   }
 
-  let format: "text" | "json" = "text"
+  let format: "default" | "text" | "json" | "final-json" = "text"
   let agent: string | undefined
   let model: string | undefined
   let variant: string | undefined
@@ -532,7 +541,9 @@ async function commandRun(argv: string[]): Promise<void> {
     }
     if (arg === "--format") {
       const value = next("--format")
-      if (value !== "text" && value !== "json") fail("usage", "--format 은 text 또는 json 이어야 한다")
+      if (value !== "default" && value !== "text" && value !== "json" && value !== "final-json") {
+        fail("usage", "--format 은 default, text, json, final-json 중 하나여야 한다")
+      }
       format = value
     } else if (arg === "--agent") {
       agent = next("--agent")
@@ -667,7 +678,7 @@ function readRunFiles(attachments: string[], files: string[], cwd: string): {
 async function runAgent(
   prompt: string,
   options: {
-    format: "text" | "json"
+    format: "default" | "text" | "json" | "final-json"
     agent?: string
     model?: string
     variant?: string
@@ -728,6 +739,19 @@ async function runAgent(
     agent,
     target ? { title: target.title ?? options.title } : { title: options.title },
   )
+  const emitJson = (type: string, data: Record<string, unknown> = {}): void => {
+    if (options.format !== "json") return
+    process.stdout.write(`${JSON.stringify({ type, timestamp: Date.now(), sessionID: store.id, ...data })}\n`)
+  }
+  emitJson("session", {
+    cwd,
+    agent,
+    model,
+    resumed: Boolean(target),
+    parentID: target?.parentId ?? null,
+    title: target?.title ?? options.title ?? null,
+  })
+  let lastActivity = ""
   let session: Awaited<ReturnType<typeof startSession>>
   try {
     session = await startSession({
@@ -747,12 +771,45 @@ async function runAgent(
       onAppend: (message) => {
         appended.push(message)
         store.persist(message)
+        emitJson("message", { message })
+        if (message.role === "assistant") {
+          if (typeof message.content === "string" && message.content.trim()) {
+            emitJson("text", { part: { type: "text", text: message.content } })
+          }
+          for (const call of message.tool_calls ?? []) {
+            emitJson("tool_use", {
+              part: {
+                type: "tool",
+                tool: call.function.name,
+                callID: call.id,
+                input: call.function.arguments,
+              },
+            })
+          }
+        } else if (message.role === "tool") {
+          emitJson("tool_result", { toolCallID: message.tool_call_id, content: message.content })
+        }
+      },
+      onTurnActivity: (activity) => {
+        const key = `${activity.activity}:${activity.phase ?? ""}:${activity.phaseDetail ?? ""}`
+        if (key === lastActivity) return
+        lastActivity = key
+        emitJson("phase", {
+          activity: activity.activity,
+          phase: activity.phase,
+          detail: activity.phaseDetail,
+          elapsedMs: activity.turnElapsedMs,
+        })
       },
       onReplace: (messages, reason) => store.replace(messages, reason),
       onAgent: (name) => store.setAgent(name),
-      onTitle: (title) => store.setTitle(title),
+      onTitle: (title) => {
+        store.setTitle(title)
+        emitJson("title", { title })
+      },
     })
   } catch (error) {
+    emitJson("error", { error: (error as Error).message })
     store.setStatus("error", (error as Error).message)
     store.close()
     throw error
@@ -761,6 +818,7 @@ async function runAgent(
     if (images.length > 0) session.attach(images)
     await session.handleLine(finalPrompt)
   } catch (error) {
+    emitJson("error", { error: (error as Error).message })
     store.setStatus("error", (error as Error).message)
     store.close()
     throw error
@@ -778,18 +836,30 @@ async function runAgent(
   const result = loadHistory(store.id)
   const messages = result?.messages ?? appended
   store.close()
-  if (failure) fail("run_failed", failure)
+  if (failure) {
+    emitJson("error", { error: failure })
+    fail("run_failed", failure)
+  }
 
   if (options.thinking) {
     const thinking = captured
       .join("")
       .split("\n")
       .filter((line) => line.startsWith("(작업 본문)"))
-      .join("\n")
-    if (thinking) process.stderr.write(`${thinking}\n`)
+      .map((line) => line.replace(/^\(작업 본문\)\s?/, ""))
+    if (thinking.length > 0) {
+      if (options.format === "json") {
+        for (const line of thinking) emitJson("reasoning", { text: line })
+      } else {
+        process.stderr.write(`${thinking.join("\n")}\n`)
+      }
+    }
   }
 
-  if (options.format === "json") {
+  const usage = messages.findLast((message) => message.usage !== undefined)?.usage ?? null
+  emitJson("done", { status: result?.status ?? "completed", text: final, usage })
+
+  if (options.format === "final-json") {
     process.stdout.write(
       JSON.stringify({
         sessionID: store.id,
@@ -800,6 +870,7 @@ async function runAgent(
     )
     return
   }
+  if (options.format === "json") return
   process.stdout.write(final.endsWith("\n") ? final : final + "\n")
 }
 
@@ -4569,12 +4640,12 @@ if (import.meta.main) {
       result.catch((error: unknown) => {
         const reason = safeErrorReason(error)
         process.stderr.write(`croakcode-next: ${reason}\n`)
-        process.exitCode = 1
+        process.exitCode = usageExitCode(error)
       })
     }
   } catch (error) {
     const reason = safeErrorReason(error)
     process.stderr.write(`croakcode-next: ${reason}\n`)
-    process.exitCode = 1
+    process.exitCode = usageExitCode(error)
   }
 }
