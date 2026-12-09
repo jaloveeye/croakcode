@@ -846,6 +846,8 @@ export type Session = {
   transcript(): string[]
   /** TUI 플러그인 `api.state`에 노출할 현재 대화 스냅샷. */
   tuiState?(): TuiSessionSnapshot
+  /** 이어가는 세션의 이전 대화를 TUI 로그 형식으로 돌려준다. */
+  historyLines?(): string[]
   /** 다음/이전 primary 역할로 바꾼다(기본 다음). */
   cycleAgent(direction?: 1 | -1): void
   /** TUI 대화상자용 선택 목록. 모델 목록은 게이트 조회 때문에 비동기다. */
@@ -5609,6 +5611,24 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     },
     attachments: () => [...pendingImages],
     transcript: () => [...lines],
+    historyLines() {
+      const out: string[] = []
+      for (const message of history) {
+        if (message.role === "system") continue
+        const text = typeof message.content === "string" ? message.content.trim() : ""
+        if (message.role === "user") {
+          if (text) out.push(`(사용자) ${text}`)
+          else if (message.images?.length) out.push(`(사용자) [이미지 ${message.images.length}개]`)
+          continue
+        }
+        if (message.role === "assistant") {
+          if (text) out.push(`(나) ${text}`)
+          const calls = (message.tool_calls ?? []).map((call) => call.function.name).filter(Boolean)
+          if (calls.length > 0) out.push(`(도구) ${calls.join(", ")} 호출`)
+        }
+      }
+      return out
+    },
     tuiState() {
       const cwd = inbox.info.cwd ?? process.cwd()
       const messages: Array<Record<string, unknown>> = []

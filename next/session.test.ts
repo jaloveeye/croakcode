@@ -2828,6 +2828,29 @@ describe("config permission", () => {
     expect(out.join("")).toContain("세션을 찾지 못했다")
   })
 
+  test("이어가는 세션은 이전 대화를 TUI 로그 형식으로 돌려준다", async () => {
+    const history: Message[] = [
+      { role: "user", content: "이전 질문" },
+      {
+        role: "assistant",
+        content: "이전 답변",
+        tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{}" } }],
+      },
+      { role: "tool", content: "파일 내용", tool_call_id: "call_1" },
+      { role: "user", content: "두 번째 질문" },
+    ]
+    const session = await openWith("history-lines", [], {
+      gate: scriptGate([], () => textEvents("응답")),
+      history,
+    })
+    expect(session.historyLines?.()).toEqual([
+      "(사용자) 이전 질문",
+      "(나) 이전 답변",
+      "(도구) read 호출",
+      "(사용자) 두 번째 질문",
+    ])
+  })
+
   test("choices('sessions')는 저장된 현재 세션을 current로 표시한다", async () => {
     const store = createHistoryStore(root, undefined, "orchestrator", { title: "현재 세션" })
     try {

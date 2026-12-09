@@ -279,7 +279,7 @@ rename으로 원자적으로 쓴다.
 |---|---|---|
 | SQLite/WAL 다중 세션, 마이그레이션 | `sessions.db`(WAL, 컬럼 마이그레이션, 기존 `croakcode.db` 읽기·가져오기) | △ 부분 |
 | 기존 DB 양방향 쓰기 | legacy DB가 있으면 새 next 세션·메시지를 자동 mirror, legacy 세션 append, undo/redo 접미사 교체·compact 전체 재작성, `CROAKCODE_LEGACY_WRITE=0`으로 해제 | ✅ |
-| `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork [--at <n>]`(run 이력 포함), 세션 정상 종료 시 `croakcode resume --session <id>` 안내 | △ |
+| `resume --last/--session/--list`, 포크 | `resume --last/--session/--list/--fork [--at <n>]`(run 이력 포함), TUI로 이어가면 이전 사용자·assistant 대화와 도구 호출 이름을 로그에 다시 그림, 세션 정상 종료 시 `croakcode resume --session <id>` 안내 | △ |
 | 세션 이력 영속 | `sessions.db`에 새 `session`·`run` 이력 저장, 포크 시 새 id로 복제·`parent_id` 기록, undo/compact 반영 | △ 최소 |
 | 타임라인, 트리 분기 | `session timeline [id\|--last]`, `--tree`(세션 포크 계보), 세션 내 `/timeline`, `--fork --at`(메시지 순번 분기) | △ 계보는 세션 단위 |
 | 압축(compact)/요약 | 없음 | △ `/compact [초점]` 이전 대화 요약·최근 두 턴 유지(session), 성공 턴 뒤 `compaction.at`(기본 80%) 초과 시 자동 실행. `contextLimit`이 `252K`/`1M` 표기와 모델 한도보다 우선하고 `/context [한도] [비율]`·`/context auto on|off`·`/context reset`으로 세션 중 조절 |
@@ -468,7 +468,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **864 pass / 0 fail** (2026-12-09) | 47개 파일 전체. 응답·추론 스트림, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **866 pass / 0 fail** (2026-12-09) | 47개 파일 전체. 응답·추론 스트림, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
 | `bun run test` | **181 pass / 0 fail** (2026-12-09) | 기존 헤드리스 스모크 선행. 루트 통합/E2E와 릴리스 패키징/설치 |

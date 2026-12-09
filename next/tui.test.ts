@@ -233,6 +233,7 @@ function harness(
     agent?: string
     sessionId?: string
     remote?: boolean
+    historyLines?: string[]
   } = {},
 ): Harness {
   const stdin = new PassThrough()
@@ -270,6 +271,7 @@ function harness(
     },
   )
   const session = fakeSession()
+  if (options.historyLines) session.historyLines = () => [...options.historyLines!]
   if (options.remote) {
     delete (session as { choices?: unknown }).choices
     delete (session as { tuiState?: unknown }).tuiState
@@ -1164,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.2")
+    expect(frame).toContain("CroakCode 0.7.3")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1963,6 +1965,19 @@ describe("tui 대화상자", () => {
     await sleep(30)
     expect(open.frame()).toContain("  로그인 코드")
     expect(open.frame()).toContain("브라우저에 표시된 확인 코드")
+  })
+
+  test("이어가는 세션은 시작할 때 이전 대화를 로그에 보여 준다", async () => {
+    open = harness({
+      width: 100,
+      height: 24,
+      historyLines: ["(사용자) 이전 질문", "(나) 이전 답변"],
+    })
+    await sleep(30)
+    const screen = open.frame()
+    expect(screen).toContain("이전 질문")
+    expect(screen).toContain("이전 답변")
+    expect(screen).not.toContain("based on opencode")
   })
 
   test("/sessions 대화상자는 선택한 세션을 읽기 전용 뷰어로 연다", async () => {

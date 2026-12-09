@@ -3169,6 +3169,10 @@ export function createTui(
     approve,
     start(session: Session) {
       state.session = session
+      // 이어가는 세션은 이전 대화를 먼저 채워 빈 화면에서 시작하지 않게 한다.
+      for (const line of session.historyLines?.() ?? []) {
+        for (const part of line.split("\n")) addLog(part)
+      }
       // 이어가는 세션과 원격 어댑터(choices 없음)에는 시작 안내를 띄우지 않는다.
       if ((session.tuiState?.().messages.length ?? 0) > 0) state.home = false
       if (typeof session.choices !== "function") state.home = false
