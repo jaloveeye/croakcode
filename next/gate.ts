@@ -531,6 +531,11 @@ export function markPermitsRequired(): void {
   permitsForced = true
 }
 
+/** 테스트 전용: 프로세스 전역 permit 강제 상태를 초기화한다. */
+export function resetPermitsRequiredForTests(): void {
+  permitsForced = false
+}
+
 /**
  * 이 로그인에서 실행 허가를 검증해야 하는지. 게이트가 공개키를 주거나
  * required로 표시하면 켜진다. 키 없이 required만 있으면 fail-closed다.

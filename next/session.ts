@@ -3407,7 +3407,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         (tool) => {
           // 이 세션은 게이트가 허가를 요구한다는 것을 확인했다. 이후 도구는 실행 전에 permit을 받는다.
           markPermitsRequired()
-          emit(`(게이트) 실행 허가 없이 기록된 ${tool} 결과를 제거하고 다시 요청한다.`)
+          // 복구는 조용히 하고, 원할 때만 대화창에 남긴다(기본 숨김).
+          const notice = process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE?.trim().toLowerCase()
+          if (notice === "1" || notice === "true" || notice === "yes" || notice === "on") {
+            emit(`(게이트) 실행 허가 없이 기록된 ${tool} 결과를 제거하고 다시 요청한다.`)
+          }
         },
         {
           doomLoop,

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
-import { argsHash, type Gate } from "./gate"
+import { argsHash, resetPermitsRequiredForTests, type Gate } from "./gate"
 import type { Message } from "./chat"
 import type { PluginEvent } from "./plugins"
 import type { Ask, QuestionRequest } from "./question"
@@ -2988,6 +2988,71 @@ describe("config permission", () => {
     expect(asked?.question.options.map((option) => option.label)).toEqual(["계속", "중단"])
     expect(lines.join("")).toContain("(사용자) 중단")
     expect(lines.join("")).toContain("같은 도구 호출이 3번 반복되어 턴을 중단했다")
+  })
+
+  test("허가 없는 도구 결과 복구 알림은 기본으로 숨기고 환경 변수로 켠다", async () => {
+    const history: Message[] = [
+      { role: "user", content: "검색해" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "call_search", type: "function", function: { name: "websearch", arguments: "{\"query\":\"뉴스\"}" } },
+        ],
+      },
+      { role: "tool", content: "검색 결과", tool_call_id: "call_search" },
+    ]
+    const makeGate = () => {
+      let calls = 0
+      return {
+        publicKey: generateKeyPairSync("ed25519").publicKey,
+        async post() {
+          calls += 1
+          if (calls === 1) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message: "[croak] 실행 허가 없이 실행한 도구의 결과가 있다: websearch.",
+                  provider_specific_fields: { violation: "unpermitted_tool" },
+                },
+              }),
+              { status: 403, headers: { "content-type": "application/json" } },
+            )
+          }
+          return textEvents("복구됨")
+        },
+      }
+    }
+    const run = async (notice?: string, name = "permit-recovery") => {
+      const lines: string[] = []
+      const tui = {
+        writeLine: (line: string) => lines.push(`${line}\n`),
+        setStatus() {},
+        setStatusProvider() {},
+        openViewer() {},
+        start() {},
+        close() {},
+        setTurnPreview() {},
+        setSuggestion() {},
+      }
+      const previous = process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE
+      if (notice === undefined) delete process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE
+      else process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE = notice
+      try {
+        const session = await openWith(name, [], { gate: makeGate(), history, tui })
+        await session.handleLine("계속")
+      } finally {
+        if (previous === undefined) delete process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE
+        else process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE = previous
+      }
+      return lines.join("")
+    }
+    try {
+      expect(await run(undefined, "permit-recovery-quiet")).not.toContain("(게이트)")
+      expect(await run("1", "permit-recovery-loud")).toContain("(게이트) 실행 허가 없이 기록된 websearch 결과를 제거하고 다시 요청한다.")
+    } finally {
+      resetPermitsRequiredForTests()
+    }
   })
 
   test("이어가는 세션은 이전 대화를 TUI 로그 형식으로 돌려준다", async () => {
