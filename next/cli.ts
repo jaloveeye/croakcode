@@ -33,12 +33,13 @@ import { formatSize, planUninstall, removeUninstallTargets } from "./uninstall"
 import { check as checkUpdate, install as installUpdate } from "./update"
 import { AGENT_PERMISSIONS, AgentError, createAgentFile, listAgents, resolveAgent } from "./agents"
 import { loadConfig } from "./config"
-import { DEFAULT_MODEL, listModels } from "./models"
+import { DEFAULT_MODEL, listModels, normalizeLevel } from "./models"
 import { createTui, type Status } from "./tui"
 import { loadTuiConfig } from "./tui-config"
 import { loadTuiPlugins, type TuiPluginToast } from "./tui-plugins"
 import { listPeers, PeerError } from "./peers"
 import { buildSessionTree, buildTimeline, renderSessionTree, renderTimeline } from "./timeline"
+import { resolveProject, type ResolvedProject } from "./project"
 import { assertPublicDns, parseUrl, WebFetchError } from "./webfetch"
 import {
   authUrl,
@@ -119,12 +120,21 @@ import {
 const USAGE = `사용법: croakcode-next [project] [options]
        croakcode-next <command> [args]
 
-  run [--format text|json] [--agent <역할>] [--model <별칭>]
-      [--attach <이미지>] [--yes] <프롬프트...>
-                            비대화형 에이전트를 한 번 실행한다
+  run [--format text|json] [--agent <역할>] [--model <별칭>] [--variant <수준>]
+      [--thinking] [--attach <이미지>] [--file <경로>] [--continue|--session <id>]
+      [--fork] [--title <제목>] [--dir <경로>] [--yes] <프롬프트...>
+                            비대화형 에이전트를 한 번 실행하거나 세션을 이어간다
     <filename> [prompt]      파일이 실제로 있으면 기존 단일 파일 요약 모드
     --format text|json       출력 형식 (기본: text)
     --attach <이미지>        이미지 첨부(여러 번 사용 가능)
+    --file <경로>            텍스트·이미지 파일 첨부(여러 번 사용 가능)
+    --continue, -c           현재 프로젝트의 마지막 세션 이어가기
+    --session, -s <id>       지정한 세션 이어가기
+    --fork                   이어가기 전에 새 세션으로 복제
+    --title <제목>           새 세션 제목
+    --dir <경로>             실행 디렉터리
+    --variant <수준>         추론 수준 (예: low, high)
+    --thinking               추론 본문 표시
     --yes                    허용목록 밖 shell 명령을 비대화형으로 승인
   session [--name <이름>] [--agent <역할>] [--model <별칭>]
                             대화형 세션을 연다(다른 세션과 메시지 교환)
@@ -136,21 +146,24 @@ const USAGE = `사용법: croakcode-next [project] [options]
                              도구 승인 질문을 자동 승인한다(question 도구 제외)
                              테마/키바인드는 ~/.local/share/croakcode-next/tui.json,
                              사용자 테마는 같은 디렉터리의 themes/*.json
-  session list [--max-count <n>] [--format table|json]
+  session list [--max-count <n>] [--format table|json] [--project <경로>|--all]
                             저장된 세션 목록(run 이력·기존 croakcode DB 포함)
   session timeline [id] [--last] [--limit <n>] [--tree] [--format table|json]
                             저장된 세션의 메시지 타임라인을 조회한다 (기본: 최근 50개, 0=전체)
   session delete <id>       next/ DB의 세션을 지운다(기존 croakcode DB의 원본은 남긴다)
   resume                    저장된 세션을 이어간다(기본: --last)
-    --last                   가장 최근 세션
-    --session <id>           지정한 세션
+    -l, --last               현재 프로젝트의 가장 최근 세션
+    -s, --session <id>       지정한 세션
     --list                   저장된 세션 목록
-    --max-count <n>          목록 개수 제한 (기본: 20)
+    -n, --max-count <n>      목록 개수 제한 (기본: 20)
+    --format table|json      --list 출력 형식
+    --project <경로>         --last/--list의 프로젝트 기준 경로
+    --all                    --last/--list를 모든 프로젝트로 확장
     --fork                   새 세션으로 복제해 이어간다(원본 보존)
     --at <n>                 --fork 시 1부터 세는 n번째 메시지까지만 복제한다
     --name <이름>            세션 이름 (기본: resume-<pid>)
     --agent <역할>           에이전트 역할 선택(기본: 저장된 역할 또는 orchestrator)
-    --model <별칭>           게이트 모델 별칭 선택(기본: croak)
+    -m, --model <별칭>       게이트 모델 별칭 선택(기본: croak)
     --prompt <문장>          이어간 세션에서 바로 보낼 첫 프롬프트
     --dangerously-skip-permissions
                              도구 승인 질문을 자동 승인한다(question 도구 제외)
@@ -480,8 +493,16 @@ async function commandRun(argv: string[]): Promise<void> {
         "  <filename> [prompt]        기존 단일 파일 요약 모드(파일이 실제로 있을 때)",
         "  --format text|json        출력 형식 (기본: text)",
         "  --agent <역할>             에이전트 역할",
-        "  --model <별칭>             게이트 모델 별칭",
-        "  --attach <이미지>          이미지 첨부(여러 번 사용 가능)",
+        "  --model, -m <별칭>         게이트 모델 별칭",
+        "  --variant <수준>           추론 수준 (예: low, high)",
+        "  --thinking                 추론 본문 표시",
+        "  --attach, -a <이미지>      이미지 첨부(여러 번 사용 가능)",
+        "  --file, -f <경로>          텍스트·이미지 파일 첨부(여러 번 사용 가능)",
+        "  --continue, -c             현재 프로젝트의 마지막 세션 이어가기",
+        "  --session, -s <id>         지정한 세션 이어가기",
+        "  --fork                     이어가기 전에 새 세션으로 복제",
+        "  --title <제목>             새 세션 제목",
+        "  --dir <경로>               실행 디렉터리",
         "  --yes, --allow-shell      허용목록 밖 shell 명령을 비대화형으로 승인",
       ].join("\n") + "\n",
     )
@@ -491,26 +512,51 @@ async function commandRun(argv: string[]): Promise<void> {
   let format: "text" | "json" = "text"
   let agent: string | undefined
   let model: string | undefined
+  let variant: string | undefined
+  let thinking = false
   let approveShell = false
+  let dir: string | undefined
+  let byContinue = false
+  let sessionId: string | undefined
+  let fork = false
+  let title: string | undefined
   const attachments: string[] = []
+  const files: string[] = []
   const promptParts: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string
+    const next = (name: string): string => {
+      const value = argv[++i] ?? ""
+      if (!value) fail("usage", `${name} 뒤에 값이 필요하다`)
+      return value
+    }
     if (arg === "--format") {
-      const value = argv[++i]
+      const value = next("--format")
       if (value !== "text" && value !== "json") fail("usage", "--format 은 text 또는 json 이어야 한다")
       format = value
     } else if (arg === "--agent") {
-      agent = argv[++i] ?? ""
-      if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
-    } else if (arg === "--model") {
-      model = argv[++i] ?? ""
-      if (!model) fail("usage", "--model 뒤에 별칭이 필요하다")
+      agent = next("--agent")
+    } else if (arg === "--model" || arg === "-m") {
+      model = next("--model")
+    } else if (arg === "--variant") {
+      variant = next("--variant")
+    } else if (arg === "--thinking") {
+      thinking = true
     } else if (arg === "--attach" || arg === "-a") {
-      const value = argv[++i] ?? ""
-      if (!value) fail("usage", "--attach 뒤에 이미지 경로가 필요하다")
-      attachments.push(value)
-    } else if (arg === "--yes" || arg === "--allow-shell") {
+      attachments.push(next("--attach"))
+    } else if (arg === "--file" || arg === "-f") {
+      files.push(next("--file"))
+    } else if (arg === "--dir") {
+      dir = next("--dir")
+    } else if (arg === "--continue" || arg === "-c") {
+      byContinue = true
+    } else if (arg === "--session" || arg === "-s") {
+      sessionId = next("--session")
+    } else if (arg === "--fork") {
+      fork = true
+    } else if (arg === "--title") {
+      title = next("--title")
+    } else if (arg === "--yes" || arg === "--allow-shell" || arg === "--dangerously-skip-permissions") {
       approveShell = true
     } else if (arg.startsWith("-")) {
       fail("usage", `알 수 없는 run 옵션이다: ${arg}`)
@@ -518,13 +564,24 @@ async function commandRun(argv: string[]): Promise<void> {
       promptParts.push(arg)
     }
   }
+  if (byContinue && sessionId) fail("usage", "--continue 와 --session 은 함께 쓸 수 없다")
+  if (fork && !byContinue && !sessionId) fail("usage", "--fork 는 --continue 또는 --session 과 함께 써야 한다")
+  if (title && (byContinue || sessionId)) fail("usage", "--title 은 새 세션에서만 쓸 수 있다")
 
   // 기존 `run <file> [prompt]` 호출은 파일 요약 모드로 유지한다.
   if (
     attachments.length === 0 &&
+    files.length === 0 &&
     !approveShell &&
     !agent &&
     !model &&
+    !variant &&
+    !thinking &&
+    !byContinue &&
+    !sessionId &&
+    !fork &&
+    !title &&
+    !dir &&
     format === "text" &&
     promptParts.length >= 1 &&
     promptParts.length <= 2 &&
@@ -536,16 +593,31 @@ async function commandRun(argv: string[]): Promise<void> {
   }
 
   const prompt = promptParts.join(" ").trim()
-  if (!prompt) fail("usage", "run 에 프롬프트가 필요하다")
-  if (attachments.length > MAX_ATTACHMENTS) fail("attachment_too_many", `첨부는 최대 ${MAX_ATTACHMENTS}개다`)
-  const images = attachments.map(readRunAttachment)
-  await runAgent(prompt, { format, agent, model, approveShell, images })
+  if (!prompt && files.length === 0) fail("usage", "run 에 프롬프트나 --file 이 필요하다")
+  if (attachments.length + files.length > MAX_ATTACHMENTS) {
+    fail("attachment_too_many", `첨부는 최대 ${MAX_ATTACHMENTS}개다`)
+  }
+  await runAgent(prompt || "첨부한 파일을 확인해 주세요", {
+    format,
+    agent,
+    model,
+    variant,
+    thinking,
+    approveShell,
+    cwd: dir,
+    continue: byContinue,
+    session: sessionId,
+    fork,
+    title,
+    attachments,
+    files,
+  })
 }
 
-function readRunAttachment(filename: string): ImageAttachment {
+function readRunAttachment(filename: string, cwd: string): ImageAttachment {
   let bytes: Buffer
   try {
-    bytes = readFileSync(resolve(filename))
+    bytes = readFileSync(resolve(cwd, filename))
   } catch {
     fail("attachment_unreadable", `첨부 파일을 읽을 수 없다: ${filename}`)
   }
@@ -556,14 +628,58 @@ function readRunAttachment(filename: string): ImageAttachment {
   return { mime, data: bytes.toString("base64"), size: bytes.length, filename }
 }
 
+const MAX_RUN_FILE_BYTES = 256 * 1024
+const MAX_RUN_FILE_TOTAL = 1024 * 1024
+
+/** `--attach`는 이미지 전용, `--file`은 이미지와 텍스트 파일을 모두 받는다. */
+function readRunFiles(attachments: string[], files: string[], cwd: string): {
+  images: ImageAttachment[]
+  blocks: string[]
+} {
+  const images: ImageAttachment[] = []
+  const blocks: string[] = []
+  let total = 0
+  for (const filename of attachments) images.push(readRunAttachment(filename, cwd))
+  for (const filename of files) {
+    let bytes: Buffer
+    try {
+      bytes = readFileSync(resolve(cwd, filename))
+    } catch {
+      fail("attachment_unreadable", `첨부 파일을 읽을 수 없다: ${filename}`)
+    }
+    if (bytes.length === 0) fail("attachment_empty", `첨부 파일이 비어 있다: ${filename}`)
+    const mime = sniffImageMime(bytes)
+    if (mime) {
+      if (bytes.length > MAX_IMAGE_BYTES) fail("attachment_too_large", `첨부 이미지가 너무 크다: ${filename}`)
+      images.push({ mime, data: bytes.toString("base64"), size: bytes.length, filename })
+      continue
+    }
+    if (bytes.includes(0)) fail("attachment_unsupported", `바이너리 파일은 --file 로 첨부할 수 없다: ${filename}`)
+    if (bytes.length > MAX_RUN_FILE_BYTES) fail("attachment_too_large", `첨부 파일이 너무 크다: ${filename}`)
+    total += bytes.length
+    if (total > MAX_RUN_FILE_TOTAL) fail("attachment_too_large", "첨부 텍스트 파일의 전체 크기가 너무 크다")
+    const content = bytes.toString("utf8").replace(/\r\n/g, "\n").replace(/\n+$/, "")
+    blocks.push(`<file path="${filename.replace(/"/g, "&quot;")}">\n${content}\n</file>`)
+  }
+  return { images, blocks }
+}
+
 async function runAgent(
   prompt: string,
   options: {
     format: "text" | "json"
     agent?: string
     model?: string
+    variant?: string
+    thinking?: boolean
     approveShell: boolean
-    images: ImageAttachment[]
+    cwd?: string
+    continue?: boolean
+    session?: string
+    fork?: boolean
+    title?: string
+    attachments: string[]
+    files: string[]
   },
 ): Promise<void> {
   if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
@@ -575,11 +691,43 @@ async function runAgent(
     },
   })
   const appended: Message[] = []
-  const cwd = process.cwd()
+  const requestedCwd = resolve(options.cwd ?? process.cwd())
+  if (!existsSync(requestedCwd) || !statSync(requestedCwd).isDirectory()) {
+    fail("usage", `실행 디렉터리를 찾을 수 없다: ${options.cwd}`)
+  }
+  let loaded: LoadedHistory | null = null
+  if (options.session) {
+    loaded = loadHistory(options.session)
+    if (!loaded) fail("usage", `세션을 찾을 수 없다: ${options.session}`)
+  } else if (options.continue) {
+    const row = scopedHistory(1, historyScope(requestedCwd, false))[0]
+    if (!row) fail("usage", "저장된 세션이 없다")
+    loaded = loadHistory(row.id)
+    if (!loaded) fail("usage", "저장된 세션을 읽을 수 없다")
+  }
+  const cwd = options.cwd
+    ? requestedCwd
+    : loaded?.cwd && existsSync(loaded.cwd)
+      ? loaded.cwd
+      : requestedCwd
   const config = loadConfig(cwd)
   const agent = resolveAgent(options.agent ?? config.agent, cwd).name
   const model = options.model ?? config.model
-  const store = createHistoryStore(cwd, undefined, agent)
+  const { images, blocks } = readRunFiles(options.attachments, options.files, cwd)
+  const finalPrompt = blocks.length > 0 ? `${prompt}\n\n${blocks.join("\n\n")}` : prompt
+  const target = loaded
+    ? options.fork
+      ? forkHistory(loaded.id, cwd, agent)
+      : loaded.source === "legacy"
+        ? (importLegacyHistory(loaded.id, cwd) ?? loaded)
+        : loaded
+    : null
+  const store = createHistoryStore(
+    cwd,
+    target?.id,
+    agent,
+    target ? { title: target.title ?? options.title } : { title: options.title },
+  )
   let session: Awaited<ReturnType<typeof startSession>>
   try {
     session = await startSession({
@@ -587,7 +735,12 @@ async function runAgent(
       cwd,
       agent,
       model,
-      modelTitle: true,
+      reasoning: options.variant,
+      thinking: options.thinking ? "show" : undefined,
+      history: target?.messages.filter((message) => message.role !== "system"),
+      snapshotID: target?.id ?? store.id,
+      title: target?.title ?? options.title,
+      modelTitle: !options.title,
       input: new PassThrough(),
       output,
       ask: async (question) => (options.approveShell && /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(question) ? "y" : ""),
@@ -605,8 +758,12 @@ async function runAgent(
     throw error
   }
   try {
-    if (options.images.length > 0) session.attach(options.images)
-    await session.handleLine(prompt)
+    if (images.length > 0) session.attach(images)
+    await session.handleLine(finalPrompt)
+  } catch (error) {
+    store.setStatus("error", (error as Error).message)
+    store.close()
+    throw error
   } finally {
     await session.interrupt()
   }
@@ -622,6 +779,15 @@ async function runAgent(
   const messages = result?.messages ?? appended
   store.close()
   if (failure) fail("run_failed", failure)
+
+  if (options.thinking) {
+    const thinking = captured
+      .join("")
+      .split("\n")
+      .filter((line) => line.startsWith("(작업 본문)"))
+      .join("\n")
+    if (thinking) process.stderr.write(`${thinking}\n`)
+  }
 
   if (options.format === "json") {
     process.stdout.write(
@@ -1090,9 +1256,41 @@ function printHistoryTable(rows: ReturnType<typeof listHistory>): void {
   }
 }
 
+function historyScope(projectPath: string | undefined, all: boolean): ResolvedProject | null {
+  if (all) return null
+  const base = projectPath ? resolve(projectPath) : process.cwd()
+  if (projectPath && (!existsSync(base) || !statSync(base).isDirectory())) {
+    fail("usage", `프로젝트 디렉터리를 찾을 수 없다: ${projectPath}`)
+  }
+  return resolveProject(base)
+}
+
+/** `--all`이 아니면 현재 프로젝트(또는 --project)에 속한 세션만 고른다. */
+function scopedHistory(limit: number, project: ResolvedProject | null): ReturnType<typeof listHistory> {
+  if (!project) return listHistory(limit)
+  const cache = new Map<string, string | null>()
+  const idFor = (cwd: string): string | null => {
+    if (!cwd) return null
+    if (cache.has(cwd)) return cache.get(cwd) ?? null
+    let id: string | null = null
+    try {
+      id = resolveProject(cwd).id
+    } catch {
+      id = null
+    }
+    cache.set(cwd, id)
+    return id
+  }
+  return listHistory(Math.max(limit * 5, 100))
+    .filter((row) => idFor(row.cwd) === project.id)
+    .slice(0, limit)
+}
+
 function commandSessionList(argv: string[]): void {
   let limit = 20
   let format: "table" | "json" = "table"
+  let projectPath: string | undefined
+  let all = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === "--max-count" || arg === "-n") {
@@ -1109,11 +1307,21 @@ function commandSessionList(argv: string[]): void {
       const value = arg.slice("--format=".length)
       if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
       format = value
+    } else if (arg === "--project") {
+      projectPath = argv[i + 1] ?? ""
+      if (!projectPath) fail("usage", "--project 뒤에 디렉터리가 필요하다")
+      i++
+    } else if (arg.startsWith("--project=")) {
+      projectPath = arg.slice("--project=".length)
+      if (!projectPath) fail("usage", "--project 뒤에 디렉터리가 필요하다")
+    } else if (arg === "--all") {
+      all = true
     } else {
       fail("usage", "알 수 없는 인자다. --help를 참고하라")
     }
   }
-  const rows = listHistory(limit)
+  if (projectPath && all) fail("usage", "--project 와 --all 은 함께 쓸 수 없다")
+  const rows = scopedHistory(limit, historyScope(projectPath, all))
   if (format === "json") {
     process.stdout.write(
       JSON.stringify(
@@ -2913,9 +3121,9 @@ async function commandPr(argv: string[]): Promise<void> {
       agent = argv[i + 1] ?? ""
       if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
       i++
-    } else if (arg === "--model") {
+    } else if (arg === "--model" || arg === "-m") {
       model = argv[i + 1] ?? ""
-      if (!model) fail("usage", "--model 뒤에 별칭이 필요하다")
+      if (!model) fail("usage", "--model 뒤에 모델 별칭이 필요하다")
       i++
     } else if (arg === "--tui") {
       forceTui = true
@@ -3612,12 +3820,33 @@ async function commandResume(argv: string[]): Promise<void> {
   let launchpad = true
   let prompt: string | undefined
   let approveShell = false
+  let all = false
+  let projectPath: string | undefined
+  let listFormat: "table" | "json" = "table"
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === "--last") {
+    if (arg === "--last" || arg === "-l") {
       byLast = true
     } else if (arg === "--list") {
       list = true
+    } else if (arg === "--all") {
+      all = true
+    } else if (arg === "--project") {
+      projectPath = argv[i + 1] ?? ""
+      if (!projectPath) fail("usage", "--project 뒤에 디렉터리가 필요하다")
+      i++
+    } else if (arg.startsWith("--project=")) {
+      projectPath = arg.slice("--project=".length)
+      if (!projectPath) fail("usage", "--project 뒤에 디렉터리가 필요하다")
+    } else if (arg === "--format") {
+      const value = argv[i + 1]
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      listFormat = value
+      i++
+    } else if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length)
+      if (value !== "table" && value !== "json") fail("usage", "--format 은 table 또는 json 이어야 한다")
+      listFormat = value
     } else if (arg === "--fork") {
       fork = true
     } else if (arg === "--at") {
@@ -3630,7 +3859,7 @@ async function commandResume(argv: string[]): Promise<void> {
       i++
     } else if (arg.startsWith("--max-count=")) {
       maxCount = parseCount(arg.slice("--max-count=".length))
-    } else if (arg === "--session") {
+    } else if (arg === "--session" || arg === "-s") {
       sessionId = argv[i + 1] ?? ""
       if (!sessionId) fail("usage", "--session 뒤에 세션 id가 필요하다")
       i++
@@ -3642,7 +3871,7 @@ async function commandResume(argv: string[]): Promise<void> {
       agent = argv[i + 1] ?? ""
       if (!agent) fail("usage", "--agent 뒤에 역할이 필요하다")
       i++
-    } else if (arg === "--model") {
+    } else if (arg === "--model" || arg === "-m") {
       model = argv[i + 1] ?? ""
       if (!model) fail("usage", "--model 뒤에 모델 별칭이 필요하다")
       i++
@@ -3664,23 +3893,55 @@ async function commandResume(argv: string[]): Promise<void> {
   }
 
   if (at !== null && !fork) fail("usage", "--at 은 --fork 와 함께 써야 한다")
+  if (all && projectPath) fail("usage", "--all 과 --project 는 함께 쓸 수 없다")
+  if ((all || projectPath) && !list && !byLast) {
+    fail("usage", "--all/--project 는 --list 또는 --last 와 함께 써야 한다")
+  }
+  if (listFormat !== "table" && !list) fail("usage", "--format 은 --list 와 함께 써야 한다")
+  if (list && (byLast || sessionId)) fail("usage", "--list 는 --last/--session 과 함께 쓸 수 없다")
 
+  const scope = historyScope(projectPath, all)
   if (list) {
     if (fork) fail("usage", "--fork 와 --list 는 함께 쓸 수 없다")
-    const rows = listHistory(maxCount)
+    const rows = scopedHistory(maxCount, scope)
+    if (listFormat === "json") {
+      process.stdout.write(
+        JSON.stringify(
+          rows.map((row) => ({
+            id: row.id,
+            title: row.title,
+            status: row.status,
+            updated: row.updatedAt,
+            created: row.createdAt,
+            messages: row.messages,
+            kind: row.kind,
+            parentId: row.parentId,
+            agent: row.agent,
+            directory: row.cwd,
+            source: row.source,
+          })),
+          null,
+          2,
+        ) + "\n",
+      )
+      return
+    }
     if (rows.length === 0) {
       process.stdout.write("저장된 세션이 없다.\n")
       return
     }
     for (const row of rows) {
       const when = new Date(row.updatedAt || row.createdAt).toISOString()
-      process.stdout.write(`${row.id}\t${row.status}\t${when}\t${row.messages}개\t${row.cwd || "-"}\n`)
+      process.stdout.write(
+        `${row.id}\t${row.status}\t${when}\t${row.messages}개\t${row.title ?? "-"}\t${row.cwd || "-"}\n`,
+      )
     }
     return
   }
 
   if (byLast && sessionId) fail("usage", "--last 와 --session 은 함께 쓸 수 없다")
-  const loaded = sessionId ? loadHistory(sessionId) : latestHistory()
+  const latest = byLast || !sessionId ? scopedHistory(1, scope)[0] : null
+  const loaded = sessionId ? loadHistory(sessionId) : latest ? loadHistory(latest.id) : null
   if (!loaded) fail("usage", sessionId ? `세션을 찾을 수 없다: ${sessionId}` : "저장된 세션이 없다")
 
   const cwd = loaded.cwd && existsSync(loaded.cwd) ? loaded.cwd : process.cwd()

@@ -3758,13 +3758,23 @@ function roleMarkWidth(role?: LogRole): number {
  * URL·코드처럼 긴 토큰은 폭에 맞춰 강제로 자른다.
  */
 function wrapLogLine(line: LogLine, width: number): LogLine[] {
-  if (line.tone === "table" || line.tone === "tableHeader" || line.tone === "tableRule") return [line]
+  if (line.tone === "tableRule") return [line]
   const budget = Math.max(1, width - displayWidth(line.prefix ?? "") - roleMarkWidth(line.role))
-  const parts = wrapText(line.text, budget)
-  if (parts.length <= 1) return [line]
-  return parts.map((text, index) => ({
+  // 표는 셀 구분자를 유지한 채 한 줄로 그리면 좁은 화면에서 터미널 폭을 넘어
+  // 다음 줄이 화면 밖으로 밀린다. 표 행도 일반 텍스트처럼 접어서 모든 셀 내용을 보이게 한다.
+  let text = line.text
+  if (line.tone === "table" || line.tone === "tableHeader") {
+    const cells = tableCells(line.text)
+    if (cells) {
+      const rendered = cells.map((cell) => (line.tone === "tableHeader" ? stripInlineMarkdown(cell) : cell))
+      text = rendered.join(" │ ")
+    }
+  }
+  const parts = wrapText(text, budget)
+  if (parts.length <= 1) return [{ ...line, text }]
+  return parts.map((part, index) => ({
     ...line,
-    text,
+    text: part,
     // 역할 머리 줄에만 접두사를 붙이고, 이어지는 줄은 표식 대신 들여쓴다.
     prefix: index === 0 ? line.prefix : undefined,
     continuation: line.continuation === true || index > 0,

@@ -325,13 +325,13 @@ export type Store = {
 }
 
 /** `run` 한 번 실행을 기록하는 저장소. */
-export function createStore(): Store {
+export function createStore(cwd = process.cwd()): Store {
   const db = openDb()
   const sessionId = `ses_${randomUUID()}`
   const now = Date.now()
   db.query(
     "INSERT INTO sessions (id, status, error, kind, cwd, created_at, updated_at) VALUES (?, 'running', NULL, 'run', ?, ?, ?)",
-  ).run(sessionId, process.cwd(), now, now)
+  ).run(sessionId, cwd, now, now)
   let seq = 0
   const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
   const status = db.query("UPDATE sessions SET status = ?, error = ?, updated_at = ? WHERE id = ?")

@@ -335,6 +335,10 @@ export type SessionOptions = {
   agent?: string
   /** 세션에서 쓸 모델 별칭. 없으면 기본값(croak)을 쓴다. */
   model?: string
+  /** 세션 시작 시 추론 수준을 고정한다. 없으면 저장된 모델별 선택을 쓴다. */
+  reasoning?: string
+  /** 세션 시작 시 사고 본문 표시를 강제한다. 없으면 전역 설정을 쓴다. */
+  thinking?: "show" | "hide"
   /** `/agents <역할>`로 역할을 바꿀 때 호출된다(이력 영속용). */
   onAgent?: (name: string) => void
   /** 처음 만든 세션 제목(자동/수동)이 정해질 때 호출된다(이력 영속용). */
@@ -1013,7 +1017,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${requestedModel}`)
     activeModel = model
   }
-  let activeReasoning = options.tui ? readVariantPreference(activeModel) : null
+  let activeReasoning = options.reasoning
+    ? normalizeLevel(options.reasoning)
+    : options.tui
+      ? readVariantPreference(activeModel)
+      : null
+  if (options.reasoning && !activeReasoning) {
+    throw new SessionError("reasoning_invalid", `추론 수준이 올바르지 않다: ${options.reasoning}`)
+  }
   let knownModels: ModelInfo[] | null = null
   const cachedModels = options.tui ? readModelCache() : null
   // 사이드바 Context 섹션에 보여줄 마지막 모델 라운드 사용량과 세션 누적 비용(USD).
@@ -1027,7 +1038,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const settings = loadSettings()
   const projectInstructions = instructionPrompt(cwd, config.instructions)
   let inbound: Inbound = settings.inbound
-  let thinkingMode = settings.thinking
+  let thinkingMode = options.thinking ?? settings.thinking
   let gate: Gate | null = options.gate ?? null
   // TUI의 Shift+Tab 자동 승인 토글이 실행 중에 바꿀 수 있다.
   let approveShell = options.approveShell === true

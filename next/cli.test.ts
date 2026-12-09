@@ -452,7 +452,7 @@ function seedRun(workspace: string): string {
   const prevData = process.env.XDG_DATA_HOME
   process.env.XDG_DATA_HOME = join(workspace, ".data")
   try {
-    const store = createStore()
+    const store = createStore(workspace)
     store.persist({ role: "user", content: "run 질문" } as Message)
     store.persist({ role: "assistant", content: "run 답" } as Message)
     store.setStatus("completed")
@@ -515,6 +515,23 @@ function seedHistory(workspace: string): string {
     const store = createHistoryStore(workspace, undefined, undefined, { title: "시드 세션" })
     store.persist({ role: "user", content: "안녕" } as Message)
     store.persist({ role: "assistant", content: "반가워" } as Message)
+    store.setStatus("closed")
+    store.close()
+    return store.id
+  } finally {
+    if (prevData === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = prevData
+  }
+}
+
+/** 같은 테스트 DB에 다른 cwd를 가진 세션을 심는다. */
+function seedHistoryAt(workspace: string, cwd: string, title: string): string {
+  const prevData = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = join(workspace, ".data")
+  try {
+    const store = createHistoryStore(cwd, undefined, undefined, { title })
+    store.persist({ role: "user", content: `${title} 질문` } as Message)
+    store.persist({ role: "assistant", content: `${title} 답` } as Message)
     store.setStatus("closed")
     store.close()
     return store.id
@@ -1807,6 +1824,133 @@ exit 1
     }
   })
 
+  test("run -c 는 현재 프로젝트의 마지막 세션을 이어간다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const id = seedHistory(workspace)
+      const result = await runCli(workspace, ["run", "-c", "--format", "json", "이어서"])
+      expect(result.code).toBe(0)
+      const data = JSON.parse(result.stdout) as { sessionID: string; status: string }
+      expect(data.sessionID).toBe(id)
+      expect(data.status).toBe("completed")
+      const db = openSessions(workspace)
+      try {
+        const count = db.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ?").get(id) as { n: number }
+        expect(count.n).toBeGreaterThan(2)
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run -s --fork 는 원본을 보존하고 새 세션으로 이어간다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const id = seedHistory(workspace)
+      const result = await runCli(workspace, ["run", "-s", id, "--fork", "--format", "json", "포크"])
+      expect(result.code).toBe(0)
+      const data = JSON.parse(result.stdout) as { sessionID: string }
+      expect(data.sessionID).not.toBe(id)
+      const db = openSessions(workspace)
+      try {
+        const original = db.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ?").get(id) as { n: number }
+        expect(original.n).toBe(2)
+        const forked = db.query("SELECT parent_id AS parentId FROM sessions WHERE id = ?").get(data.sessionID) as {
+          parentId: string | null
+        } | null
+        expect(forked?.parentId).toBe(id)
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run --file 은 텍스트 파일을 프롬프트에 붙인다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      writeFileSync(join(workspace, "note.txt"), "첨부 파일 내용\n")
+      const result = await runCli(workspace, ["run", "--file", "note.txt", "--format", "json", "확인"])
+      expect(result.code).toBe(0)
+      const data = JSON.parse(result.stdout) as { messages: Message[] }
+      const user = data.messages.find((message) => message.role === "user")
+      expect(String(user?.content)).toContain('<file path="note.txt">')
+      expect(String(user?.content)).toContain("첨부 파일 내용")
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run --dir 은 실행 디렉터리를 바꾸고 --title 은 새 세션 제목을 저장한다", async () => {
+    startServer("success")
+    try {
+      const workspace = makeWorkspace()
+      const sub = join(workspace, "sub")
+      mkdirSync(sub)
+      const result = await runCli(workspace, [
+        "run",
+        "--dir",
+        sub,
+        "--title",
+        "실행 제목",
+        "--format",
+        "json",
+        "안녕",
+      ])
+      expect(result.code).toBe(0)
+      const data = JSON.parse(result.stdout) as { sessionID: string }
+      const db = openSessions(workspace)
+      try {
+        const row = db.query("SELECT cwd, title FROM sessions WHERE id = ?").get(data.sessionID) as {
+          cwd: string
+          title: string | null
+        }
+        expect(row.cwd).toBe(sub)
+        expect(row.title).toBe("실행 제목")
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run 은 이어가기 옵션 조합과 --dir 오류를 검증한다", async () => {
+    const workspace = makeWorkspace()
+    const noTarget = await runCli(workspace, ["run", "--fork", "안녕"])
+    expect(noTarget.code).not.toBe(0)
+    expect(noTarget.stderr).toContain("--fork")
+
+    const both = await runCli(workspace, ["run", "-c", "-s", "ses_x", "안녕"])
+    expect(both.code).not.toBe(0)
+    expect(both.stderr).toContain("--continue")
+
+    const title = await runCli(workspace, ["run", "-s", "ses_x", "--title", "제목", "안녕"])
+    expect(title.code).not.toBe(0)
+    expect(title.stderr).toContain("--title")
+
+    const missing = await runCli(workspace, ["run", "-c", "안녕"])
+    expect(missing.code).not.toBe(0)
+    expect(missing.stderr).toContain("저장된 세션이 없다")
+
+    const dir = await runCli(workspace, ["run", "--dir", join(workspace, "missing"), "안녕"])
+    expect(dir.code).not.toBe(0)
+    expect(dir.stderr).toContain("실행 디렉터리")
+  })
+
+  test("run --variant 는 잘못된 수준을 사용법 오류로 거부한다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["run", "--variant", "BAD", "안녕"])
+    expect(result.code).not.toBe(0)
+    expect(result.stderr).toContain("추론 수준")
+  })
+
   test("run 은 설정의 기본 모델과 에이전트를 사용한다", async () => {
     startServer("modelAlt")
     try {
@@ -2010,6 +2154,53 @@ exit 1
     expect(result.stdout).toContain(id)
     expect(result.stdout).toContain("closed")
     expect(result.stdout).toContain("2개")
+  })
+
+  test("resume --list 는 현재 프로젝트만 기본으로 보고 --all/--project/JSON을 지원한다", async () => {
+    const workspace = makeWorkspace()
+    const other = mkdtempSync(join(tmpdir(), "croak-other-"))
+    try {
+      const rootId = seedHistoryAt(workspace, workspace, "root")
+      const otherId = seedHistoryAt(workspace, other, "other")
+
+      const scoped = await runCli(workspace, ["resume", "--list", "--format", "json"])
+      expect(scoped.code).toBe(0)
+      const scopedIds = (JSON.parse(scoped.stdout) as Array<{ id: string }>).map((row) => row.id)
+      expect(scopedIds).toContain(rootId)
+      expect(scopedIds).not.toContain(otherId)
+
+      const all = await runCli(workspace, ["resume", "--list", "--all", "--format", "json"])
+      expect(all.code).toBe(0)
+      const allIds = (JSON.parse(all.stdout) as Array<{ id: string }>).map((row) => row.id)
+      expect(allIds).toContain(rootId)
+      expect(allIds).toContain(otherId)
+
+      const project = await runCli(workspace, ["resume", "--list", "--project", other, "--format", "json"])
+      expect(project.code).toBe(0)
+      const projectIds = (JSON.parse(project.stdout) as Array<{ id: string }>).map((row) => row.id)
+      expect(projectIds).toContain(otherId)
+      expect(projectIds).not.toContain(rootId)
+    } finally {
+      rmSync(other, { recursive: true, force: true })
+    }
+  })
+
+  test("resume 는 -l/-s/-m/-n 단축 별칭을 받는다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+
+    const listed = await runCli(workspace, ["resume", "--list", "-n", "1", "--format", "json"])
+    expect(listed.code).toBe(0)
+    expect((JSON.parse(listed.stdout) as Array<{ id: string }>)[0]?.id).toBe(id)
+
+    const last = await runCli(workspace, ["resume", "-l", "--no-tui"], { input: "/quit\n" })
+    expect(last.code).toBe(0)
+
+    const byId = await runCli(workspace, ["resume", "-s", id, "--no-tui"], { input: "/quit\n" })
+    expect(byId.code).toBe(0)
+
+    const withModel = await runCli(workspace, ["resume", "-s", id, "-m", "croak", "--no-tui"], { input: "/quit\n" })
+    expect(withModel.code).toBe(0)
   })
 
   test("session --agent 는 시작 역할을 적용하고 모르는 역할을 거부한다", async () => {
