@@ -5,7 +5,8 @@
  * 질문 표시 형식, 번호/라벨/직접 입력 해석만 담당해 테스트하기 쉽게 둔다.
  */
 
-export type Ask = (prompt: string) => Promise<string>
+export type QuestionProgress = { index: number; total: number }
+export type Ask = (prompt: string, question?: Question, progress?: QuestionProgress) => Promise<string>
 
 export type QuestionOption = {
   label: string
@@ -168,6 +169,12 @@ export function resolveQuestionAnswer(question: Question, raw: string): Resolved
   return { error: `선택지에 없는 답이다: ${answer}` }
 }
 
+export type QuestionRequest = {
+  question: Question
+  index: number
+  total: number
+}
+
 export type AskedQuestion = {
   question: string
   header?: string
@@ -195,7 +202,7 @@ export async function askQuestionsOutcome(raw: unknown, ask: Ask): Promise<AskOu
     for (let attempt = 0; attempt < 3; attempt++) {
       let reply: string
       try {
-        reply = await ask(prompt)
+        reply = await ask(prompt, question, { index, total: parsed.questions.length })
       } catch {
         return { error: "오류: 질문에 대한 응답을 받지 못했다" }
       }

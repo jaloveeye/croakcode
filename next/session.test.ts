@@ -10,7 +10,7 @@ import { startSession, type ApprovalDecision, type ApprovalRequest, type Session
 import { argsHash, type Gate } from "./gate"
 import type { Message } from "./chat"
 import type { PluginEvent } from "./plugins"
-import type { Ask } from "./question"
+import type { Ask, QuestionRequest } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
 import { peersDir } from "./paths"
@@ -2280,6 +2280,53 @@ describe("question", () => {
 
     expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("=> 예")
     expect(out.join("")).toContain("진행한다")
+  })
+
+  test("TUI 질문 대화상자는 구조화된 질문을 받아 답을 도구 결과로 넘긴다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    let asked: QuestionRequest | undefined
+    const tui = {
+      writeLine: (line: string) => out.push(`${line}\n`),
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+      askQuestion: async (request: QuestionRequest) => {
+        asked = request
+        return "예"
+      },
+    }
+    const gate = scriptGate(bodies, (body, index) =>
+      index === 0
+        ? tool("question", {
+            questions: [{
+              question: "진행할까?",
+              header: "확인",
+              options: [{ label: "예" }, { label: "아니오" }],
+            }],
+          })
+        : textEvents("진행한다"),
+    )
+    const session = await startSession({
+      name: "question-structured",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      tui: tui as never,
+    })
+    opened.push(session)
+
+    await session.handleLine("진행할까 물어봐")
+    expect(asked?.index).toBe(0)
+    expect(asked?.total).toBe(1)
+    expect(asked?.question.question).toBe("진행할까?")
+    expect(asked?.question.options.map((option) => option.label)).toEqual(["예", "아니오"])
+    expect(bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain("=> 예")
+    expect(out.join("")).toContain("[질문] 확인: 진행할까?")
+    expect(out.join("")).toContain("(사용자) 예")
   })
 
   test("REPL 입력 큐가 질문 답을 도구로 넘긴다", async () => {

@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.3")
+    expect(frame).toContain("CroakCode 0.7.4")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1980,6 +1980,49 @@ describe("tui 대화상자", () => {
     expect(screen).not.toContain("based on opencode")
   })
 
+  test("질문 대화상자는 선택지를 보여 주고 Enter로 답한다", async () => {
+    open = harness({ width: 80, height: 24 })
+    const answer = open.tui.askQuestion!({
+      question: {
+        question: "진행할까?",
+        header: "확인",
+        options: [{ label: "예" }, { label: "아니오" }],
+        multiple: false,
+        custom: true,
+      },
+      index: 0,
+      total: 1,
+    })
+    await sleep(30)
+    expect(open.frame()).toContain("[질문 1/1] 확인")
+    expect(open.frame()).toContain("1. 예")
+    open.send("\r")
+    await expect(answer).resolves.toBe("예")
+    await sleep(30)
+    expect(open.frame()).not.toContain("[질문 1/1]")
+  })
+
+  test("질문 대화상자에서 직접 입력을 고르면 입력 줄에서 답한다", async () => {
+    open = harness({ width: 80, height: 24 })
+    const answer = open.tui.askQuestion!({
+      question: {
+        question: "이름은?",
+        options: [{ label: "기본" }],
+        multiple: false,
+        custom: true,
+      },
+      index: 0,
+      total: 1,
+    })
+    await sleep(30)
+    // 선택지 1개 다음의 '직접 입력'으로 이동해 입력 모드를 연다.
+    open.send("\x1b[B\r")
+    await sleep(30)
+    expect(open.frame()).toContain("답변:")
+    open.send("새 이름\r")
+    await expect(answer).resolves.toBe("새 이름")
+  })
+
   test("/sessions 대화상자는 선택한 세션을 읽기 전용 뷰어로 연다", async () => {
     open = harness({
       choices: {
@@ -2503,6 +2546,20 @@ describe("tui P0 orientation", () => {
     await sleep(40)
     expect(open.frame()).toContain("모델")
     expect(open.session.lines).toEqual([])
+  })
+
+  test("/만 입력하면 전체 명령 메뉴를 스크롤해 고를 수 있다", async () => {
+    open = harness({ width: 80, height: 24 })
+    open.send("/")
+    await sleep(30)
+    expect(open.frame()).toMatch(/전체 \d+개/)
+    expect(open.frame()).toContain("/model")
+    for (let i = 0; i < 30; i++) {
+      open.send("\x1b[B")
+      await sleep(5)
+    }
+    await sleep(30)
+    expect(open.frame()).toContain("/permissions")
   })
 
   test("부분 갱신은 대화창과 메타에 같은 단계와 밀리초를 표시한다", async () => {

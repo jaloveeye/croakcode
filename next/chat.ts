@@ -68,6 +68,21 @@ const MAX_BUFFER_BYTES = 512 * 1024
 const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 
+/** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
+export const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
+
+/** 게이트 HTTP 오류. 403 unpermitted_tool 복구에 상태와 본문이 필요하다. */
+export class ChatHttpError extends Error {
+  readonly status: number
+  readonly detail: string
+  constructor(status: number, detail: string) {
+    const suffix = detail.slice(0, 300)
+    super(`chat request failed: HTTP ${status}${suffix ? ` (${suffix})` : ""}`)
+    this.status = status
+    this.detail = detail
+  }
+}
+
 const TOOLS = [
   {
     type: "function",
@@ -86,8 +101,8 @@ const TOOLS = [
 const TOOL_CHOICE = { type: "function", function: { name: "read" } }
 
 function httpError(status: number, detail?: string): Error {
-  const suffix = detail?.replace(/\s+/g, " ").trim().slice(0, 300)
-  return new Error(`chat request failed: HTTP ${status}${suffix ? ` (${suffix})` : ""}`)
+  const normalized = detail?.replace(/\s+/g, " ").trim() ?? ""
+  return new ChatHttpError(status, normalized.slice(0, 2000))
 }
 
 function streamError(reason: string): Error {
@@ -473,9 +488,41 @@ export async function chatTurn(
   signal?: AbortSignal,
   onPhase?: (phase: TurnPhase, detail?: string) => void,
   onPreview?: (preview: { text: string; reasoning: string }) => void,
-): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null }> {
+  onRecover?: (tool: string) => void,
+): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null; repairedTool?: string }> {
   const history = [...messages]
   let reasoningText = ""
+  let repairedTool: string | undefined
+  const unpermittedTool = (error: unknown): string | null => {
+    if (!(error instanceof ChatHttpError) || error.status !== 403 || !error.detail.includes("unpermitted_tool")) return null
+    const match =
+      /도구의 결과가 있다:\s*([A-Za-z0-9_.:-]+)/.exec(error.detail) ??
+      /"tool"\s*:\s*"([^"]+)"/.exec(error.detail)
+    return match?.[1]?.replace(/[.,;:]+$/, "") ?? null
+  }
+  const repairUnpermitted = (tool: string): boolean => {
+    const ids = new Set<string>()
+    for (const message of history) {
+      for (const call of message.tool_calls ?? []) {
+        if (call.function.name === tool) ids.add(call.id)
+      }
+    }
+    if (ids.size === 0) return false
+    let changed = false
+    for (let index = 0; index < history.length; index++) {
+      const message = history[index]!
+      if (
+        message.role === "tool" &&
+        message.tool_call_id &&
+        ids.has(message.tool_call_id) &&
+        message.content !== UNRUN_RESULT
+      ) {
+        history[index] = { ...message, content: UNRUN_RESULT }
+        changed = true
+      }
+    }
+    return changed
+  }
   const throwIfAborted = () => {
     if (signal?.aborted) throw new DOMException("aborted", "AbortError")
   }
@@ -537,21 +584,36 @@ export async function chatTurn(
         },
       })
     }
-    const result = await completion(gate, ids, history, round === 0, {
-      tools,
-      toolChoice: "auto",
-      expect: "any",
-      model,
-      reasoning,
-      plugin,
-      onFirst,
-      onProgress: onPhase || onPreview ? (phase, preview) => {
-        onPhase?.(phase)
-        onPreview?.(preview)
-      } : undefined,
-      signal,
-      messageID,
-    })
+    let result: Awaited<ReturnType<typeof completion>> | undefined
+    for (let attempt = 0; attempt <= 3; attempt++) {
+      try {
+        result = await completion(gate, ids, history, round === 0, {
+          tools,
+          toolChoice: "auto",
+          expect: "any",
+          model,
+          reasoning,
+          plugin,
+          onFirst,
+          onProgress: onPhase || onPreview ? (phase, preview) => {
+            onPhase?.(phase)
+            onPreview?.(preview)
+          } : undefined,
+          signal,
+          messageID,
+        })
+        break
+      } catch (error) {
+        // 이전에 허가 없이 실행된 도구 결과가 이력에 남아 게이트가 거부하면,
+        // 그 결과를 미실행 표식으로 바꾸고 같은 요청을 다시 보낸다.
+        const tool = unpermittedTool(error)
+        if (!tool || !repairUnpermitted(tool)) throw error
+        repairedTool = tool
+        onRecover?.(tool)
+        if (attempt === 3) throw error
+      }
+    }
+    if (!result) throw new Error("chat request failed")
     if (result.reasoning.trim()) {
       reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning
     }
@@ -596,7 +658,9 @@ export async function chatTurn(
       ...(plugin?.costFor ? { cost: plugin.costFor(result.usage, modelID) } : {}),
     }
     history.push(assistant)
-    if (result.calls.length === 0) return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage }
+    if (result.calls.length === 0) {
+      return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
+    }
     const parallelCalls =
       parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
         ? result.calls
@@ -633,5 +697,6 @@ export async function chatTurn(
     reasoning: reasoningText,
     messages: history,
     usage: lastUsage,
+    repairedTool,
   }
 }

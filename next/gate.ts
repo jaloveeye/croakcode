@@ -521,11 +521,20 @@ export async function authorizeRead(
   return await authorizeTool(gate, ids, "read", args, claim)
 }
 
+/** 게이트가 403 unpermitted_tool로 알려 온 뒤에는 이 프로세스에서 허가를 강제한다. */
+let permitsForced = false
+
+/** 403 unpermitted_tool을 받은 세션은 이후 도구 실행 전에 permit을 요청한다. */
+export function markPermitsRequired(): void {
+  permitsForced = true
+}
+
 /**
  * 이 로그인에서 실행 허가를 검증해야 하는지. 게이트가 공개키를 주거나
  * required로 표시하면 켜진다. 키 없이 required만 있으면 fail-closed다.
  */
 export function permitsRequired(): boolean {
+  if (permitsForced) return true
   const config = loadConfig()
   if (isString(config.CROAKCODE_GATE_PERMIT_PUBLIC_KEY)) return true
   try {

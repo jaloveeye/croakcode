@@ -93,7 +93,7 @@
 | `shell` | ✗ | ✅ 임의 argv·허용목록 밖 전용 승인 대화상자·전역/프로젝트/워크스페이스 단위 승인 규칙 영속·`/permissions deny` 편집·60초·출력 16KB·permit | △ 세부 규칙 차이 |
 | `task`(위임) | ✗ | △ 세션 내 `task`(역할·깊이 3·permit·정책·다중 호출 병렬) + `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 태스크 조회/취소 API·permit nonce 재사용 방지·run/grant 레지스트리·principal 발급/폐기·grant capability/만료·세션 루트 run(1세션 1활성)·실행 직전 정책∩principal∩부모 run∩모든 grant∩scope 검사·규칙 기반 capability/scope/constraint 상승 차단·위임 권한 전용 승인 대화상자 | △ 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이 |
 | `plan` | ✗ | △ `planner`가 구현 전환을 승인받아 `orchestrator`로 전환 | △ |
-| `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL/TUI 입력 | △ |
+| `question` | ✗ | △ 사용자 선택지·직접 입력·복수 선택, REPL 텍스트 입력, TUI는 선택지·직접 입력 줄이 있는 대화상자 | △ |
 | `todo` | ✗ | ✅ `todowrite` 세션별 JSON·`/todos`·상태줄 | △ |
 | `skill` | ✗ | ✅ 프로젝트·전역 `SKILL.md` 탐색·`/skills`·시스템 프롬프트·`/<스킬명>` 슬래시 명령 | ✅ |
 | `lsp` | ✗ | △ 확장자·설정 자동 감지, PATH 탐색, 프로젝트 루트 마커, permit, 정의/참조/hover/심볼/구현/호출 계층 | △ |
@@ -263,8 +263,9 @@ rename으로 원자적으로 쓴다.
 선택지를 물어 승인하면 역할을 바꾸고 `onAgent`로 이력에 저장한다. 이후 턴부터 파일 편집·셸 도구가 열린다.
 
 `question`은 모델이 사용자에게 직접 묻고 응답을 도구 결과로 받는다. 질문은 1~5개, 선택지는 8개까지이며
-번호·라벨·직접 입력과 복수 선택(`multiple`)을 지원한다. REPL은 입력 큐에서 다음 줄을, TUI는 다음 제출 줄을 답으로
-넘겨 대화를 멈추지 않고 이어간다. 관리 정책이 `question`을 금지하면 실행하지 않는다.
+번호·라벨·직접 입력과 복수 선택(`multiple`)을 지원한다. REPL은 입력 큐에서 다음 줄을 답으로 쓰고,
+TUI는 질문·선택지·직접 입력 줄을 대화상자에 보여 주며 답을 `(나) [질문]`/`(사용자)`로 대화 기록에 남긴다.
+관리 정책이 `question`을 금지하면 실행하지 않는다.
 
 `apply_patch`는 upstream과 같은 `*** Begin Patch` … `*** End Patch` 형식만 받는다. `*** Add File:`,
 `*** Update File:`(+`*** Move to:`), `*** Delete File:`를 지원하고, 수정 hunk는 `@@` 컨텍스트와 `+`/`-`/공백
@@ -468,9 +469,12 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **866 pass / 0 fail** (2026-12-09) | 47개 파일 전체. 응답·추론 스트림, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **871 pass / 0 fail** (2026-12-09) | 47개 파일 전체. 응답·추론 스트림, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
+| 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
+| 질문 대화상자 | **통과** (2026-12-09) | TUI에서 질문·선택지·직접 입력 줄 표시, Enter 선택과 직접 입력 제출, 세션 `askQuestion` 구조화 호출·대화 기록 `(나) [질문]`/`(사용자)` 테스트 |
+| 전체 명령 메뉴 | **통과** (2026-12-09) | `/` 입력 시 전체 명령 수와 스크롤 창 표시, ↑/↓로 화면 밖 `/permissions`까지 선택 테스트 |
 | `bun run test` | **181 pass / 0 fail** (2026-12-09) | 기존 헤드리스 스모크 선행. 루트 통합/E2E와 릴리스 패키징/설치 |
 | `node --test tests/next-release.test.mjs` | **2 pass / 0 fail** (2026-12-07) | next tar.gz/zip·`SHA256SUMS`·manifest 생성, `install-next.sh` 설치/실행, 기존 `croakcode` 보존, 손상 아카이브 체크섬 거부, `package-release.py`가 `next`를 `bin/croakcode`+`config/`+product `croakcode` manifest로 패키징 |
 | `bun run package:release` + 임시 HOME `install.sh` | **통과** (2026-12-07) | linux-x64/arm64·darwin-x64/arm64·windows-x64 5개 아카이브·`SHA256SUMS`·product `croakcode` manifest 생성, 로컬 HTTPS 게이트에서 linux-x64 `install.sh` 설치 후 `--version`=`0.7.0`·`~/.croakcode` 설정 생성, 패키지된 설정으로 `debug config` 실행 |

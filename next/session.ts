@@ -5,10 +5,10 @@ import { createInterface } from "node:readline"
 import { existsSync } from "node:fs"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { authorizeAnyTool, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
+import { authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { chatTurn, completion, gateModelID, type Call, type Message, type TokenUsage } from "./chat"
+import { chatTurn, completion, gateModelID, UNRUN_RESULT, type Call, type Message, type TokenUsage } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -93,7 +93,7 @@ import { discoverSkills, renderSkill, requireSkill, SkillError, type Skill } fro
 import { commandArguments, discoverCommands, expandCommand, type Command } from "./commands"
 import { buildOverview, renderOverview } from "./overview"
 import { buildTimeline, renderTimeline } from "./timeline"
-import { askQuestionsOutcome, type Ask } from "./question"
+import { askQuestionsOutcome, type Ask, type Question, type QuestionProgress } from "./question"
 import {
   addApprovalRule,
   addGlobalApprovalRule,
@@ -206,9 +206,6 @@ const MCP_LIST_LINES = 50
 
 /** 기본 도구별 authorizeTool 경로에서 이미 permit을 받는 도구. */
 const PERMIT_SECURED_TOOLS = new Set(["read", "write", "edit", "glob", "grep", "shell", "apply_patch", "lsp"])
-/** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
-const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
-
 /** `/agent-perm`으로 세션별로 켜고 끌 수 있는 도구. */
 const PERMISSION_TOOLS = [
   "read",
@@ -1110,7 +1107,22 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   let sessionTitle = normalizeTitle(options.title ?? "")
 
   /** TUI는 다음 handleLine 입력을, REPL은 입력 큐의 다음 줄을 질문 답으로 쓴다. */
-  const askUser = async (prompt: string): Promise<string> => {
+  const askUser = async (prompt: string, question?: Question, progress?: QuestionProgress): Promise<string> => {
+    if (question && progress && options.tui?.askQuestion) {
+      setTurnPhase?.("question", question.header)
+      try {
+        // 질문은 대화 기록에 남기고, 답은 대화상자 안에서 받아 같은 자리에 붙인다.
+        const asked = `${question.header ? `${question.header}: ` : ""}${question.question}`
+          .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+          .trim()
+        emit(`(나) [질문] ${asked}`)
+        const answer = await options.tui.askQuestion({ question, ...progress })
+        emit(`(사용자) ${answer}`)
+        return answer
+      } finally {
+        setTurnPhase?.("tool", activeTool)
+      }
+    }
     for (const line of prompt.split("\n")) emit(line)
     const approval = /^(shell 승인 필요|도구 '|MCP 도구 '|플러그인 도구 ')/.test(prompt)
     if (options.ask || options.tui) {
@@ -3360,6 +3372,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           previewText = preview.text
           options.tui?.setTurnPreview?.(preview)
         } : undefined,
+        (tool) => {
+          // 이 세션은 게이트가 허가를 요구한다는 것을 확인했다. 이후 도구는 실행 전에 permit을 받는다.
+          markPermitsRequired()
+          emit(`(게이트) 실행 허가 없이 기록된 ${tool} 결과를 제거하고 다시 요청한다.`)
+        },
       )
       if (result.usage) {
         lastUsage = result.usage
@@ -3367,7 +3384,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       const produced = result.messages.slice(1 + before)
       history = result.messages.slice(1)
-      if (options.onAppend) {
+      if (result.repairedTool && options.onReplace) {
+        // 허가 없는 도구 결과를 고친 이력은 기존 저장본까지 통째로 바꿔 다음 재개에 남지 않게 한다.
+        try {
+          options.onReplace(history)
+        } catch {
+          // 이력 저장 실패가 대화를 막지 않는다
+        }
+      } else if (options.onAppend) {
         for (const message of produced) {
           try {
             options.onAppend(message)

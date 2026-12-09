@@ -15,6 +15,7 @@ import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, resolve, sep } from "node:path"
 import type { TokenUsage } from "./chat"
 import { load as loadAuth } from "./auth"
+import type { QuestionRequest } from "./question"
 import {
   SESSION_SLASH_COMMANDS,
   type ApprovalDecision,
@@ -144,16 +145,25 @@ export type Status = {
 
 type Viewer = { title: string; lines: string[]; scroll: number; diff: boolean }
 type DialogItem = { label: string; value: string; description?: string; current?: boolean }
+type DialogInput = {
+  value: string
+  cursor: number
+  placeholder: string
+  /** Enter 로 제출할 때 값과 함께 대화상자를 닫는다. */
+  onSubmit: (value: string) => void
+}
 type Dialog = {
   title: string
   items: DialogItem[]
   selected: number
   note?: string
-  onSelect: (item: DialogItem) => void
+  onSelect: (item: DialogItem) => void | "keep"
   /** esc/q 로 닫을 때. 승인 대기 promise 를 반드시 정리한다. */
   onCancel?: () => void
   /** 단축키 → 항목 인덱스. 승인 대화상자의 y/a/n 처리에 쓴다. */
   quick?: Record<string, number>
+  /** 질문 대화상자의 직접 입력 줄. 활성화되면 글자를 입력받는다. */
+  input?: DialogInput
 }
 type LogTone = "text" | "heading" | "code" | "quote" | "list" | "muted" | "table" | "tableHeader" | "tableRule"
 type LogRole = "user" | "assistant" | "tool" | "system" | "error" | "work" | "workDetail"
@@ -330,6 +340,8 @@ export type Tui = {
   openViewer(title: string, text: string): void
   /** 도구/권한 승인 대화상자를 연다. 세션의 `approve` 옵션에 연결한다. */
   approve(request: ApprovalRequest): Promise<ApprovalDecision>
+  /** 질문 도구의 선택지·직접 입력을 대화상자 안에서 받는다. */
+  askQuestion?(request: QuestionRequest): Promise<string>
   /** 입력 처리를 시작한다(세션 준비 후). */
   start(session: Session): void
   /** 화면을 원복하고 종료한다. */
@@ -955,7 +967,10 @@ export function createTui(
     const baseHint = state.loginCode
       ? L("확인 코드 입력 · Enter 로그인 · Esc 취소", "Enter code · Enter login · Esc cancel")
       : state.slash
-        ? L("↑/↓ 선택 · Tab 채우기 · Enter 실행 · Esc 닫기", "↑/↓ select · Tab fill · Enter run · Esc close")
+        ? L(
+            `↑/↓ 선택 · 전체 ${state.slash.items.length}개 · Tab 채우기 · Enter 실행 · Esc 닫기`,
+            `↑/↓ select · ${state.slash.items.length} commands · Tab fill · Enter run · Esc close`,
+          )
         : state.mention
           ? L("↑/↓ 선택 · Tab 삽입 · Esc 닫기", "↑/↓ select · Tab insert · Esc close")
           : s.activity === "busy"
@@ -970,6 +985,16 @@ export function createTui(
     const hint = truncate(`  ${noticeText || `${scrollHint}${baseHint}`}`, width)
     const style = state.notice?.tone === "error" && state.color ? `${FG(state.theme.busy)}${BOLD}` : DIM
     return state.color ? `${style}${hint}${RESET}` : hint
+  }
+
+  /** 인라인 `/` 메뉴는 화면 높이에 맞춰 스크롤 창만 그리고, 선택은 전체 목록을 순회한다. */
+  const slashWindow = () => {
+    const slash = state.slash
+    if (!slash) return { start: 0, items: [] as Array<{ name: string; summary: string }>, total: 0 }
+    const max = Math.max(1, Math.min(slash.items.length, Math.max(3, Math.min(8, state.height - 8))))
+    const selected = clamp(slash.selected, 0, Math.max(0, slash.items.length - 1))
+    const start = clamp(selected - Math.floor(max / 2), 0, Math.max(0, slash.items.length - max))
+    return { start, items: slash.items.slice(start, start + max), total: slash.items.length }
   }
 
   const activityLine = (width: number, elapsed: number): string => {
@@ -987,7 +1012,7 @@ export function createTui(
     const rows: string[] = []
     const rowWork: Array<number | undefined> = []
     const mentionRows = state.mention?.items.length ?? 0
-    const slashRows = state.slash?.items.length ?? 0
+    const slashRows = slashWindow().items.length
     const layout = promptArea()
     const chrome = 2 + layout.lines.length + inputPad() * 2
     const bodyHeight = Math.max(0, height - chrome - mentionRows - slashRows)
@@ -1031,7 +1056,8 @@ export function createTui(
       )
     } else if (state.dialog) {
       const dialog = state.dialog
-      const bodyHeight = height - 2
+      const inputRow = dialog.input ? 1 : 0
+      const bodyHeight = Math.max(0, height - 2 - inputRow)
       dialog.selected = clamp(dialog.selected, 0, Math.max(0, dialog.items.length - 1))
       const maxStart = Math.max(0, dialog.items.length - bodyHeight)
       const start = clamp(dialog.selected - Math.floor(bodyHeight / 2), 0, maxStart)
@@ -1050,7 +1076,18 @@ export function createTui(
         const text = truncate(` ${selected ? ">" : " "} ${mark} ${item.label}${description}`, width)
         rows.push(state.color && selected ? `${REVERSE}${text}${RESET}` : text)
       }
-      rows.push(`${DIM}${truncate(L(" ↑/↓·j/k 이동 · Enter 선택 · q/esc 닫기", " ↑/↓·j/k move · Enter select · q/esc close"), width)}${RESET}`)
+      if (dialog.input) {
+        const before = dialog.input.value.slice(0, dialog.input.cursor)
+        const after = dialog.input.value.slice(dialog.input.cursor)
+        const cursor = dialog.input.value ? "▏" : `${dialog.input.placeholder}▏`
+        const prefix = L("답변: ", "Answer: ")
+        const text = truncate(` ${prefix}${before}${cursor}${after}`, width)
+        rows.push(state.color ? `${DIM}${text}${RESET}` : text)
+      }
+      const hint = dialog.input
+        ? L(" Enter 제출 · Esc 입력 취소 · ↑/↓ 이동", " Enter submit · Esc cancel input · ↑/↓ move")
+        : L(" ↑/↓·j/k 이동 · Enter 선택 · q/esc 닫기", " ↑/↓·j/k move · Enter select · q/esc close")
+      rows.push(`${DIM}${truncate(hint, width)}${RESET}`)
     } else if (state.viewer) {
       const v = state.viewer
       const bodyHeight = height - 2
@@ -1180,13 +1217,13 @@ export function createTui(
       if (state.slash) {
         const last = Math.max(0, state.slash.items.length - 1)
         state.slash.selected = clamp(state.slash.selected, 0, last)
-        for (let i = 0; i < state.slash.items.length; i++) {
-          const item = state.slash.items[i] as { name: string; summary: string }
-          const text = truncate(
-            ` ${i === state.slash.selected ? ">" : " "} /${item.name} — ${item.summary}`,
-            mainWidth,
-          )
-          rows.push(state.color && i === state.slash.selected ? `${REVERSE}${text}${RESET}` : text)
+        const view = slashWindow()
+        for (let i = 0; i < view.items.length; i++) {
+          const index = view.start + i
+          const item = view.items[i] as { name: string; summary: string }
+          const marker = index === state.slash.selected ? ">" : " "
+          const text = truncate(` ${marker} /${item.name} — ${item.summary}`, mainWidth)
+          rows.push(state.color && index === state.slash.selected ? `${REVERSE}${text}${RESET}` : text)
         }
       }
       if (inputPad()) rows.push(inputContentMain("", mainWidth))
@@ -1518,6 +1555,84 @@ export function createTui(
     )
   }
 
+  const askQuestion = (request: QuestionRequest): Promise<string> =>
+    new Promise((resolve) => {
+      const question = request.question
+      const clean = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim()
+      const customValue = "__custom__"
+      const doneValue = "__done__"
+      const items: DialogItem[] = question.options.map((option, index) => ({
+        label: `${index + 1}. ${clean(option.label)}`,
+        value: option.label,
+        description: option.description ? clean(option.description) : undefined,
+      }))
+      if (question.custom) items.push({ label: L("직접 입력", "Type an answer"), value: customValue })
+      if (question.multiple) items.push({ label: L("선택 완료", "Done"), value: doneValue })
+      const picked = new Set<string>()
+      let settled = false
+      const finish = (answer: string) => {
+        if (settled) return
+        settled = true
+        state.dialog = null
+        resolve(answer.trim() || L("응답 없음", "No response"))
+        schedule()
+      }
+      const openInput = () => {
+        const dialog = state.dialog
+        if (!dialog) return
+        dialog.input = {
+          value: "",
+          cursor: 0,
+          placeholder: question.multiple
+            ? L("쉼표로 구분해 입력", "Separate answers with commas")
+            : L("답변 입력", "Type an answer"),
+          onSubmit: finish,
+        }
+        schedule()
+      }
+      const title = `[${L("질문", "Question")} ${request.index + 1}/${request.total}]${
+        question.header ? ` ${clean(question.header)}` : ""
+      } · ${clean(question.question)}`
+      openDialog(
+        title,
+        items,
+        (item) => {
+          if (item.value === customValue) {
+            openInput()
+            return "keep"
+          }
+          if (question.multiple) {
+            if (item.value === doneValue) {
+              if (picked.size === 0) {
+                if (question.custom) {
+                  openInput()
+                  return "keep"
+                }
+                finish("")
+                return
+              }
+              finish([...picked].join(", "))
+              return
+            }
+            if (picked.has(item.value)) picked.delete(item.value)
+            else picked.add(item.value)
+            const dialog = state.dialog
+            if (dialog) {
+              dialog.items = dialog.items.map((entry) =>
+                entry.value === doneValue || entry.value === customValue
+                  ? entry
+                  : { ...entry, current: picked.has(entry.value) },
+              )
+            }
+            return "keep"
+          }
+          finish(item.value)
+        },
+        undefined,
+        () => finish(""),
+      )
+    })
+
   const approve = (request: ApprovalRequest): Promise<ApprovalDecision> =>
     new Promise((resolve) => {
       if (state.closed) {
@@ -1774,8 +1889,9 @@ export function createTui(
     const dialog = state.dialog
     if (!dialog) return
     const item = dialog.items[clamp(dialog.selected, 0, Math.max(0, dialog.items.length - 1))]
-    state.dialog = null
-    if (item) dialog.onSelect(item)
+    const keep = item ? dialog.onSelect(item) === "keep" : false
+    // 다중 선택·직접 입력은 대화상자를 유지하고, 다른 선택은 새 대화상자가 열리지 않았을 때만 닫는다.
+    if (!keep && state.dialog === dialog) state.dialog = null
     schedule()
   }
 
@@ -2209,7 +2325,8 @@ export function createTui(
     const query = before.slice(1).toLowerCase()
     // 접두사만 맞춘다. 부분 문자열까지 맞추면 `/ls` 같은 실제 명령이
     // `/skills` 로 바뀌어 Enter 가 가로채는 사고가 난다.
-    const items = paletteItems().filter((item) => item.name.startsWith(query)).slice(0, 6)
+    // `/`만 눌렀을 때도 전체 명령을 보여 주고, 화면 밖 항목은 ↑/↓로 스크롤해 고른다.
+    const items = paletteItems().filter((item) => item.name.startsWith(query))
     state.slash = items.length > 0 ? { query, selected: 0, items } : null
   }
 
@@ -2684,9 +2801,64 @@ export function createTui(
     }
   }
 
+  const handleDialogInputKey = (sequence: string): boolean => {
+    const dialog = state.dialog
+    const input = dialog?.input
+    if (!dialog || !input) return false
+    const set = (value: string, cursor: number) => {
+      input.value = value
+      input.cursor = Math.max(0, Math.min(cursor, value.length))
+      schedule()
+    }
+    const insert = (text: string) => {
+      set(input.value.slice(0, input.cursor) + text + input.value.slice(input.cursor), input.cursor + text.length)
+    }
+    if (sequence === "\r" || sequence === "\n") {
+      input.onSubmit(input.value)
+      return true
+    }
+    if (sequence === "\x1b") {
+      dialog.input = undefined
+      schedule()
+      return true
+    }
+    if (sequence === "\x7f" || sequence === "\x08") {
+      if (input.cursor > 0) set(input.value.slice(0, input.cursor - 1) + input.value.slice(input.cursor), input.cursor - 1)
+      return true
+    }
+    if (sequence === "\x1b[3~") {
+      if (input.cursor < input.value.length) set(input.value.slice(0, input.cursor) + input.value.slice(input.cursor + 1), input.cursor)
+      return true
+    }
+    if (sequence === "\x1b[D") {
+      set(input.value, input.cursor - 1)
+      return true
+    }
+    if (sequence === "\x1b[C") {
+      set(input.value, input.cursor + 1)
+      return true
+    }
+    if (sequence === "\x1b[H" || sequence === "\x1bOH" || sequence === "\x1b[1~") {
+      set(input.value, 0)
+      return true
+    }
+    if (sequence === "\x1b[F" || sequence === "\x1bOF" || sequence === "\x1b[4~") {
+      set(input.value, input.value.length)
+      return true
+    }
+    // 입력 중에는 선택지 단축키/이동을 글자로 취급하지 않도록 나머지 제어 시퀀스는 무시한다.
+    if (sequence === "\x1b[A" || sequence === "\x1b[B" || sequence === "\x1b[5~" || sequence === "\x1b[6~") return true
+    if (sequence.length === 1 && sequence >= " " && sequence !== "\x7f") {
+      insert(sequence)
+      return true
+    }
+    return true
+  }
+
   const handleDialogKey = (sequence: string) => {
     const dialog = state.dialog
     if (!dialog) return
+    if (dialog.input && handleDialogInputKey(sequence)) return
     // 승인 대화상자가 떠 있어도 Shift+Tab으로 자동 승인을 켜 대기 요청을 모두 허용할 수 있다.
     if (matchAction(keyFromSequence(sequence), keybinds, AUTO_APPROVE_ACTIONS) === "permission_mode_toggle") {
       toggleAutoApprove()
@@ -3048,6 +3220,10 @@ export function createTui(
     pasteBuffer = null
     discardPaste = false
     void plugins?.dispose?.()
+    // 질문·승인 대기 promise 가 종료를 막지 않게 대화상자 콜백을 먼저 정리한다.
+    const pendingDialog = state.dialog
+    state.dialog = null
+    pendingDialog?.onCancel?.()
     cancelApprovals()
     if (frame) clearTimeout(frame)
     if (pendingFlush) clearTimeout(pendingFlush)
@@ -3167,6 +3343,7 @@ export function createTui(
       schedule()
     },
     approve,
+    askQuestion,
     start(session: Session) {
       state.session = session
       // 이어가는 세션은 이전 대화를 먼저 채워 빈 화면에서 시작하지 않게 한다.
