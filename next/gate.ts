@@ -250,12 +250,14 @@ export function openGate(): Gate {
       "x-croak-client-version": GATE_CLIENT_VERSION,
     }
     mergePluginHeaders(values, headers)
+    const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined
+    const combined = timeout && signal ? AbortSignal.any([timeout, signal]) : (signal ?? timeout)
     const init: RequestInit & { tls?: { ca?: string } } = {
       method: "POST",
       headers: values,
       body: JSON.stringify(body),
       redirect: "error",
-      signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
+      ...(combined ? { signal: combined } : {}),
     }
     if (ca) init.tls = { ca }
     return await fetch(url, init as RequestInit)
@@ -272,7 +274,7 @@ export function openGate(): Gate {
         "x-croak-client-version": GATE_CLIENT_VERSION,
       },
       redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     }
     if (ca) init.tls = { ca }
     return await fetch(url, init as RequestInit)

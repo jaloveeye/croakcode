@@ -469,13 +469,15 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **877 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 응답·추론 스트림, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **883 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스크롤 중 미리보기 숨김·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
 | 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
 | 질문 대화상자 | **통과** (2026-12-09) | TUI에서 질문·선택지·직접 입력 줄 표시, Enter 선택과 직접 입력 제출, 세션 `askQuestion` 구조화 호출·대화 기록 `(나) [질문]`/`(사용자)` 테스트 |
 | 전체 명령 메뉴 | **통과** (2026-12-09) | `/` 입력 시 전체 명령 수와 스크롤 창 표시, ↑/↓로 화면 밖 `/permissions`까지 선택 테스트 |
 | 다음 행동 Tab 제안 | **통과** (2026-12-09) | MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 키워드 분류 테스트, TUI 입력창 `⇥` 제안 표시·Tab 수락·전송 시 제거, 세션 응답 후 `setSuggestion("create-mr")` 호출 테스트 |
+| 응답 루프/정지 감지 | **통과** (2026-12-09) | 같은 도구·인자 3회에서 doom loop 중단/허용 콜백, TUI 대화상자 `계속/중단`과 비대화형 중단, 스트림 idle 30ms 후 부분 답변 `(나)` 보존, compaction idle 예외(120ms 지연 후 정상 완료) 테스트 |
+| 스트림 idle/compaction/부분 답변 | **통과** (2026-12-09) | 전체 상한 0(없음) + idle 기본 120초, `CROAKCODE_STREAM_IDLE_TIMEOUT_MS`·`CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS`·`CROAKCODE_CHAT_TIMEOUT_MS` 경로, compaction 요청 idle 0, 타임아웃 시 부분 답변과 한국어 오류 메시지 확인 |
 | `bun run test` | **181 pass / 0 fail** (2026-12-09) | 기존 헤드리스 스모크 선행. 루트 통합/E2E와 릴리스 패키징/설치 |
 | `node --test tests/next-release.test.mjs` | **2 pass / 0 fail** (2026-12-07) | next tar.gz/zip·`SHA256SUMS`·manifest 생성, `install-next.sh` 설치/실행, 기존 `croakcode` 보존, 손상 아카이브 체크섬 거부, `package-release.py`가 `next`를 `bin/croakcode`+`config/`+product `croakcode` manifest로 패키징 |
 | `bun run package:release` + 임시 HOME `install.sh` | **통과** (2026-12-07) | linux-x64/arm64·darwin-x64/arm64·windows-x64 5개 아카이브·`SHA256SUMS`·product `croakcode` manifest 생성, 로컬 HTTPS 게이트에서 linux-x64 `install.sh` 설치 후 `--version`=`0.7.0`·`~/.croakcode` 설정 생성, 패키지된 설정으로 `debug config` 실행 |

@@ -345,6 +345,8 @@ export type SessionOptions = {
   modelTitle?: boolean
   /** 지정하면 라인 REPL 대신 전체화면 TUI로 출력/입력을 처리한다. */
   tui?: Tui
+  /** TUI/REPL처럼 사용자에게 물어볼 수 있는 세션인지. run/서버/ACP는 false다. */
+  interactive?: boolean
   /** 테스트용: question 도구의 사용자 입력을 주입할 수 있다. */
   ask?: Ask
   /** 전용 승인 UI. 없으면 기존 텍스트 질문으로 되돌아간다. */
@@ -3357,6 +3359,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         notices.length > 0 ? `\n\n[백그라운드 태스크 알림]\n${notices.join("\n")}` : ""
       const conversation = history.filter((message) => message.role !== "system")
       const before = conversation.length
+      const doomLoop = async (call: Call): Promise<"continue" | "stop"> => {
+        const action = permissionFor("doom_loop", {})
+        if (action === "allow") return "continue"
+        if (action === "deny" || !options.interactive) return "stop"
+        const answer = await askUser(
+          `같은 도구 호출이 3번 반복됐다: ${call.function.name}\n계속할까? (계속/중단)`,
+          {
+            question: `같은 도구 호출이 3번 반복됐다: ${call.function.name}. 계속할까?`,
+            header: "doom loop",
+            options: [{ label: "계속" }, { label: "중단" }],
+            multiple: false,
+            custom: false,
+          },
+          { index: 0, total: 1 },
+        )
+        return answer.trim() === "계속" || /^(y|yes|예|continue)$/i.test(answer.trim()) ? "continue" : "stop"
+      }
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
@@ -3378,6 +3397,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           // 이 세션은 게이트가 허가를 요구한다는 것을 확인했다. 이후 도구는 실행 전에 permit을 받는다.
           markPermitsRequired()
           emit(`(게이트) 실행 허가 없이 기록된 ${tool} 결과를 제거하고 다시 요청한다.`)
+        },
+        {
+          doomLoop,
+          compactionPending: autoCompactNeeded(),
         },
       )
       if (result.usage) {
@@ -3408,6 +3431,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       options.tui?.setTurnPreview?.(null)
       emitReasoning(result.reasoning, elapsed, finishedAt)
       emit(`(나) ${result.text}`)
+      // 최종 답을 이미 남겼으므로 이후 오류에서 미리보기를 다시 붙이지 않는다.
+      previewText = ""
       options.tui?.setSuggestion?.(suggestFollowUp(result.text))
       options.tui?.writeTurnTiming?.(elapsed, durations)
       succeeded = true
@@ -3436,8 +3461,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     } catch (error) {
       options.tui?.setTurnPreview?.(null)
       options.tui?.setSuggestion?.(null)
+      // 타임아웃·오류가 나도 이미 스트리밍된 부분 답변은 대화창에 남긴다.
+      if (previewText) emit(`(나) ${previewText}`)
       if (controller.signal.aborted) {
-        if (previewText) emit(`(나) ${previewText}`)
         emit("(중단됨)")
       } else {
         const reason = error instanceof SafeError ? error.code : ((error as { message?: string }).message ?? "오류")
@@ -4958,6 +4984,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         pluginContext(activeAgent),
         undefined,
         controller.signal,
+        undefined,
+        undefined,
+        undefined,
+        { compaction: true },
       )
       const summary = result.text.trim().slice(0, 8_000)
       if (!summary) {
@@ -5025,14 +5055,20 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const contextTokens = (usage: TokenUsage): number =>
     usage.input + usage.output + usage.reasoning + usage.cache.read + usage.cache.write
 
+  /** 다음 턴이 끝나면 자동 압축이 필요한 상태인지. 필요하면 idle halt를 미룬다. */
+  const autoCompactNeeded = (): boolean => {
+    if (!autoCompact || compactionRunning || !lastUsage) return false
+    const limit = contextLimit(activeModel)
+    if (!limit) return false
+    if (contextTokens(lastUsage) < Math.ceil(limit * autoCompactAt)) return false
+    return history.filter((message) => message.role === "user").length >= 3
+  }
+
   /** 마지막 턴 사용량이 설정 비율을 넘으면 자동으로 압축한다. */
   const maybeAutoCompact = async (): Promise<void> => {
-    if (!autoCompact || compactionRunning || !lastUsage) return
-    const limit = contextLimit(activeModel)
-    if (!limit) return
-    const used = contextTokens(lastUsage)
-    if (used < Math.ceil(limit * autoCompactAt)) return
-    if (history.filter((message) => message.role === "user").length < 3) return
+    if (!autoCompactNeeded()) return
+    const limit = contextLimit(activeModel)!
+    const used = contextTokens(lastUsage!)
     emit(`(자동 압축) 맥락 ${Math.round((used / limit) * 100)}% 사용 — 최근 두 턴을 남기고 요약한다`)
     await compactCommand("", true)
   }

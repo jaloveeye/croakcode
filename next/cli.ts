@@ -3423,6 +3423,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
     },
     input: process.stdin,
     output: process.stdout,
+    interactive: true,
   }
   if (!useTui) {
     const session = await startSession(common)

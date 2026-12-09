@@ -1978,6 +1978,7 @@ async function openWith(
     onFork?: (fork: LoadedHistory) => void
     onOpenSession?: (history: LoadedHistory) => void
     tui?: unknown
+    interactive?: boolean
   },
 ): Promise<Session> {
   const session = await startSession({
@@ -2002,6 +2003,7 @@ async function openWith(
     onFork: options.onFork,
     onOpenSession: options.onOpenSession,
     tui: options.tui as never,
+    interactive: options.interactive,
   })
   opened.push(session)
   return session
@@ -2897,6 +2899,77 @@ describe("config permission", () => {
     await session.handleLine("진행해")
     expect(kinds[0]).toBeNull()
     expect(kinds).toContain("create-mr")
+  })
+
+  test("스트림 idle 타임아웃이 나도 이미 받은 부분 답변을 남긴다", async () => {
+    const encoder = new TextEncoder()
+    const lines: string[] = []
+    const tui = {
+      writeLine: (line: string) => lines.push(`${line}\n`),
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+      setTurnPreview() {},
+      setSuggestion() {},
+    }
+    const gate = {
+      publicKey: generateKeyPairSync("ed25519").publicKey,
+      async post() {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "부분 답변" }, finish_reason: null }] })}\n\n`,
+                ),
+              )
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+    }
+    const previous = process.env.CROAKCODE_STREAM_IDLE_TIMEOUT_MS
+    process.env.CROAKCODE_STREAM_IDLE_TIMEOUT_MS = "30"
+    try {
+      const session = await openWith("partial-timeout", [], { gate, tui })
+      await session.handleLine("질문")
+    } finally {
+      if (previous === undefined) delete process.env.CROAKCODE_STREAM_IDLE_TIMEOUT_MS
+      else process.env.CROAKCODE_STREAM_IDLE_TIMEOUT_MS = previous
+    }
+    expect(lines.join("")).toContain("(나) 부분 답변")
+    expect(lines.join("")).toContain("30ms 동안 새 데이터를 보내지 않았습니다")
+  })
+
+  test("같은 도구 호출 3회는 TUI 대화상자로 계속 여부를 묻고 중단할 수 있다", async () => {
+    const lines: string[] = []
+    let asked: QuestionRequest | undefined
+    const tui = {
+      writeLine: (line: string) => lines.push(`${line}\n`),
+      setStatus() {},
+      setStatusProvider() {},
+      openViewer() {},
+      start() {},
+      close() {},
+      setTurnPreview() {},
+      setSuggestion() {},
+      askQuestion: async (request: QuestionRequest) => {
+        asked = request
+        return "중단"
+      },
+    }
+    const gate = scriptGate([], (_body, index) =>
+      index < 3 ? tool("read", { filePath: "a" }, "call_loop") : textEvents("계속했다"),
+    )
+    const session = await openWith("doom-loop", [], { gate, tui, interactive: true })
+    await session.handleLine("loop")
+    expect(asked?.question.header).toBe("doom loop")
+    expect(asked?.question.options.map((option) => option.label)).toEqual(["계속", "중단"])
+    expect(lines.join("")).toContain("(사용자) 중단")
+    expect(lines.join("")).toContain("같은 도구 호출이 3번 반복되어 턴을 중단했다")
   })
 
   test("이어가는 세션은 이전 대화를 TUI 로그 형식으로 돌려준다", async () => {

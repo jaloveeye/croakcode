@@ -1,6 +1,6 @@
 import type { TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
-import type { openGate } from "./gate"
+import { canonicalJson, type openGate } from "./gate"
 import { imageDataUrl, type ImageAttachment } from "./image"
 import {
   runChatHeaders,
@@ -63,10 +63,51 @@ export function gateModelID(value?: string): string {
   const prefix = "litellm-head/"
   return model.startsWith(prefix) ? model.slice(prefix.length) || DEFAULT_MODEL : model
 }
-const TIMEOUT_MS = 90_000
 const MAX_BUFFER_BYTES = 512 * 1024
 const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
+const DOOM_LOOP_THRESHOLD = 3
+
+/** 환경 변수 밀리초. 0은 "제한 없음"으로 쓸 수 있게 그대로 돌려준다. */
+function envMs(name: string, fallback: number): number {
+  const raw = Number(process.env[name])
+  return Number.isFinite(raw) && raw >= 0 ? raw : fallback
+}
+
+/** 정상 턴의 전체 상한. 기본은 두지 않고 스트림 idle로만 끊는다. 0이면 상한 없음. */
+export function chatTimeoutMs(): number {
+  return envMs("CROAKCODE_CHAT_TIMEOUT_MS", 0)
+}
+
+/** compaction 요청의 전체 상한. idle을 끄는 대신 넉넉한 전체 상한을 둔다. */
+export function compactionTimeoutMs(): number {
+  return envMs("CROAKCODE_COMPACTION_TIMEOUT_MS", 30 * 60_000)
+}
+
+/** 정상 턴의 스트림 idle 상한. 기본 120초. 0이면 끈다. */
+export function streamIdleTimeoutMs(): number {
+  return envMs("CROAKCODE_STREAM_IDLE_TIMEOUT_MS", 120_000)
+}
+
+/** compaction 요청의 스트림 idle 상한. 기본은 예외로 끈다. 0이면 끈다. */
+export function compactionIdleTimeoutMs(): number {
+  return envMs("CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS", 0)
+}
+
+export type ChatTurnOptions = {
+  /** 요청 전체 상한(ms). 0이면 상한 없음. */
+  timeoutMs?: number
+  /** 정상 턴의 스트림 idle 상한(ms). compaction 중에는 무시된다. */
+  idleTimeoutMs?: number
+  /** compaction 요청이면 idle guard를 기본적으로 끈다. */
+  compaction?: boolean
+  /** compaction 요청에만 적용할 idle 상한(ms). */
+  compactionIdleTimeoutMs?: number
+  /** 자동 압축이 필요한 턴이면 idle halt를 미룬다. */
+  compactionPending?: boolean
+  /** 같은 도구 호출이 3번 반복됐을 때 계속할지 결정한다. 없으면 중단한다. */
+  doomLoop?: (call: Call) => "continue" | "stop" | Promise<"continue" | "stop">
+}
 
 /** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
 export const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
@@ -272,7 +313,12 @@ function parseEvent(data: string, state: StreamState, onFirst?: () => void, onPr
   return false
 }
 
-async function readStream(response: Response, onFirst?: () => void, onProgress?: StreamProgress): Promise<StreamResult> {
+async function readStream(
+  response: Response,
+  onFirst?: () => void,
+  onProgress?: StreamProgress,
+  idleTimeoutMs = 0,
+): Promise<StreamResult> {
   if (!response.body) throw streamError("missing body")
 
   const reader = response.body.getReader()
@@ -290,6 +336,23 @@ async function readStream(response: Response, onFirst?: () => void, onProgress?:
   let total = 0
   let done = false
   let sawDone = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let idleTimedOut = false
+  const idleLabel = idleTimeoutMs >= 1000 ? `${Math.round(idleTimeoutMs / 1000)}초` : `${idleTimeoutMs}ms`
+  const idleMessage = `모델 응답 스트림이 ${idleLabel} 동안 새 데이터를 보내지 않았습니다.`
+  const armIdle = () => {
+    if (idleTimeoutMs <= 0) return
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true
+      void reader.cancel().catch(() => {})
+    }, idleTimeoutMs)
+  }
+  const clearIdle = () => {
+    if (!idleTimer) return
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
 
   const consume = (event: string): boolean => {
     const lines = event.split("\n")
@@ -307,7 +370,10 @@ async function readStream(response: Response, onFirst?: () => void, onProgress?:
 
   try {
     while (!done) {
+      armIdle()
       const { value, done: eof } = await reader.read()
+      clearIdle()
+      if (idleTimedOut) throw new Error(idleMessage)
       if (eof) break
       if (!value) continue
 
@@ -337,7 +403,14 @@ async function readStream(response: Response, onFirst?: () => void, onProgress?:
         if (consume(buffer)) sawDone = true
       }
     }
+  } catch (error) {
+    if (idleTimedOut) throw new Error(idleMessage)
+    if ((error as { name?: string })?.name === "TimeoutError") {
+      throw new Error("모델 응답 스트림이 전체 요청 제한 시간을 넘었습니다.")
+    }
+    throw error
   } finally {
+    clearIdle()
     try {
       await reader.cancel()
     } catch {
@@ -382,6 +455,10 @@ export async function completion(
     messageID?: string
     /** 응답 최대 토큰. MCP sampling 처럼 서버가 한도를 지정할 때 쓴다. */
     maxTokens?: number
+    /** 요청 전체 상한(ms). 0이면 상한 없음. */
+    timeoutMs?: number
+    /** 스트림 idle 상한(ms). 0이면 끈다. */
+    idleTimeoutMs?: number
   },
 ): Promise<{ text: string; reasoning: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
@@ -427,12 +504,16 @@ export async function completion(
     body.tools = requestTools
   }
 
+  const totalTimeoutMs = options?.timeoutMs ?? 30 * 60_000
   let response: Response
   try {
-    response = await gate.post("/v1/chat/completions", body, ids, TIMEOUT_MS, pluginHeaders, options?.signal)
+    response = await gate.post("/v1/chat/completions", body, ids, totalTimeoutMs, pluginHeaders, options?.signal)
   } catch (error) {
     const status = (error as { status?: unknown }).status
     if (typeof status === "number") throw httpError(status)
+    if ((error as { name?: string })?.name === "TimeoutError" && totalTimeoutMs > 0) {
+      throw new Error(`모델 응답 대기 시간이 ${Math.round(totalTimeoutMs / 1000)}초를 넘었습니다.`)
+    }
     throw new Error("chat request failed")
   }
 
@@ -441,7 +522,15 @@ export async function completion(
     throw httpError(response.status, detail)
   }
 
-  const result = await readStream(response, options?.onFirst, options?.onProgress)
+  let result: StreamResult
+  try {
+    result = await readStream(response, options?.onFirst, options?.onProgress, options?.idleTimeoutMs ?? 0)
+  } catch (error) {
+    if ((error as { name?: string })?.name === "TimeoutError" && totalTimeoutMs > 0) {
+      throw new Error(`모델 응답이 ${Math.round(totalTimeoutMs / 1000)}초 안에 끝나지 않았습니다.`)
+    }
+    throw error
+  }
 
   const allowed = new Set(
     (requestTools as Array<{ function?: { name?: unknown } }>)
@@ -489,10 +578,41 @@ export async function chatTurn(
   onPhase?: (phase: TurnPhase, detail?: string) => void,
   onPreview?: (preview: { text: string; reasoning: string }) => void,
   onRecover?: (tool: string) => void,
+  turnOptions?: ChatTurnOptions,
 ): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null; repairedTool?: string }> {
   const history = [...messages]
   let reasoningText = ""
   let repairedTool: string | undefined
+  const totalTimeoutMs =
+    turnOptions?.timeoutMs ?? (turnOptions?.compaction ? compactionTimeoutMs() : chatTimeoutMs())
+  const idleTimeoutMs = turnOptions?.compaction
+    ? (turnOptions.compactionIdleTimeoutMs ?? compactionIdleTimeoutMs())
+    : turnOptions?.compactionPending
+      ? 0
+      : (turnOptions?.idleTimeoutMs ?? streamIdleTimeoutMs())
+  const recentCalls: string[] = []
+  const approvedDoomLoops = new Set<string>()
+  const callSignature = (call: Call): string => {
+    let args = call.function.arguments
+    try {
+      args = canonicalJson(JSON.parse(args))
+    } catch {
+      // 모델이 깨진 JSON을 보내면 문자열 그대로 비교한다.
+    }
+    return `${call.function.name}\u0000${args}`
+  }
+  const checkDoomLoop = async (call: Call) => {
+    const signature = callSignature(call)
+    recentCalls.push(signature)
+    if (recentCalls.length > DOOM_LOOP_THRESHOLD) recentCalls.shift()
+    if (recentCalls.length !== DOOM_LOOP_THRESHOLD || !recentCalls.every((item) => item === signature)) return
+    if (approvedDoomLoops.has(signature)) return
+    const decision = turnOptions?.doomLoop ? await turnOptions.doomLoop(call) : "stop"
+    if (decision === "stop") {
+      throw new Error(`같은 도구 호출이 ${DOOM_LOOP_THRESHOLD}번 반복되어 턴을 중단했다: ${call.function.name}`)
+    }
+    approvedDoomLoops.add(signature)
+  }
   const unpermittedTool = (error: unknown): string | null => {
     if (!(error instanceof ChatHttpError) || error.status !== 403 || !error.detail.includes("unpermitted_tool")) return null
     const match =
@@ -601,6 +721,8 @@ export async function chatTurn(
           } : undefined,
           signal,
           messageID,
+          timeoutMs: totalTimeoutMs,
+          idleTimeoutMs,
         })
         break
       } catch (error) {
@@ -661,6 +783,8 @@ export async function chatTurn(
     if (result.calls.length === 0) {
       return { text: result.text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
     }
+    // 같은 도구·같은 인자가 임계값만큼 연속되면 실행 전에 멈추거나 사용자에게 확인한다.
+    for (const call of result.calls) await checkDoomLoop(call)
     const parallelCalls =
       parallel && result.calls.length > 1 && result.calls.every((call) => parallel(call))
         ? result.calls

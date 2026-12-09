@@ -175,3 +175,202 @@ test("게이트가 허가 없는 도구 결과를 거부하면 미실행 표식�
   const retried = bodies[1]?.messages.find((message) => message.role === "tool")
   expect(retried?.content).toBe("[croak] 이 도구 호출은 실행되지 않았다.")
 })
+
+function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: string }>): Response {
+  const encoder = new TextEncoder()
+  const body = events
+    .map((event) => {
+      const delta = event.tool
+        ? {
+            tool_calls: [{
+              index: 0,
+              id: "call_loop",
+              type: "function",
+              function: { name: "read", arguments: "{\"filePath\":\"a\"}" },
+            }],
+          }
+        : event.content
+          ? { content: event.content }
+          : {}
+      return `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: event.finish ?? null }] })}\n\n`
+    })
+    .join("")
+  return new Response(`${body}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
+}
+
+test("같은 도구 호출이 3번 반복되면 실행 전에 중단한다", async () => {
+  let posted = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      posted += 1
+      return sseResponse([{ tool: true }, { finish: "tool_calls" }])
+    },
+  }
+  let executed = 0
+  const asked: string[] = []
+  await expect(
+    chatTurn(
+      gate,
+      { sid: "s", rid: "r" },
+      [{ role: "user", content: "loop" }],
+      [{ type: "function", function: { name: "read" } }],
+      async () => {
+        executed += 1
+        return "ok"
+      },
+      5,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        doomLoop: (call) => {
+          asked.push(call.function.name)
+          return "stop"
+        },
+      },
+    ),
+  ).rejects.toThrow("같은 도구 호출이 3번 반복")
+  expect(posted).toBe(3)
+  expect(executed).toBe(2)
+  expect(asked).toEqual(["read"])
+})
+
+test("doom loop를 허용하면 같은 호출을 계속하고 한 번만 묻는다", async () => {
+  let posted = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      posted += 1
+      if (posted <= 3) return sseResponse([{ tool: true }, { finish: "tool_calls" }])
+      return sseResponse([{ content: "끝" }, { finish: "stop" }])
+    },
+  }
+  let executed = 0
+  let asked = 0
+  const turn = await chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [{ role: "user", content: "loop" }],
+    [{ type: "function", function: { name: "read" } }],
+    async () => {
+      executed += 1
+      return "ok"
+    },
+    5,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      doomLoop: () => {
+        asked += 1
+        return "continue"
+      },
+    },
+  )
+  expect(turn.text).toBe("끝")
+  expect(executed).toBe(3)
+  expect(asked).toBe(1)
+})
+
+test("스트림이 조용해지면 idle 제한으로 중단하고 부분 답변을 남긴다", async () => {
+  const encoder = new TextEncoder()
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "부분" }, finish_reason: null }] })}\n\n`,
+              ),
+            )
+            // 끝내지 않아 idle 제한이 걸리게 한다.
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  }
+  let preview = ""
+  await expect(
+    chatTurn(
+      gate,
+      { sid: "s", rid: "r" },
+      [{ role: "user", content: "hi" }],
+      [],
+      async () => "",
+      1,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (value) => {
+        preview = value.text
+      },
+      undefined,
+      { idleTimeoutMs: 50, timeoutMs: 0 },
+    ),
+  ).rejects.toThrow("새 데이터를 보내지 않았습니다")
+  expect(preview).toBe("부분")
+})
+
+test("compaction 중에는 idle 제한을 적용하지 않는다", async () => {
+  const encoder = new TextEncoder()
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "부분" }, finish_reason: null }] })}\n\n`,
+              ),
+            )
+            await Bun.sleep(120)
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "완료" }, finish_reason: "stop" }] })}\n\n` +
+                  "data: [DONE]\n\n",
+              ),
+            )
+            controller.close()
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  }
+  const turn = await chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [{ role: "user", content: "compact" }],
+    [],
+    async () => "",
+    1,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { compaction: true, idleTimeoutMs: 50, timeoutMs: 0 },
+  )
+  expect(turn.text).toBe("부분완료")
+})

@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.5")
+    expect(frame).toContain("CroakCode 0.7.6")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
