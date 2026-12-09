@@ -181,6 +181,12 @@ def main():
         check("빈 홈에서 스크롤 위치가 표시되지 않는다", "새 메시지" not in default.screen() and "최신에서" not in default.screen())
         default.send("/quit\r")
         default.wait_exit()
+        default.read(0.3)
+        check(
+            "종료 시 resume 명령 안내",
+            re.search(r"세션을 다시 열려면: croakcode resume --session ses_[0-9a-z-]+", strip(default.buf)) is not None,
+            default.buf[-300:],
+        )
 
         print("[1] 두 TUI 세션 시작")
         alpha = Session(bin_path, env, "alpha", work)
@@ -196,7 +202,7 @@ def main():
         beta.read(0.5)
         screen_beta = beta.screen()
         check("beta /status에서 연결된 세션 수 확인", "연결된 세션  2" in screen_beta, screen_beta[-1200:])
-        check("/status 버전과 승인 정책", "버전  0.7.1" in screen_beta and "승인  정책에 따라 요청" in screen_beta)
+        check("/status 버전과 승인 정책", "버전  0.7.2" in screen_beta and "승인  정책에 따라 요청" in screen_beta)
         beta.send("q")
         beta.read(0.3)
         check("입력창 배경색 적용", "\x1b[48;5;235m" in beta.buf)
@@ -210,7 +216,7 @@ def main():
         check("사이드바 모델 섹션", "Model" in side, side[-300:])
         check("사이드바 문맥 섹션", "CONTEXT" in side and "0 tokens" in side and "0% used" in side, side[-300:])
         check("사이드바 LSP 섹션", "LSP" in side and "LSPs will activate" in side, side[-300:])
-        check("사이드바 하단 버전", "CroakCode 0.7.1" in side, side[-300:])
+        check("사이드바 하단 버전", "CroakCode 0.7.2" in side, side[-300:])
         check("사이드바 닫기 힌트", "ctrl+b 닫기" in side, side[-300:])
         alpha.send("\x02")
         time.sleep(0.3)

@@ -2026,6 +2026,21 @@ exit 1
     expect(bad.stderr).toContain("알 수 없는 에이전트 역할")
   })
 
+  test("session 종료 시 다시 열 수 있는 명령을 남긴다", async () => {
+    const workspace = makeWorkspace()
+    const result = await runCli(workspace, ["session", "--no-tui"], { input: "/quit\n" })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toMatch(/세션을 다시 열려면: croakcode resume --session ses_[0-9a-z-]+/)
+  })
+
+  test("resume 종료 시 같은 세션 id로 다시 여는 명령을 남긴다", async () => {
+    const workspace = makeWorkspace()
+    const id = seedHistory(workspace)
+    const result = await runCli(workspace, ["resume", "--session", id, "--no-tui"], { input: "/quit\n" })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain(`세션을 다시 열려면: croakcode resume --session ${id}`)
+  })
+
   test("resume --agent 는 역할을 저장하고 다음 재개에 이어간다", async () => {
     const workspace = makeWorkspace()
     const id = seedHistory(workspace)

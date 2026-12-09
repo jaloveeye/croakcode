@@ -3390,6 +3390,13 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
   let switched: string | null = null
   let forked: LoadedHistory | null = null
   let openedHistory: LoadedHistory | null = null
+  const finish = (outcome: LaunchOutcome | null): LaunchOutcome | null => {
+    // 세션을 이어서 열 수 있게 종료 직후 복사할 수 있는 명령을 남긴다.
+    if (!outcome && options.snapshotID) {
+      process.stdout.write(`\n세션을 다시 열려면: croakcode resume --session ${options.snapshotID}\n`)
+    }
+    return outcome
+  }
   const useTui = options.forceTui || (!options.forceNoTui && Boolean(process.stdin.isTTY && process.stdout.isTTY))
   const common = {
     name: options.name,
@@ -3432,7 +3439,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
       process.off("SIGINT", shutdown)
       process.off("SIGTERM", shutdown)
     }
-    return openedHistory ? { open: openedHistory } : forked ? { fork: forked } : switched ? { project: switched } : null
+    return finish(openedHistory ? { open: openedHistory } : forked ? { fork: forked } : switched ? { project: switched } : null)
   }
 
   const pluginNotices: string[] = []
@@ -3478,7 +3485,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
     process.off("SIGTERM", shutdown)
     tui.close()
   }
-  return openedHistory ? { open: openedHistory } : forked ? { fork: forked } : switched ? { project: switched } : null
+  return finish(openedHistory ? { open: openedHistory } : forked ? { fork: forked } : switched ? { project: switched } : null)
 }
 
 /**
