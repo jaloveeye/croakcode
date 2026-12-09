@@ -489,6 +489,9 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | `bun run package:next` + 임시 HOME `install-next.sh` | **통과** (2026-12-07) | linux-x64/arm64·darwin-x64/arm64·windows-x64 5개 아카이브·`SHA256SUMS`·manifest 생성, 실제 linux-x64 `croakcode-next` 설치·`--version` 실행, 기존 `~/.local/bin/croakcode` 유지, windows zip은 설치 스크립트가 거부 |
 | `v0.7.6` 태그 릴리스 | **통과** (2026-12-09) | `release` run 48229418581 성공, 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json` 7개, 게시본 linux-x64 `sha256sum -c` OK·`--version`=`0.7.6`, manifest `latest 0.7.6`·`minimum 0.7.0`, GitHub latest·비prerelease |
 | v0.7.6 linux-x64 게시본 로컬 설치 | **통과** (2026-12-09) | 기존 설치본을 `croakcode.bak-20261209-133556`로 백업하고 GitHub Release linux-x64 자산으로 교체, `--version`=`0.7.6` |
+| `v0.7.10` 태그 릴리스 | **통과** (2026-12-09) | `release` run 48240966185 성공, 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json` 7개, 게시본 linux-x64 `sha256sum -c` OK·`--version`=`0.7.10`, manifest `latest 0.7.10`·`minimum 0.7.0`, GitHub latest·비prerelease |
+| v0.7.10 linux-x64 게시본 로컬 설치 | **통과** (2026-12-09) | 기존 설치본을 `croakcode.bak-20261209-150734`로 백업하고 GitHub Release linux-x64 자산으로 교체, `--version`=`0.7.10` |
+| 게이트 `/download` v0.7.10 게시 | **통과** (2026-12-09) | `upload-release.sh`로 게시, manifest `latest 0.7.10`/`minimum 0.7.0`, `/download/` 버전 0.7.10, 임시 HOME 0.7.9 설치본에서 `upgrade` 후 `0.7.10` 확인 |
 | `v0.7.9` 태그 릴리스 | **통과** (2026-12-09) | `release` run 48238299333 성공, 게시 자산 5개 아카이브+`SHA256SUMS`+`manifest.json` 7개, 게시본 linux-x64 `sha256sum -c` OK·`--version`=`0.7.9`, manifest `latest 0.7.9`·`minimum 0.7.0`, GitHub latest·비prerelease |
 | v0.7.9 linux-x64 게시본 로컬 설치 | **통과** (2026-12-09) | 기존 설치본을 `croakcode.bak-20261209-144740`로 백업하고 GitHub Release linux-x64 자산으로 교체, `--version`=`0.7.9` |
 | 게이트 `/download` v0.7.9 게시 | **통과** (2026-12-09) | `upload-release.sh`로 게시, manifest `latest 0.7.9`/`minimum 0.7.0`, `/download/` 버전 0.7.9, 임시 HOME 0.7.8 설치본에서 `upgrade` 후 `0.7.9` 확인 |
