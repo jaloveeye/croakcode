@@ -1166,7 +1166,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("MODIFIED FILES")
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
-    expect(frame).toContain("CroakCode 0.7.11")
+    expect(frame).toContain("CroakCode 0.7.12")
     expect(frame).toContain("ctrl+b 닫기")
     expect(frame).toContain("│")
   })
@@ -1437,6 +1437,22 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     expect(open.frame()).toContain("line 13")
     expect(open.frame()).not.toContain("new line")
+  })
+
+  test("스트리밍 중 입력해도 전체 화면을 다시 그리지 않는다", async () => {
+    open = harness({ width: 80, height: 24 })
+    open.tui.setStatus({ activity: "busy", phase: "responding" })
+    open.tui.setTurnPreview?.({ text: "stream before", reasoning: "" })
+    await sleep(40)
+    const before = open.screen().length
+
+    open.send("a")
+    open.tui.setTurnPreview?.({ text: "stream before\nstream after", reasoning: "" })
+    await sleep(50)
+    const output = open.screen().slice(before)
+    expect(output).not.toContain("\x1b[2J")
+    expect(open.frame()).toContain("stream after")
+    expect(open.frame().split("\n").some((row) => row.includes("┃ a"))).toBe(true)
   })
 
   test("스트리밍 중 위로 스크롤해도 현재 답변이 보이고 새 조각에 앵커가 밀리지 않는다", async () => {

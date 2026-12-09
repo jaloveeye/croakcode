@@ -1311,7 +1311,14 @@ export function createTui(
         body += `${ESC}${meta.row};1H${CLEAR_LINE}${meta.content}`
         lastMetaRow = meta.content
       }
+      // 로그와 입력이 같은 프레임에 갱신될 때 전체 화면을 다시 그리지 않도록
+      // 입력 행도 이 부분 갱신 안에서 함께 쓴다.
+      if (line.stamp !== lastInputRow) {
+        body += line.contents.map((content, index) => `${ESC}${line.first + index};1H${CLEAR_LINE}${content}`).join("")
+        lastInputRow = line.stamp
+      }
       const hint = visibleRows[height - 1] ?? ""
+      setCursor(true)
       write(`${SYNC_ON}${body}${ESC}${height};1H${CLEAR_LINE}${hint}${ESC}${line.row};${line.col}H${SYNC_OFF}`)
       return
     }
@@ -1353,7 +1360,7 @@ export function createTui(
       pendingInputOnly = false
       pendingLogOnly = false
       pendingFull = false
-      if (full || (logOnly && inputOnly)) draw()
+      if (full) draw()
       else if (logOnly) draw({ logOnly: true })
       else if (statusOnly) draw({ statusOnly: true })
       else if (inputOnly) draw({ inputOnly: true })

@@ -469,7 +469,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 
 | 명령 | 결과 | 범위 |
 |---|---|---|
-| `bun test ./next` | **898 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, run JSON 이벤트, usage/cache 계산, 스트림 상한, 허가 복구 알림 억제, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
+| `bun test ./next` | **899 pass / 0 fail** (2026-12-09) | 48개 파일 전체. 세션/run CLI 표면, run JSON 이벤트, usage/cache 계산, 스트림 상한, 허가 복구 알림 억제, 스트리밍 중 입력 깜빡임 방지, 좁은 화면 표 접기, 스트리밍 중 스크롤 앵커, 응답·추론 스트림, doom loop·스트림 idle/compaction 예외·부분 답변 보존, 403 permit 자동 복구, 순차 도구 실행 단계, 모델별 variant 설정과 지원하지 않는 값의 기본값 대체, TUI 질문 대화상자·전체 명령 메뉴·다음 행동 Tab 제안, 진행 줄과 메타의 시간 일치·탭 제목·홈 스크롤·스트리밍 중 스크롤 앵커 유지·단계별 TUI/attach 진행·`/status`·종료 resume 안내·resume 이전 대화 복원·긴 프롬프트 입력의 회귀 검사 포함 |
 | `python3 next/e2e-tui.py` | **42개 검사 통과** (2026-12-09) | 새로 컴파일한 Linux 바이너리로 무인자 홈·빈 홈 스크롤·탭 제목·`/status`·종료 resume 안내·두 로컬 세션·이미지·원격 attach를 실제 PTY에서 검사 |
 | 세션 종료 resume 안내 | **통과** (2026-12-09) | `session --no-tui`·`resume --session <id>` 종료 시 `croakcode resume --session <id>` 출력, TUI `/quit` PTY E2E에서 같은 안내 확인 |
 | 403 `unpermitted_tool` 복구 | **통과** (2026-12-09) | 이력의 `websearch` 결과를 `[croak] 이 도구 호출은 실행되지 않았다.`로 바꿔 재요청, `onRecover("websearch")`·`repairedTool`·수정 이력 저장 경로 테스트 |
@@ -478,6 +478,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | 다음 행동 Tab 제안 | **통과** (2026-12-09) | MR·테스트·커밋·빌드·배포·리뷰·문서·질문·다음 단계 키워드 분류 테스트, TUI 입력창 `⇥` 제안 표시·Tab 수락·전송 시 제거, 세션 응답 후 `setSuggestion("create-mr")` 호출 테스트 |
 | 응답 루프/정지 감지 | **통과** (2026-12-09) | 같은 도구·인자 3회에서 doom loop 중단/허용 콜백, TUI 대화상자 `계속/중단`과 비대화형 중단, 스트림 idle 30ms 후 부분 답변 `(나)` 보존, compaction idle 예외(120ms 지연 후 정상 완료) 테스트 |
 | 스트림 idle/compaction/부분 답변 | **통과** (2026-12-09) | 전체 상한 0(없음) + idle 기본 120초, `CROAKCODE_STREAM_IDLE_TIMEOUT_MS`·`CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS`·`CROAKCODE_CHAT_TIMEOUT_MS` 경로, compaction 요청 idle 0, 타임아웃 시 부분 답변과 한국어 오류 메시지 확인 |
+| 스트리밍 중 입력 깜빡임 | **통과** (2026-12-09) | 스트리밍 미리보기와 입력을 같은 프레임에 갱신할 때 `ESC[2J` 전체 지우기가 없고 입력·미리보기가 함께 보이는지 테스트 |
 | 허가 복구 알림 억제 | **통과** (2026-12-09) | 기본 숨김과 `CROAKCODE_PERMIT_RECOVERY_NOTICE=1` 표시, 403 복구 자체와 이력 저장은 유지되는지 테스트 |
 | usage/cache·스트림 상한 | **통과** (2026-12-09) | OpenAI usage(cached_tokens·reasoning), Anthropic input/cache read/write 정규화, usage-only finish 이후 청크 허용, `/context` 7,624/캐시 중복 없음, `CROAKCODE_MAX_STREAM_BYTES` 50B 제한·0 비활성 테스트. 실제 게이트 응답 input 7,622/cache read 7,424/output 2 확인 |
 | run JSON 이벤트/종료 코드 | **통과** (2026-12-09) | `--format json`에서 `session`·`phase`·`message`·`text`·`tool_use`·`tool_result`·`done` 줄 단위 이벤트와 timestamp/sessionID, `final-json` 최종 객체, 사용법 오류 exit 2 확인 |
