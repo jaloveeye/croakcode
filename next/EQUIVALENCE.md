@@ -534,6 +534,65 @@ croakcode의 첫 두 `write`는 `report/index.html`을 대상으로 호출했으
 | 세션 종료·재열기 뒤 | 같은 최종 답변이 화면에 복원됨 | 같은 최종 답변이 화면에 복원됨 |
 | 완료 첫 관측 | 약 7.2초, 도구 3라운드·3회 | 약 11.9초, 도구 2라운드·2회 |
 
+### WSL 리포트 재실측: 403 수정 빌드 (2026-12-10, 단일 실행)
+
+`1d58666`에서 만든 `0.7.19-dev.1d5866697630`을 위 1차 재현과 같은 조건(`drs-vision` `000e320d92e3`, `dev-main`, `high`, croak 게이트, 같은 셸 allowlist, 격리 XDG·작업 디렉터리)에서 한 번 실행했다. 목적은 미실행 표식·큰 파일 페이지 읽기·라운드 한도 수정이 1차 재현의 게이트 `403` 실패를 없애는지 확인하는 것이다.
+
+| 항목 | 1차 재현(수정 전) | 재실측(`0.7.19-dev.1d5866697630`) |
+|---|---|---|
+| 게이트 403 | 마지막 모델 요청이 `403 unpermitted_tool`로 실패 | **0회**. 403으로 턴이 끊기지 않음 |
+| 턴 종료 | 11분 53초에 403 실패 | 관측 **720초** 시점에도 29라운드 진행 중("도구 호출 작성 중"). 최종 답변 없음 |
+| 도구 사용 | 29라운드·88회 | 29라운드·112회 (read 92, grep 6, write 6, shell 4, glob 2, repo_overview 1, todowrite 1) |
+| 미실행 표식 | 9회(셸 7, 쓰기 2) | 8회: write 5회 `상위 디렉터리를 찾을 수 없다`, shell 3회 `설정 권한이 shell 도구를 금지한다` |
+| 토큰(29개 응답 합) | - | input 1,384,182 / output 64,618 / reasoning 12,312 |
+| 산출물 | `web/public/report.html` 등(기존 디렉터리) | **`docs/project-analysis-report.md`(17,502 B)만**. 로컬 웹 리포트/HTML 없음 |
+
+결과: 403 되풀이는 사라졌고 모델은 미실행 이유를 로컬 기록에 남긴 채 계속 진행했다. 그러나 "로컬 웹 리포트"는 여전히 완성되지 않았다. 이번 실패 원인은 루프가 아니라 도구 계약이다. 모델은 `web/public/report/` 하위 디렉터리에 쓰려 했지만 `write`는 상위 디렉터리를 만들지 않고(`next/fsafe.ts`의 `realpathSync(dirname)` 실패 시 `write_failed`), harness allowlist는 `mkdir -p report`·`mkdir -p reports`만 허용했으며 모델은 `mkdir`을 호출하지 않았다. 이후 `docs/`에 분석 마크다운만 남기고 웹 파일 쓰기를 반복하다 관측 한도에 걸렸다. 같은 요구를 OpenCode는 `bash`/`write`로 디렉터리를 만들어 `report/*`를 생성했다.
+
+한계: 두 실행 모두 720초 관측 한도로 끝난 단일 실행이라 "정상 종료 실패"로 단정할 수 없고, 라운드 한도(32) 정리 경로는 이 실행에서 발동하지 않았다. OpenCode 기준선은 동일 harness의 기존 기록(41라운드·97회, `report/*` 생성, 정상 종료 없음)을 사용했다. 현재 활성 `~/.config/opencode/opencode.jsonc`에 `litellm-head` 공급자가 없어 OpenCode를 같은 조건으로 다시 실행하려면 공급자 설정 복원이 필요하다.
+
+### write 상위 디렉터리 생성 수정 후 재실측 (2026-12-10, 단일 실행)
+
+`next/fsafe.ts`에서 `write`가 cwd 안의 빠진 상위 디렉터리를 만들도록 고친 트리를 `0.7.19-dev.f1d586669763`으로 빌드해, 위 재실측과 같은 조건에서 한 번 더 실행했다. 403 수정만 있던 앞 실행과 비교한다.
+
+| 항목 | 403 수정만 | write 상위 디렉터리 수정 |
+|---|---|---|
+| 종료 | 720초 관측 한도, 29라운드 진행 중, 최종 답변 없음 | 약 703초, **32라운드 한도 도달 뒤 강제 정리 답변**(자연 종료 아님, `stored`) |
+| 미실행 | 8회(write 5·shell 3) | 8회(모두 shell, 설정 권한) |
+| 로컬 웹 리포트 | 없음(`docs/*.md`만) | **`reports/index.html`(685줄, 58,682 B)** — `write`가 `reports/`를 만들고 단일 HTML 생성 |
+| 최종 답변 | 없음 | 2,004자. "도구 실행 한도에 도달했습니다 (32라운드)"로 시작하는 강제 요약 |
+| 도구 | 29라운드·112회 | 32라운드·88회 (read 48, grep 14, shell 14, glob 7, write 2, edit 1, apply_patch 1, repo_overview 1) |
+| 브라우저 검증 | - | 별도 Chromium: HTTP 200, 제목·본문 렌더링, 스크립트/리소스 오류 없음, 외부 자산 0 |
+| 토큰 합 | in 1,384,182 / out 64,618 | in 1,754,433 / out 61,187 |
+
+`write` 호출 기록은 `파일을 썼다: reports/index.html (59583 bytes)`로 성공했고 `mkdir` 셸은 쓰지 않았다. 즉 상위 디렉터리 생성은 `write` 수정이 담당했다. 셸 8회 미실행은 모두 allowlist 밖 명령(`python3 --version`, `node --version`, `git -n 300 log`, `python3 -m pytest`, `sed` 등)이라 모델은 서버 실행·테스트 검증을 직접 하지 못했고, 최종 답변과 리포트가 이를 밝힌다. HTML 렌더링은 별도 Chromium 검사로 확인했다. [파일 경계](fsafe.ts)
+
+**한도 도달은 자연 완료가 아니다.** 최종 답변은 `도구 실행 한도에 도달했습니다 (32라운드)`로 시작하는 강제 요약이다. 라운드 분포를 보면 R1–R25가 분석(read/grep/glob)이고 첫 쓰기는 R26이었다. R29 `edit`과 R30 `apply_patch`는 `파일이 너무 크다`(16 KiB 읽기 상한)로 실패해 R32에서 58 KB 파일을 통째로 다시 썼다. 즉 예산의 대부분을 분석이 쓰고, 큰 파일 편집 불가와 셸 allowlist 차단이 남은 라운드를 소모했다. 산출물은 나왔지만 여유 있는 완료가 아니므로 예산·큰 파일 편집·셸 허용이 다음 과제다.
+
+한계: 단일 실행이고 모델이 32라운드 한도에 닿아 강제 정리로 끝났으므로 여유 있는 정상 종료가 아니다. 셸 allowlist 확대(테스트·서버 실행), 큰 파일 편집(16 KiB 상한), argv 형태 오류 전달은 남은 과제다. OpenCode 기준선은 위 재실측과 같은 이유로 다시 실행하지 않았다.
+
+### 큰 파일 처리: next·OpenCode·DSH 비교와 상한 분리 (2026-12-10)
+
+32라운드 한도에 닿은 직접 원인은 큰 파일 편집이었다. R29 `edit`·R30 `apply_patch`가 `파일이 너무 크다`(16 KiB 읽기 상한)로 실패해 R32에서 58 KB 파일을 통째로 다시 썼다. 세 구현을 소스로 비교했다.
+
+| 항목 | croakcode `next` (수정 전) | OpenCode (upstream) | DSH (deepseek-harness) |
+|---|---|---|---|
+| read 출력 | 16 KiB/페이지 | 50 KiB/페이지, 2000줄, 2000자/줄 | 50 KiB/페이지, 2000줄, >10 MiB 스트리밍 |
+| write | 64 KiB | 사실상 무제한, `writeWithDirs` | 메시지 한도(≈64 MiB), `mkdir recursive` |
+| edit | read 16 KiB 상한에 묶여 16 KiB 초과 편집 불가 | 파일 전체 읽기(무제한), 퍼지 replacer 폴백 | `fits`(메시지 한도)까지 전체 읽기, 리터럴 일치 |
+| apply_patch | read 16 KiB 상한 공유 | 전체 파일 | fs-patch, 메시지 한도 |
+| 상위 디렉터리 | write가 생성(직전 수정) | `writeWithDirs` | `mkdir recursive` |
+
+핵심 차이는 "read 표시 상한"과 "편집을 위해 파일을 통째로 읽는 상한"을 같은 상수로 둔 것이다. OpenCode와 DSH는 둘을 분리한다. `next`도 분리했다 (`next/fsafe.ts`).
+
+- `MAX_READ_BYTES` = 50 KiB — read 표시 한도 (OpenCode·DSH와 동일)
+- `MAX_EDIT_BYTES` = 2 MiB — `edit`·`apply_patch`가 통째로 읽는 상한
+- `MAX_WRITE_BYTES` = 2 MiB — write 허용량 (64 KiB에서 상향)
+- 각각 `CROAKCODE_MAX_READ_BYTES`·`CROAKCODE_MAX_EDIT_BYTES`·`CROAKCODE_MAX_WRITE_BYTES` 환경 변수로 조정
+- snapshot undo 보관 상한은 64 KiB로 분리 유지. `applyPatch`·`edit`의 파일 로드는 `readFileForEdit` 사용 (`next/patch.ts`, `next/session.ts`, `next/snapshot.ts`)
+
+검증: `bun test ./next` **939 pass / 0 fail**, 빌드 통과. >50 KiB 파일 write→edit 왕복(단위·세션 테스트), 50 KiB 페이지 분할, 2 MiB 초과 거부, 편집 상한 초과 메시지 테스트를 추가·갱신했다. **실제 모델 리포트 재실행은 게이트 접근 토큰 만료(`croak login required: access token expired`)로 막혀 미완료**다 — 재로그인 후 재측정이 필요하다.
+
 ## 로컬 상태 확인 경로의 이전판 비교 (2026-12-09 기준)
 
 비교 기준은 이전 croakcode 작업 트리 `327367d` 및 제품 설정과 현재 `next/` 작업 트리다. 입력부터 모델 요청·탐색·도구 실행·응답 저장까지 비교했다. 관측된 68초는 이전판과의 동일 조건 A/B 시간이 아니라 패치 전 `next/` 세션의 실측이다.

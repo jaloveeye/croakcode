@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs"
 import {
   deleteFileBounded,
-  readFileBounded,
+  readFileForEdit,
   resolveInside,
   SafeError,
   validateDeleteTarget,
@@ -295,7 +295,7 @@ function virtualContent(cwd: string, planned: Map<string, Planned>, rel: string)
     if (entry.kind === "delete") fail(`삭제된 파일은 수정할 수 없다: ${rel}`)
     return entry.content
   }
-  return readFileBounded(abs)
+  return readFileForEdit(abs)
 }
 
 /**

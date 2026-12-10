@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
+import { MAX_READ_BYTES } from "./fsafe"
 import { argsHash, markPermitsRequired, resetPermitsRequiredForTests, type Gate } from "./gate"
 import { ABORTED_RESULT, UNRUN_RESULT, type Message } from "./chat"
 import type { PluginEvent } from "./plugins"
@@ -1221,7 +1222,7 @@ describe("read", () => {
     expect(whole).toBe("one\ntwo\nthree\nfour\n")
   })
 
-  test("16 KiB를 넘는 파일의 지정한 부분만 읽는다", async () => {
+  test("반환 한도를 넘는 파일의 지정한 부분만 읽는다", async () => {
     const repeated = "x".repeat(80) + "\n"
     writeFileSync(join(root, "large.txt"), repeated.repeat(702) + "공지 설정\n도달 여부\n" + repeated)
     const bodies: CapturedBody[] = []
@@ -1238,7 +1239,7 @@ describe("read", () => {
   })
 
   test("큰 파일은 첫 요청에 내용을 반환하고 다음 offset으로 이어서 읽는다", async () => {
-    const lines = Array.from({ length: 400 }, (_, i) => `항목 ${i + 1} ${"가".repeat(20)}`)
+    const lines = Array.from({ length: 1200 }, (_, i) => `항목 ${i + 1} ${"가".repeat(20)}`)
     writeFileSync(join(root, "large.txt"), lines.join("\n"))
     const bodies: CapturedBody[] = []
     const gate = permitScriptGate(bodies, (_body, index) => {
@@ -1257,12 +1258,13 @@ describe("read", () => {
     const first = bodies[1]?.messages.at(-1)?.content ?? ""
     const second = bodies[2]?.messages.at(-1)?.content ?? ""
     const next = Number(/다음 offset (\d+)/.exec(first)?.[1])
+    expect(Number.isInteger(next) && next > 1).toBe(true)
     expect(first).toContain(`1: ${lines[0]}`)
     expect(first).toContain(`${next - 1}: ${lines[next - 2]}`)
     expect(second).toContain(`${next}: ${lines[next - 1]}`)
-    expect(second).toContain(`400: ${lines[399]}`)
-    expect(Buffer.byteLength(first)).toBeLessThanOrEqual(16 * 1024)
-    expect(Buffer.byteLength(second)).toBeLessThanOrEqual(16 * 1024)
+    expect(second).toContain(`${lines.length}: ${lines[lines.length - 1]}`)
+    expect(Buffer.byteLength(first)).toBeLessThanOrEqual(MAX_READ_BYTES)
+    expect(Buffer.byteLength(second)).toBeLessThanOrEqual(MAX_READ_BYTES)
   })
 
   test("read_before_write 는 읽지 않은 기존 파일의 편집을 거부한다", async () => {
@@ -1360,6 +1362,41 @@ describe("read", () => {
     expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content).toContain("offset은 1 이상")
     await session.handleLine("밖을 읽어")
     expect(bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content).toContain("현재 디렉터리 밖")
+  })
+})
+
+describe("write", () => {
+  test("없는 상위 디렉터리를 만들고 그 안에 파일을 쓴다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) =>
+      index === 0
+        ? tool("write", { filePath: "web/public/report/index.html", content: "<h1>리포트</h1>" })
+        : textEvents("리포트를 만들었다"),
+    )
+    const session = await openWith("write-nested", [], { gate })
+
+    await session.handleLine("리포트를 웹으로 만들어")
+
+    expect(readFileSync(join(root, "web/public/report/index.html"), "utf8")).toBe("<h1>리포트</h1>")
+    expect(bodies[1]?.messages.filter((message) => message.role === "tool").at(-1)?.content)
+      .toContain("파일을 썼다: web/public/report/index.html")
+  })
+
+  test("read 표시 한도를 넘는 큰 파일도 쓴 뒤 편집 도구로 부분 수정한다", async () => {
+    const bodies: CapturedBody[] = []
+    const big = "a".repeat(MAX_READ_BYTES + 4000) + "\n끝 줄\n"
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("write", { filePath: "big.txt", content: big })
+      if (index === 1) return tool("edit", { filePath: "big.txt", oldString: "끝 줄", newString: "THE END" })
+      return textEvents("고쳤다")
+    })
+    const session = await openWith("write-edit-large", [], { gate })
+
+    await session.handleLine("큰 파일을 만들고 고쳐")
+
+    expect(readFileSync(join(root, "big.txt"), "utf8")).toBe(big.replace("끝 줄", "THE END"))
+    expect(bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content)
+      .toContain("1곳을 바꿨다: big.txt")
   })
 })
 
@@ -2653,7 +2690,7 @@ describe("shell approval", () => {
     const calls = [
       ...denied,
       { name: "shell", args: { command: "mkdir", args: ["ask-first"] }, id: "call_ask" },
-      { name: "write", args: { filePath: "missing/report.html", content: "no directory" }, id: "call_missing" },
+      { name: "write", args: { filePath: ".git/report.html", content: "vcs" }, id: "call_missing" },
       { name: "shell", args: { command: "mkdir", args: ["gate-rejected"] }, id: "call_gate" },
       { name: "write", args: { filePath: "report.html", content: "<h1>Report</h1>" }, id: "call_allowed" },
     ]
@@ -2694,10 +2731,10 @@ describe("shell approval", () => {
       expect(wireResults.slice(0, -1).every((m) => m.content === UNRUN_RESULT && !("unrunReason" in m))).toBe(true)
       expect(wireResults.at(-1)?.content).toContain("파일을 썼다: report.html")
       expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>Report</h1>")
-      expect(["blocked-0", "ask-first", "missing", "gate-rejected"].some((path) => existsSync(join(root, path)))).toBe(false)
+      expect(["blocked-0", "ask-first", "gate-rejected", ".git/report.html"].some((path) => existsSync(join(root, path)))).toBe(false)
       expect(saved.find((m) => m.tool_call_id === "call_gate")?.unrunReason).toContain("허가 실패")
       expect(saved.find((m) => m.tool_call_id === "call_ask")?.unrunReason).toContain("승인되지 않았다")
-      expect(session.transcriptText()).toContain("상위 디렉터리를 찾을 수 없다")
+      expect(session.transcriptText()).toContain("비밀 경로는 허용되지 않는다")
       expect(session.lastAssistantText()).toBe("리포트를 작성했다")
     } finally {
       resetPermitsRequiredForTests()

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   editFileBounded,
-  MAX_FILE_BYTES,
+  MAX_READ_BYTES,
   MAX_WRITE_BYTES,
   readFileBounded,
   readFileRange,
@@ -43,7 +43,7 @@ function codeOf(fn: () => unknown): string {
 describe("readFileRange", () => {
   test("끝에 도달하면 전체 줄 수와 줄바꿈 뒤 빈 줄을 반환한다", () => {
     const filename = join(cwd, "large.txt")
-    writeFileSync(filename, "x".repeat(MAX_FILE_BYTES) + "\n끝\n")
+    writeFileSync(filename, "x".repeat(MAX_READ_BYTES) + "\n끝\n")
     expect(readFileRange(filename, 2, 4)).toEqual({ lines: ["끝", ""], total: 3 })
     expect(readFileRange(filename, 4, 1)).toEqual({ lines: [], total: 3 })
     expect(codeOf(() => readFileBounded(filename))).toBe("read_failed")
@@ -51,9 +51,9 @@ describe("readFileRange", () => {
 
   test("큰 범위와 바이너리 내용을 반환하지 않는다", () => {
     const filename = join(cwd, "large.txt")
-    writeFileSync(filename, "x".repeat(MAX_FILE_BYTES + 1) + "\n둘째 줄\n")
-    expect(() => readFileRange(filename, 1, 1)).toThrow("줄 범위가 16 KiB를 넘는다")
-    writeFileSync(filename, "\0" + "x".repeat(MAX_FILE_BYTES) + "\n둘째 줄\n")
+    writeFileSync(filename, "x".repeat(MAX_READ_BYTES + 1) + "\n둘째 줄\n")
+    expect(() => readFileRange(filename, 1, 1)).toThrow("넘는다")
+    writeFileSync(filename, "\0" + "x".repeat(MAX_READ_BYTES) + "\n둘째 줄\n")
     expect(() => readFileRange(filename, 2, 1)).toThrow("NUL")
   })
 })
@@ -88,8 +88,15 @@ describe("writeFileBounded", () => {
     expect(codeOf(() => writeFileBounded(cwd, ".git/hooks/pre-commit", "x"))).toBe("path_denied")
   })
 
-  test("상위 디렉터리 누락·디렉터리 대상·심볼릭 링크를 거부한다", () => {
-    expect(codeOf(() => writeFileBounded(cwd, "missing/a.txt", "x"))).toBe("write_failed")
+  test("없는 상위 디렉터리는 cwd 안에 만들어 쓴다", () => {
+    expect(writeFileBounded(cwd, "web/public/report/index.html", "<h1/>")).toBe(Buffer.byteLength("<h1/>"))
+    expect(readFileSync(join(cwd, "web/public/report/index.html"), "utf8")).toBe("<h1/>")
+    // 경로 중간에 파일이 있으면 디렉터리로 만들 수 없어 거부한다.
+    writeFileSync(join(cwd, "blocker"), "file")
+    expect(codeOf(() => writeFileBounded(cwd, "blocker/a.txt", "x"))).toBe("write_failed")
+  })
+
+  test("디렉터리 대상·심볼릭 링크를 거부한다", () => {
     expect(codeOf(() => writeFileBounded(cwd, ".", "x"))).toBe("path_invalid")
     writeFileSync(join(outside, "secret.txt"), "secret")
     symlinkSync(join(outside, "secret.txt"), join(cwd, "link.txt"))
@@ -143,10 +150,22 @@ describe("editFileBounded", () => {
     expect(codeOf(() => editFileBounded(cwd, "link.txt", "abc", "y"))).toBe("write_failed")
   })
 
+  test("상위 디렉터리가 없으면 편집은 만들지 않고 실패한다", () => {
+    expect(codeOf(() => editFileBounded(cwd, "missing/e.txt", "a", "b"))).toBe("read_failed")
+    expect(existsSync(join(cwd, "missing"))).toBe(false)
+  })
+
   test("편집 결과가 상한을 넘으면 거부한다", () => {
     writeFileSync(join(cwd, "e.txt"), "start")
     const huge = "x".repeat(MAX_WRITE_BYTES + 1)
     expect(codeOf(() => editFileBounded(cwd, "e.txt", "start", huge))).toBe("write_too_large")
     expect(readFileSync(join(cwd, "e.txt"), "utf8")).toBe("start")
+  })
+
+  test("read 표시 한도를 넘어도 편집 한도 안이면 통째로 편집한다", () => {
+    const content = "a".repeat(MAX_READ_BYTES + 2000) + "\n끝 줄\n"
+    writeFileSync(join(cwd, "big.txt"), content)
+    expect(editFileBounded(cwd, "big.txt", "끝 줄", "THE END")).toBe(1)
+    expect(readFileSync(join(cwd, "big.txt"), "utf8")).toBe(content.replace("끝 줄", "THE END"))
   })
 })

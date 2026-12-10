@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { applyPatch, parsePatch } from "./patch"
+import { MAX_WRITE_BYTES } from "./fsafe"
 
 const root = mkdtempSync(join(tmpdir(), "croak-patch-"))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -229,7 +230,7 @@ describe("apply_patch 경로·크기 제한", () => {
 
   test("쓰기 상한을 넘는 추가를 거부한다", () => {
     const dir = workspace()
-    const line = "x".repeat(65 * 1024)
+    const line = "x".repeat(MAX_WRITE_BYTES + 1)
     expect(() =>
       applyPatch(dir, `*** Begin Patch\n*** Add File: big.txt\n+${line}\n*** End Patch`),
     ).toThrow("너무 크다")

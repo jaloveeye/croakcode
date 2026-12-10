@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { MAX_FILE_BYTES, resolveInside } from "./fsafe"
+import { MAX_READ_BYTES, resolveInside } from "./fsafe"
 import {
   clampOutput,
   findFiles,
@@ -38,7 +38,7 @@ beforeEach(() => {
   write("src/deep/d.ts", "needle deep\n")
   write(".env", "SECRET=needle\n")
   write("id_rsa", "needle private key\n")
-  write("big.txt", "x".repeat(MAX_FILE_BYTES + 10))
+  write("big.txt", "x".repeat(MAX_READ_BYTES + 10))
   write("bin.dat", Buffer.from([0x6e, 0x00, 0x65]))
 })
 

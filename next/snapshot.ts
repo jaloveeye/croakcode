@@ -7,7 +7,7 @@
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { dataDir, ensurePrivateDir } from "./paths"
-import { deleteFileBounded, resolveInside, validateDeleteTarget, writeFileBounded, MAX_WRITE_BYTES } from "./fsafe"
+import { deleteFileBounded, resolveInside, validateDeleteTarget, writeFileBounded } from "./fsafe"
 
 /** 도구가 파일을 건드리기 전 상태. `existed=false` 면 undo 시 파일을 지운다. */
 export type FileSnapshot = { path: string; existed: boolean; content: string | null }
@@ -26,6 +26,8 @@ export type RestoreResult = {
 const VERSION = 1
 const MAX_TURNS = 50
 const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+/** undo를 위해 파일 하나의 내용을 보관하는 상한. write 허용량과 별개로 둔다. */
+const MAX_SNAPSHOT_FILE_BYTES = 64 * 1024
 
 type SnapshotFile = { version: number; cwd: string; turns: TurnSnapshot[] }
 
@@ -81,7 +83,7 @@ export function captureFile(cwd: string, rawPath: unknown): FileSnapshot | null 
     return null
   }
   if (stat.isSymbolicLink() || !stat.isFile()) return null
-  if (stat.size > MAX_WRITE_BYTES) return { path, existed: true, content: null }
+  if (stat.size > MAX_SNAPSHOT_FILE_BYTES) return { path, existed: true, content: null }
   let buffer: Buffer
   try {
     buffer = readFileSync(abs)

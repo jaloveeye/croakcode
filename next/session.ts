@@ -34,8 +34,9 @@ import {
 } from "./models"
 import {
   editFileBounded,
-  MAX_FILE_BYTES,
+  MAX_READ_BYTES,
   readFileBounded,
+  readFileForEdit,
   readFileRange,
   resolveInside,
   SafeError,
@@ -420,7 +421,7 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "read",
       description:
-        "cwd 안의 텍스트 파일을 읽는다(허가 필요, 반환량 최대 16 KiB). 큰 파일은 첫 부분과 다음 offset을 반환한다. 필요한 줄은 offset/limit으로 지정한다.",
+        `cwd 안의 텍스트 파일을 읽는다(허가 필요, 반환량 최대 ${Math.floor(MAX_READ_BYTES / 1024)} KiB). 큰 파일은 첫 부분과 다음 offset을 반환한다. 필요한 줄은 offset/limit으로 지정한다.`,
       parameters: {
         type: "object",
         properties: {
@@ -2612,7 +2613,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     try {
       const stamp = statSync(abs)
-      if (offset === undefined && limit === undefined && stamp.size <= MAX_FILE_BYTES) {
+      if (offset === undefined && limit === undefined && stamp.size <= MAX_READ_BYTES) {
         const content = readFileBounded(abs)
         const seen = readStamps.get(abs)
         if (
@@ -2642,10 +2643,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         const number = start + numbered.length
         const entry = `${number}: ${line}`
         bytes += Buffer.byteLength(entry) + (numbered.length > 0 ? 1 : 0)
-        if (bytes + Buffer.byteLength(header(number) + footer(number)) > MAX_FILE_BYTES) break
+        if (bytes + Buffer.byteLength(header(number) + footer(number)) > MAX_READ_BYTES) break
         numbered.push(entry)
       }
-      if (numbered.length === 0) return "오류: 요청한 첫 줄이 16 KiB 반환 한도를 넘는다. 필요한 부분은 grep으로 찾는다."
+      if (numbered.length === 0) return `오류: 요청한 첫 줄이 ${Math.floor(MAX_READ_BYTES / 1024)} KiB 반환 한도를 넘는다. 필요한 부분은 grep으로 찾는다.`
       const end = start + numbered.length - 1
       return header(end) + numbered.join("\n") + footer(end)
     } catch (error) {
@@ -2693,9 +2694,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     try {
       let before = ""
       try {
-        before = readFileBounded(abs)
+        before = readFileForEdit(abs)
       } catch {
-        // 새 파일이거나 읽을 수 없는 기존 파일이면 컨텍스트 없이 쓴다.
+        // 새 파일이거나 편집 한도를 넘는 기존 파일이면 컨텍스트 없이 쓴다.
       }
       captureForUndo(filePath)
       const bytes = writeFileBounded(cwd, filePath, content)
@@ -2749,9 +2750,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       let before = ""
       let beforeRead = true
       try {
-        before = readFileBounded(abs)
+        before = readFileForEdit(abs)
       } catch {
-        // 읽기 상한을 넘는 파일은 editFileBounded 가 먼저 거부한다.
+        // 편집 한도를 넘는 파일은 editFileBounded 가 먼저 거부한다.
         beforeRead = false
       }
       captureForUndo(filePath)
@@ -2759,9 +2760,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       let after = ""
       let afterRead = true
       try {
-        after = readFileBounded(abs)
+        after = readFileForEdit(abs)
       } catch {
-        // 결과가 읽기 상한을 넘어도 편집 자체는 성공으로 돌려준다.
+        // 결과가 편집 한도를 넘어도 편집 자체는 성공으로 돌려준다.
         afterRead = false
       }
       try {
