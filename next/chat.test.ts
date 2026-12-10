@@ -326,6 +326,32 @@ test("같은 도구 호출이 3번 반복되면 실행 전에 중단한다", asy
   expect(asked).toEqual(["read"])
 })
 
+test("한도 뒤 정리 요청에서 모델이 도구를 보내도 실행하지 않고 상태를 저장한다", async () => {
+  const choices: unknown[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      choices.push((raw as { tool_choice?: unknown }).tool_choice)
+      return sseResponse([{ tool: true }, { finish: "tool_calls" }])
+    },
+  }
+  let executed = 0
+  const turn = await chatTurn(
+    gate,
+    { sid: "s", rid: "r" },
+    [{ role: "user", content: "파일을 읽어" }],
+    [{ type: "function", function: { name: "read" } }],
+    async () => { executed += 1; return "파일 내용" },
+    1,
+  )
+
+  expect(choices).toEqual([undefined, "none"])
+  expect(executed).toBe(1)
+  expect(turn.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "assistant"])
+  expect(turn.messages.at(-1)?.content).toBe(turn.text)
+  expect(turn.text).toContain("모델이 진행 상황을 정리하지 못했습니다")
+})
+
 test("doom loop를 허용하면 같은 호출을 계속하고 한 번만 묻는다", async () => {
   let posted = 0
   const gate = {

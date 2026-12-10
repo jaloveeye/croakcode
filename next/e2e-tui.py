@@ -133,6 +133,7 @@ def main():
 
     work = os.path.join(base, "work")
     os.makedirs(os.path.join(work, "src", "deep"), exist_ok=True)
+    version = subprocess.check_output([bin_path, "--version"], cwd=work, env=env, text=True, timeout=5).strip()
     with open(os.path.join(work, "a.ts"), "w") as f:
         f.write("const a = 1\n// Needle here\n")
     with open(os.path.join(work, "src", "deep", "d.ts"), "w") as f:
@@ -202,7 +203,7 @@ def main():
         beta.read(0.5)
         screen_beta = beta.screen()
         check("beta /status에서 연결된 세션 수 확인", "연결된 세션  2" in screen_beta, screen_beta[-1200:])
-        check("/status 버전과 승인 정책", "버전  0.7.18" in screen_beta and "승인  정책에 따라 요청" in screen_beta)
+        check("/status 버전과 승인 정책", f"버전  {version}" in screen_beta and "승인  정책에 따라 요청" in screen_beta)
         beta.send("q")
         beta.read(0.3)
         check("입력창 배경색 적용", "\x1b[48;5;235m" in beta.buf)
@@ -216,7 +217,8 @@ def main():
         check("사이드바 모델 섹션", "Model" in side, side[-300:])
         check("사이드바 문맥 섹션", "CONTEXT" in side and "0 tokens" in side and "0% used" in side, side[-300:])
         check("사이드바 LSP 섹션", "LSP" in side and "LSPs will activate" in side, side[-300:])
-        check("사이드바 하단 버전", "CroakCode 0.7.18" in side, side[-300:])
+        # 좁은 사이드바는 개발 빌드의 접미사를 자를 수 있다. 전체 버전은 /status에서 검사한다.
+        check("사이드바 하단 버전", f"CroakCode {version.partition('-')[0]}" in side, side[-300:])
         check("사이드바 닫기 힌트", "ctrl+b 닫기" in side, side[-300:])
         alpha.send("\x02")
         time.sleep(0.3)

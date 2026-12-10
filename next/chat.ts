@@ -26,6 +26,8 @@ export type Message = {
   images?: ImageAttachment[]
   tool_calls?: Call[]
   tool_call_id?: string
+  /** 허가 없이 끝난 도구 호출의 로컬 진단. 게이트에는 고정된 미실행 결과만 보낸다. */
+  unrunReason?: string
   /** 이 응답을 만든 모델 별칭. 통계의 모델별 집계에 쓴다. */
   model?: string
   /** 이 응답의 토큰 사용량. 통계의 토큰 집계에 쓴다. */
@@ -45,6 +47,7 @@ export function toWireMessage(message: Message): Record<string, unknown> {
   delete rest.model
   delete rest.usage
   delete rest.cost
+  delete rest.unrunReason
   if (message.role !== "user" || !images?.length) return rest
   const parts: WireContentPart[] = []
   if (typeof message.content === "string" && message.content.length > 0) {
@@ -67,11 +70,15 @@ const DEFAULT_MAX_STREAM_BYTES = 8 * 1024 * 1024
 const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
+const TOOL_ROUND_WARNING = 8
 const CHECK_SUMMARY_TIMEOUT_MS = 8_000
 const CHECK_SUMMARY_MAX_TOKENS = 384
 const MAX_REQUEST_RETRIES = 3
 const RETRY_MAX_DELAY_MS = 30_000
 const CHECK_SUMMARY_UNAVAILABLE = "상태 확인을 마쳤으나 모델이 결과를 요약하지 못했습니다. 이 응답으로 상태를 확인할 수 없습니다."
+const CHECK_SUMMARY_PROMPT = "[croakcode 상태 확인] 앞의 요청에 대한 결론을 첫 문장에 쓴다. 확인한 근거와 확인하지 못한 점을 덧붙여 사용자 언어로 최대 세 문장으로 답한다. 추가 조사 계획이나 질문은 쓰지 않는다."
+const TOOL_LIMIT_SUMMARY_PROMPT = "[croakcode 도구 실행 한도] 지금까지의 도구 결과를 바탕으로 사용자에게 답한다. 완료한 작업과 검증 결과를 근거와 함께 쓰고, 미완료 작업과 이어서 할 일을 구분한다. 생성하거나 확인하지 못한 파일, 서버, 테스트를 완료했다고 쓰지 않는다."
+const TOOL_LIMIT_SUMMARY_UNAVAILABLE = "모델이 진행 상황을 정리하지 못했습니다. 다음 요청에서 저장된 작업 이력을 이어갈 수 있습니다."
 
 /** 환경 변수 밀리초. 0은 "제한 없음"으로 쓸 수 있게 그대로 돌려준다. */
 function envMs(name: string, fallback: number): number {
@@ -125,6 +132,8 @@ export type ChatTurnOptions = {
 
 /** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
 export const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
+
+export type ToolExecutionResult = string | { unrun: string }
 
 /** 중단·오류로 끝난 도구 호출의 결과 자리에 남기는 문자열. 다음 재개 요청의 짝을 맞춘다. */
 export const ABORTED_RESULT = "[croak] 도구 실행이 중단되었다."
@@ -532,7 +541,8 @@ export async function completion(
   first: boolean,
   options?: {
     tools?: unknown[]
-    finalizeCheck?: boolean
+    disableTools?: boolean
+    requestInstruction?: string
     toolChoice?: unknown
     expect?: "tool" | "stop" | "any"
     model?: string
@@ -560,7 +570,7 @@ export async function completion(
   let requestTools = tools
   if (options?.plugin?.hooks.length) {
     requestMessages = await runMessagesTransform(options.plugin, requestMessages)
-    if (!options.finalizeCheck) requestTools = await runToolDefinitions(options.plugin, requestTools)
+    if (!options.disableTools) requestTools = await runToolDefinitions(options.plugin, requestTools)
     const system = requestMessages
       .filter((message) => message.role === "system")
       .map((message) => (typeof message.content === "string" ? message.content : ""))
@@ -576,10 +586,10 @@ export async function completion(
       ]
     }
   }
-  if (options?.finalizeCheck) {
+  if (options?.requestInstruction) {
     requestMessages = [...requestMessages, {
       role: "user",
-      content: "[croakcode 상태 확인] 앞의 요청에 대한 결론을 첫 문장에 쓴다. 확인한 근거와 확인하지 못한 점을 덧붙여 사용자 언어로 최대 세 문장으로 답한다. 추가 조사 계획이나 질문은 쓰지 않는다.",
+      content: options.requestInstruction,
     }]
   }
   const model = gateModelID(options?.model)
@@ -597,7 +607,7 @@ export async function completion(
     await runChatParams(options.plugin, model, body)
     pluginHeaders = await runChatHeaders(options.plugin, String(body.model))
   }
-  if (options?.finalizeCheck) {
+  if (options?.disableTools) {
     delete body.tools
     delete body.tool_choice
     // 도구 이력을 지원하는 서버의 채팅 템플릿에 정의를 남기고, 새 호출은 명시적으로 막는다.
@@ -651,7 +661,7 @@ export async function completion(
   }
 
   const allowed = new Set(
-    ((options?.finalizeCheck ? [] : requestTools) as Array<{ function?: { name?: unknown } }>)
+    ((options?.disableTools ? [] : requestTools) as Array<{ function?: { name?: unknown } }>)
       .map((tool) => tool.function?.name)
       .filter((name): name is string => typeof name === "string"),
   )
@@ -663,11 +673,11 @@ export async function completion(
     if (result.finishReason !== "tool_calls") throw streamError("expected tool_calls finish")
     if (result.calls.length === 0) throw streamError("missing tool call")
   } else if (expect === "stop") {
-    if (result.finishReason !== "stop" && !(options?.finalizeCheck && result.finishReason === "length")) {
+    if (result.finishReason !== "stop" && !(options?.disableTools && result.finishReason === "length")) {
       throw streamError("expected stop finish")
     }
     if (result.calls.length > 0) throw streamError("unexpected tool call")
-    if (result.text.trim().length === 0 && !options?.finalizeCheck) throw streamError("empty response text")
+    if (result.text.trim().length === 0 && !options?.disableTools) throw streamError("empty response text")
   }
 
   if (options?.plugin?.hooks.length && options.messageID) {
@@ -688,7 +698,7 @@ export async function chatTurn(
   ids: { sid: string; rid: string },
   messages: Message[],
   tools: unknown[],
-  execute: (call: Call) => Promise<string>,
+  execute: (call: Call) => Promise<ToolExecutionResult>,
   maxRounds = 8,
   model?: string,
   reasoning?: string,
@@ -810,11 +820,26 @@ export async function chatTurn(
       },
     })
   }
-  for (let round = 0; round < maxRounds; round++) {
-    throwIfAborted()
+  // 모든 도구 라운드를 썼을 때만, 마지막 도구 결과까지 포함해 정리 요청을 한 번 보낸다.
+  const limitNotice = `도구 실행 한도에 도달했습니다 (${maxRounds}라운드).`
+  for (let round = 0; ; round++) {
+    if (signal?.aborted) {
+      notifyPartial()
+      throwIfAborted()
+    }
     requestRetries = 0
     onPhase?.("requesting")
     const finalCheck = remainingCalls !== undefined && (remainingCalls === 0 || round === maxRounds - 1)
+    const finalAtLimit = round >= maxRounds
+    const finalizing = finalCheck || finalAtLimit
+    const remainingRounds = maxRounds - round
+    let requestInstruction: string | undefined
+    if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
+    else if (finalAtLimit) requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
+    else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
+      requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
+    }
+    const summaryUnavailable = finalCheck ? CHECK_SUMMARY_UNAVAILABLE : `${limitNotice}\n\n${TOOL_LIMIT_SUMMARY_UNAVAILABLE}`
     const requestTimeoutMs = finalCheck && (totalTimeoutMs === 0 || totalTimeoutMs > CHECK_SUMMARY_TIMEOUT_MS)
       ? CHECK_SUMMARY_TIMEOUT_MS
       : totalTimeoutMs
@@ -848,13 +873,14 @@ export async function chatTurn(
       })
     }
     let result: Awaited<ReturnType<typeof completion>> | undefined
-    for (let attempt = 0; ; attempt++) {
+    for (;;) {
       try {
         result = await completion(gate, ids, history, round === 0, {
           tools,
-          finalizeCheck: finalCheck,
+          disableTools: finalizing,
+          requestInstruction,
           toolChoice: "auto",
-          expect: finalCheck ? "stop" : "any",
+          expect: finalizing ? "stop" : "any",
           model,
           reasoning,
           plugin,
@@ -891,21 +917,21 @@ export async function chatTurn(
           requestRetries += 1
           continue
         }
-        if (!finalCheck && !emptyRetried && (error as Error).message.includes("empty response text")) {
+        if (!finalizing && !emptyRetried && (error as Error).message.includes("empty response text")) {
           emptyRetried = true
           continue
         }
-        if (!finalCheck) {
+        if (!finalizing) {
           notifyPartial()
           throw error
         }
-        history.push({ role: "assistant", content: CHECK_SUMMARY_UNAVAILABLE, model: modelID })
-        return { text: CHECK_SUMMARY_UNAVAILABLE, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
+        history.push({ role: "assistant", content: summaryUnavailable, model: modelID })
+        return { text: summaryUnavailable, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
       }
     }
     if (!result) throw new Error("chat request failed")
     // 일반 턴의 빈 응답은 이전 croakcode처럼 한 번만 다시 요청한다.
-    if (!finalCheck && !emptyRetried && result.calls.length === 0 && !result.text.trim()) {
+    if (!finalizing && !emptyRetried && result.calls.length === 0 && !result.text.trim()) {
       emptyRetried = true
       round -= 1
       continue
@@ -945,9 +971,9 @@ export async function chatTurn(
         },
       })
     }
-    const text = finalCheck && !result.text.trim()
-      ? CHECK_SUMMARY_UNAVAILABLE
-      : result.text
+    const text = finalizing && !result.text.trim()
+      ? summaryUnavailable
+      : finalAtLimit ? `${limitNotice}\n\n${result.text}` : result.text
     const assistant: Message = {
       role: "assistant",
       content: text.length > 0 ? text : null,
@@ -962,6 +988,11 @@ export async function chatTurn(
     }
     const calls = remainingCalls === undefined ? result.calls : result.calls.slice(0, remainingCalls)
     if (remainingCalls !== undefined) remainingCalls -= calls.length
+    const appendResult = (call: Call, output: ToolExecutionResult) => {
+      const content = typeof output === "string" ? output : UNRUN_RESULT
+      const unrunReason = typeof output === "string" ? undefined : output.unrun
+      history.push({ role: "tool", content, tool_call_id: call.id, ...(unrunReason ? { unrunReason } : {}) })
+    }
     const hasResult = (id: string) =>
       history.some((message) => message.role === "tool" && message.tool_call_id === id)
     // 중단·실패로 끝나도 assistant 의 tool_call 과 tool 결과의 짝을 맞춰 이력을 저장한다.
@@ -985,7 +1016,7 @@ export async function chatTurn(
       if (parallelCalls) {
         onPhase?.("tool", parallelCalls[0]?.function.name)
         // 위임처럼 서로 독립적인 도구 호출은 동시에 실행하되, 대화에 남는 tool 메시지 순서는 원래 호출 순서를 유지한다.
-        const contents = new Array<string | undefined>(parallelCalls.length)
+        const contents = new Array<ToolExecutionResult | undefined>(parallelCalls.length)
         let next = 0
         const worker = async (): Promise<void> => {
           while (true) {
@@ -1001,22 +1032,21 @@ export async function chatTurn(
           )
         } catch (error) {
           for (const [index, call] of parallelCalls.entries()) {
-            if (contents[index] !== undefined) {
-              history.push({ role: "tool", content: contents[index]!, tool_call_id: call.id })
-            }
+            const output = contents[index]
+            if (output !== undefined) appendResult(call, output)
           }
           markAbortedResults()
           notifyPartial()
           throw error
         }
         for (const [index, call] of parallelCalls.entries()) {
-          history.push({ role: "tool", content: contents[index]!, tool_call_id: call.id })
+          appendResult(call, contents[index]!)
         }
       } else {
         for (const call of calls) {
           throwIfAborted()
           onPhase?.("tool", call.function.name)
-          history.push({ role: "tool", content: await execute(call), tool_call_id: call.id })
+          appendResult(call, await execute(call))
         }
       }
       for (const call of result.calls.slice(calls.length)) {
@@ -1027,12 +1057,5 @@ export async function chatTurn(
       notifyPartial()
       throw error
     }
-  }
-  return {
-    text: `도구 호출이 너무 많아 턴을 종료했다 (${maxRounds}라운드). CROAKCODE_MAX_TOOL_ROUNDS로 한도를 늘릴 수 있다.`,
-    reasoning: reasoningText,
-    messages: history,
-    usage: lastUsage,
-    repairedTool,
   }
 }

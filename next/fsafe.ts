@@ -348,7 +348,12 @@ export function readFileBounded(filename: string): string {
 }
 
 /** 필요한 마지막 줄까지만 검사한다. 끝까지 읽지 않았으면 전체 줄 수를 반환하지 않는다. */
-export function readFileRange(filename: string, offset: number, limit: number): { lines: string[]; total?: number } {
+export function readFileRange(
+  filename: string,
+  offset: number,
+  limit: number,
+  truncateAtLine = false,
+): { lines: string[]; total?: number } {
   return withReadFile(filename, (fd, size) => {
     if (size <= MAX_FILE_BYTES) {
       const lines = readBounded(fd, size).split("\n")
@@ -359,6 +364,7 @@ export function readFileRange(filename: string, offset: number, limit: number): 
     const selected = Buffer.alloc(MAX_FILE_BYTES)
     const decoder = new TextDecoder("utf-8", { fatal: true })
     let selectedBytes = 0
+    let completedBytes = 0
     let scanned = 0
     let line = 1
     for (;;) {
@@ -377,10 +383,15 @@ export function readFileRange(filename: string, offset: number, limit: number): 
         if (line >= offset) {
           const bytes = end - start
           if (selectedBytes + bytes > MAX_FILE_BYTES) {
+            if (truncateAtLine && completedBytes > 0) {
+              decodeFile(chunk.subarray(0, start), decoder, true)
+              return { lines: decodeFile(selected.subarray(0, completedBytes - 1)).split("\n") }
+            }
             fail("read_failed", "요청한 줄 범위가 16 KiB를 넘는다. limit을 줄여 다시 요청한다")
           }
           chunk.copy(selected, selectedBytes, start, end)
           selectedBytes += bytes
+          if (newline >= 0) completedBytes = selectedBytes
         }
         if (newline >= 0) {
           if (line - offset + 1 === limit) {

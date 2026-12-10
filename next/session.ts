@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url"
 import { authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { chatTurn, completion, contextTokens, gateModelID, UNRUN_RESULT, type Call, type Message, type TokenUsage } from "./chat"
+import { chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -205,7 +205,7 @@ const CHILD_MAX_ROUNDS = 16
 const CHECK_MAX_ROUNDS = 4
 const CHECK_MAX_TOOL_CALLS = 8
 const CHECK_TOOLS = new Set(["read", "glob", "grep", "repo_overview"])
-/** 한 턴에서 허용할 모델-도구 라운드. 복잡한 탐색 작업을 위해 넉넉히 두고 환경 변수로 조절한다. */
+/** 한 턴에서 도구 실행을 허용하는 라운드 수. 한도 뒤에는 답변만 요청한다. */
 const MAIN_MAX_ROUNDS = (() => {
   const raw = Number(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
   return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : 32
@@ -420,7 +420,7 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "read",
       description:
-        "cwd 안의 텍스트 파일을 읽는다(허가 필요, 반환량 최대 16 KiB). 큰 파일은 offset/limit으로 짧은 줄 범위를 지정한다.",
+        "cwd 안의 텍스트 파일을 읽는다(허가 필요, 반환량 최대 16 KiB). 큰 파일은 첫 부분과 다음 offset을 반환한다. 필요한 줄은 offset/limit으로 지정한다.",
       parameters: {
         type: "object",
         properties: {
@@ -508,11 +508,11 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "shell",
       description:
-        "명령을 셸 없이 argv로 실행한다(게이트 허가 필요). 안전 허용목록 밖 명령은 사용자 승인을 받는다. 60초 제한과 출력 상한이 적용된다.",
+        "실행 파일 하나를 argv로 실행한다(게이트 허가 필요). 예: command='git', args=['status','--short']. 파이프, 리다이렉션, 명령 연결은 지원하지 않는다. 허용목록 밖 명령은 사용자 승인을 받는다.",
       parameters: {
         type: "object",
         properties: {
-          command: { type: "string", description: "실행 파일 이름(경로 구분자 불가)" },
+          command: { type: "string", description: "실행 파일 이름만 입력한다. 옵션과 파일 경로는 args에 넣는다." },
           args: { type: "array", items: { type: "string" }, description: "인자 목록" },
         },
         required: ["command"],
@@ -2076,9 +2076,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     })
   }
 
-  const executeTool = (agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string) => async (call: Call): Promise<string> => {
+  const executeTool = async (
+    call: Call, agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, onPermit?: () => void,
+  ): Promise<string> => {
     const name = call.function.name
-    const recordPermit = (permit: PermitPayload) => auditChildPermit(taskId, agent.name, name, permit)
+    const recordPermit = (permit: PermitPayload) => {
+      onPermit?.()
+      auditChildPermit(taskId, agent.name, name, permit)
+    }
     if (!agentAllows(agent, name)) {
       auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "agent_denied")
       return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
@@ -2357,8 +2362,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   /** 플러그인 훅을 먼저 통과시킨 뒤 내장 도구를 실행한다. */
-  const runTool = (agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, builtinsOnly = false) => async (call: Call): Promise<string> => {
+  const runTool = (agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, builtinsOnly = false) => async (call: Call): Promise<ToolExecutionResult> => {
     const name = call.function.name
+    const pluginTool = builtinsOnly ? undefined : plugins.tools[name]
+    const requiresPermits = permitsRequired()
+    const permitInExecutor = PERMIT_SECURED_TOOLS.has(name) && !pluginTool
+    let permitVerified = false
+    const resultForGate = (output: string): ToolExecutionResult =>
+      requiresPermits && !permitVerified ? { unrun: output } : output
     let authorityArgs: Record<string, unknown> = {}
     try {
       const parsed = JSON.parse(call.function.arguments) as unknown
@@ -2370,7 +2381,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     // 읽기/쓰기 외 도구(websearch·webfetch·MCP 등)도 게이트 실행 허가가 필요하다.
     // 허가를 받지 못하면 결과 대신 고정 문자열을 보내 게이트가 세션 전체를 막지 않게 한다.
-    if (permitsRequired() && !PERMIT_SECURED_TOOLS.has(name)) {
+    if (requiresPermits && !permitInExecutor) {
       try {
         const permit = await authorizeAnyTool(
           getGate(),
@@ -2379,10 +2390,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           authorityArgs,
           claimNonce,
         )
+        permitVerified = true
         if (taskId) auditChildPermit(taskId, agent.name, name, permit)
       } catch {
         auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permit")
-        return UNRUN_RESULT
+        return { unrun: "오류: 게이트 실행 허가를 받지 못했다" }
       }
     }
     if (taskId) {
@@ -2391,7 +2403,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const decision = taskAuthorityDecision(taskId, name, { patterns, paths })
       if (decision.action === "deny") {
         auditChildTool(taskId, agent.name, "tool.denied", name, "deny", decision.reason)
-        return `오류: 위임 권한이 ${name} 도구를 허용하지 않는다 (${decision.reason})`
+        return resultForGate(`오류: 위임 권한이 ${name} 도구를 허용하지 않는다 (${decision.reason})`)
       }
       if (decision.action === "ask") {
         auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
@@ -2406,14 +2418,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         })
         if (approval === "deny") {
           auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
-          return `오류: 사용자가 ${name} 도구 실행을 거부했다`
+          return resultForGate(`오류: 사용자가 ${name} 도구 실행을 거부했다`)
         }
       }
     }
-    const pluginTool = builtinsOnly ? undefined : plugins.tools[name]
     if (!agentAllows(agent, name)) {
       auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "agent_denied")
-      return `오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`
+      return resultForGate(`오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`)
     }
     if (pluginTool) {
       if (hasPolicyDeny(inbox.info.id, name)) {
@@ -2524,17 +2535,18 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           { tool: name, sessionID: inbox.info.id, callID: call.id },
           hookArgs,
         )
-        if (before.error) return before.error
+        if (before.error) return resultForGate(before.error)
         hookArgs = before.args
         call = { ...call, function: { ...call.function, arguments: JSON.stringify(hookArgs) } }
       }
     }
-    const result = await executeTool(agent, depth, signal, taskId)(call)
-    return await runToolAfter(
+    const result = await executeTool(call, agent, depth, signal, taskId, () => { permitVerified = true })
+    const output = await runToolAfter(
       plugins,
       { tool: name, sessionID: inbox.info.id, callID: call.id, args: hookArgs ?? {} },
       result,
     )
+    return resultForGate(output)
   }
 
   const sendTo = async (to: string, text: string): Promise<string> => {
@@ -2600,7 +2612,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
     try {
       const stamp = statSync(abs)
-      if (offset === undefined && limit === undefined) {
+      if (offset === undefined && limit === undefined && stamp.size <= MAX_FILE_BYTES) {
         const content = readFileBounded(abs)
         const seen = readStamps.get(abs)
         if (
@@ -2617,17 +2629,25 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return content
       }
       const start = offset ?? 1
-      const { lines, total } = readFileRange(abs, start, limit ?? 2000)
+      const { lines, total } = readFileRange(abs, start, limit ?? 2000, true)
       readStamps.set(abs, { mtimeMs: stamp.mtimeMs, size: stamp.size })
       if (lines.length === 0) return `파일 끝: ${total}줄까지만 있다 (offset ${start})`
-      const end = start + lines.length - 1
-      const numbered = lines.map((line, index) => `${start + index}: ${line}`).join("\n")
-      const more = total === undefined
+      const header = (end: number) => `[${start}-${end}${total === undefined ? "" : `/${total}`}]\n`
+      const footer = (end: number) => total === undefined
         ? `\n... (다음 offset ${end + 1})`
-        : end < total ? `\n... (${total - end}줄 더 있음)` : ""
-      const result = `[${start}-${end}${total === undefined ? "" : `/${total}`}]\n${numbered}${more}`
-      if (Buffer.byteLength(result) > MAX_FILE_BYTES) return "오류: 요청한 줄 범위가 16 KiB를 넘는다. limit을 줄여 다시 요청한다"
-      return result
+        : end < total ? `\n... (${total - end}줄 더 있음, 다음 offset ${end + 1})` : ""
+      const numbered: string[] = []
+      let bytes = 0
+      for (const line of lines) {
+        const number = start + numbered.length
+        const entry = `${number}: ${line}`
+        bytes += Buffer.byteLength(entry) + (numbered.length > 0 ? 1 : 0)
+        if (bytes + Buffer.byteLength(header(number) + footer(number)) > MAX_FILE_BYTES) break
+        numbered.push(entry)
+      }
+      if (numbered.length === 0) return "오류: 요청한 첫 줄이 16 KiB 반환 한도를 넘는다. 필요한 부분은 grep으로 찾는다."
+      const end = start + numbered.length - 1
+      return header(end) + numbered.join("\n") + footer(end)
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -3450,9 +3470,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const tools = check
         ? toolsForAgent(activeAgent, 0).filter((tool) => CHECK_TOOLS.has(toolName(tool)))
         : agentTools(activeAgent, 0)
-      const checkPrompt = check
+      const turnPrompt = check
         ? "\n\n로컬 상태 확인 요청이다. 관련 근거를 읽기 전용 도구로 신속하게 확인한다. 관련 호출은 한 라운드에 묶고 같은 자료를 반복해서 찾지 않는다. 로컬에서 확인할 수 없는 부분은 답변에 밝힌다."
-        : ""
+        : "\n\n변경이나 산출물을 요청받으면 구현에 필요한 근거부터 확인하고, 구현과 핵심 검증을 일찍 시작한다. 독립적인 조회는 한 라운드에 묶고, 이미 확인한 자료나 같은 조건에서 실패한 조회는 반복하지 않는다."
       // 중단·오류로 턴이 끝나도 이미 만든 assistant/tool 메시지는 저장한다.
       const persistPartial = (messages: Message[], repaired?: string) => {
         // 다음 프롬프트의 요청 본문에도 중단 전까지의 대화를 포함한다.
@@ -3494,7 +3514,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
-        [{ role: "system", content: system + checkPrompt }, ...conversation, user],
+        [{ role: "system", content: system + turnPrompt }, ...conversation, user],
         tools,
         runTool(activeAgent, 0, controller.signal, undefined, check),
         check ? Math.min(MAIN_MAX_ROUNDS, CHECK_MAX_ROUNDS) : MAIN_MAX_ROUNDS,
@@ -4531,6 +4551,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const parts: string[] = []
       const text = typeof message.content === "string" ? message.content.trim() : ""
       if (text) parts.push(text)
+      if (message.role === "tool" && message.unrunReason) parts.push(message.unrunReason)
       for (const call of message.tool_calls ?? []) {
         const args = call.function.arguments.trim()
         parts.push(`**Tool: ${call.function.name}**${args ? `\n\n\`\`\`json\n${args}\n\`\`\`` : ""}`)

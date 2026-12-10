@@ -249,6 +249,8 @@ function startServer(mode: Mode): void {
             ? sse(textEvents(KOREAN_REPLY))
             : Response.json({ error: { message: "unpermitted_tool 도구의 결과가 있다: read" } }, { status: 403 })
         }
+        if ("unrunReason" in tool) return new Response("local diagnostic on wire", { status: 400 })
+        if (content === UNRUN_RESULT) return sse(textEvents(KOREAN_REPLY))
         let ok: boolean
         if (scenario === "glob") {
           ok = content.includes("README.md") && content.includes("OTHER.md")
@@ -257,7 +259,7 @@ function startServer(mode: Mode): void {
         } else if (scenario === "shell") {
           ok = content.startsWith("exit=0") && /\d+\.\d+\.\d+/.test(content)
         } else if (scenario === "shellDenied") {
-          ok = content.includes("shell 실행이 승인되지 않았다")
+          return new Response("denied shell is missing its unrun marker", { status: 400 })
         } else if (scenario === "shellApprove") {
           ok = content.startsWith("exit=0") && content.includes("approved")
         } else if (scenario === "applyPatch") {
@@ -2027,7 +2029,8 @@ exit 1
         const rows = db.query("SELECT body FROM messages ORDER BY seq").all() as Array<{ body: string }>
         const messages = rows.map((row) => JSON.parse(row.body) as Record<string, unknown>)
         const tool = messages.find((message) => message.role === "tool")
-        expect(String(tool?.content)).toContain("shell 실행이 승인되지 않았다")
+        expect(tool?.content).toBe(UNRUN_RESULT)
+        expect(tool?.unrunReason).toContain("shell 실행이 승인되지 않았다")
       } finally {
         db.close()
       }

@@ -7,8 +7,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
-import { argsHash, resetPermitsRequiredForTests, type Gate } from "./gate"
-import { ABORTED_RESULT, type Message } from "./chat"
+import { argsHash, markPermitsRequired, resetPermitsRequiredForTests, type Gate } from "./gate"
+import { ABORTED_RESULT, UNRUN_RESULT, type Message } from "./chat"
 import type { PluginEvent } from "./plugins"
 import type { Ask, QuestionRequest } from "./question"
 import { loadTodos } from "./todo"
@@ -1237,6 +1237,34 @@ describe("read", () => {
       .toBe("[703-704]\n703: 공지 설정\n704: 도달 여부\n... (다음 offset 705)")
   })
 
+  test("큰 파일은 첫 요청에 내용을 반환하고 다음 offset으로 이어서 읽는다", async () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `항목 ${i + 1} ${"가".repeat(20)}`)
+    writeFileSync(join(root, "large.txt"), lines.join("\n"))
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("read", { filePath: "large.txt" })
+      if (index === 1) {
+        const result = bodies[1]?.messages.at(-1)?.content ?? ""
+        const offset = Number(/다음 offset (\d+)/.exec(result)?.[1])
+        return tool("read", { filePath: "large.txt", offset })
+      }
+      return textEvents("읽었다")
+    })
+    const session = await openWith("read-large-page", [], { gate })
+
+    await session.handleLine("큰 파일을 읽어")
+
+    const first = bodies[1]?.messages.at(-1)?.content ?? ""
+    const second = bodies[2]?.messages.at(-1)?.content ?? ""
+    const next = Number(/다음 offset (\d+)/.exec(first)?.[1])
+    expect(first).toContain(`1: ${lines[0]}`)
+    expect(first).toContain(`${next - 1}: ${lines[next - 2]}`)
+    expect(second).toContain(`${next}: ${lines[next - 1]}`)
+    expect(second).toContain(`400: ${lines[399]}`)
+    expect(Buffer.byteLength(first)).toBeLessThanOrEqual(16 * 1024)
+    expect(Buffer.byteLength(second)).toBeLessThanOrEqual(16 * 1024)
+  })
+
   test("read_before_write 는 읽지 않은 기존 파일의 편집을 거부한다", async () => {
     writeFileSync(join(root, "croakcode.json"), JSON.stringify({ experimental: { read_before_write: true } }))
     writeFileSync(join(root, "note.txt"), "old\n")
@@ -1332,6 +1360,41 @@ describe("read", () => {
     expect(bodies[1]?.messages.find((message) => message.role === "tool")?.content).toContain("offset은 1 이상")
     await session.handleLine("밖을 읽어")
     expect(bodies[2]?.messages.filter((message) => message.role === "tool").at(-1)?.content).toContain("현재 디렉터리 밖")
+  })
+})
+
+describe("tool round limit", () => {
+  test("남은 라운드를 알리고 마지막 도구 결과를 최종 답변과 함께 저장한다", async () => {
+    const bodies: CapturedBody[] = []
+    const appended: Message[] = []
+    const out: string[] = []
+    writeFileSync(join(root, "source.txt"), "프로젝트 정보\n".repeat(32))
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (body.tool_choice === "none") return textEvents("report.html을 생성했다. 브라우저 검증은 남았다.")
+      if (index === 31) return tool("write", { filePath: "report.html", content: "<h1>프로젝트 분석</h1>" })
+      if (index > 31) return textEvents("이어간다")
+      return tool("read", { filePath: "source.txt", offset: index + 1, limit: 1 })
+    })
+    const session = await openWith("tool-round-limit", out, { gate, onAppend: (message) => appended.push(message) })
+
+    await session.handleLine("이 프로젝트 분석해서 리포트를 로컬 웹으로 만들어")
+
+    expect(bodies).toHaveLength(33)
+    expect(bodies[0]?.messages[0]?.content).toContain("구현과 핵심 검증을 일찍 시작한다")
+    expect(bodies[24]?.messages.at(-1)?.content).toContain("라운드가 8회 남았다")
+    expect(bodies[31]?.messages.at(-1)?.content).toContain("라운드가 1회 남았다")
+    expect(bodies[32]?.tool_choice).toBe("none")
+    expect(bodies[32]?.messages.at(-2)?.content).toContain("report.html")
+    expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>프로젝트 분석</h1>")
+    expect(appended.filter((message) => message.role === "user")).toHaveLength(1)
+    expect(appended.filter((message) => message.role === "tool")).toHaveLength(32)
+    expect(appended.at(-1)?.content).toContain("브라우저 검증은 남았다")
+    expect(out.join("")).toContain("도구 실행 한도에 도달했습니다 (32라운드)")
+
+    await session.handleLine("검증을 이어서 해")
+
+    expect(bodies[33]?.messages.at(-2)?.content).toBe(appended.at(-3)?.content)
+    expect(bodies[33]?.messages.at(-1)?.content).toBe("검증을 이어서 해")
   })
 })
 
@@ -2580,6 +2643,67 @@ describe("question", () => {
 })
 
 describe("shell approval", () => {
+  test("permit이 필요한 턴에서 승인 거부와 경로 오류가 누적돼도 최종 답변을 받는다", async () => {
+    const bodies: CapturedBody[] = []
+    const saved: Message[] = []
+    const permitTools: string[] = []
+    const denied = Array.from({ length: 9 }, (_, index) => ({
+      name: "shell", args: { command: "mkdir", args: [`blocked-${index}`] }, id: `call_blocked_${index}`,
+    }))
+    const calls = [
+      ...denied,
+      { name: "shell", args: { command: "mkdir", args: ["ask-first"] }, id: "call_ask" },
+      { name: "write", args: { filePath: "missing/report.html", content: "no directory" }, id: "call_missing" },
+      { name: "shell", args: { command: "mkdir", args: ["gate-rejected"] }, id: "call_gate" },
+      { name: "write", args: { filePath: "report.html", content: "<h1>Report</h1>" }, id: "call_allowed" },
+    ]
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({
+      permission: { shell: { "*": "deny", "mkdir ask-first": "ask", "mkdir gate-rejected": "allow" } },
+    }))
+    const scripted = permitScriptGate(bodies, (_body, index) =>
+      index === 0 ? multiTool(calls) : textEvents("리포트를 작성했다"),
+    )
+    const gate: Gate = {
+      ...scripted,
+      async post(...request) {
+        const [route, raw] = request
+        if (route === "/v1/execution-permits") {
+          const name = (raw as { tool: string }).tool
+          permitTools.push(name)
+          if (name === "shell") return new Response(null, { status: 403 })
+        } else {
+          const rejected = (raw as CapturedBody).messages.find((message) =>
+            message.role === "tool" && message.tool_call_id !== "call_allowed" && message.content !== UNRUN_RESULT,
+          )
+          if (rejected) return Response.json({
+            error: { message: `unpermitted_tool 도구의 결과가 있다: ${rejected.tool_call_id === "call_missing" ? "write" : "shell"}.` },
+          }, { status: 403 })
+        }
+        return scripted.post(...request)
+      },
+    }
+
+    markPermitsRequired()
+    try {
+      const session = await openWith("permit-unrun", [], { gate, ask: async () => "n", onAppend: (m) => saved.push(m) })
+      await session.handleLine("리포트를 만들고 검사해")
+      expect(bodies).toHaveLength(2)
+      expect(permitTools).toEqual(["shell", "write"])
+      const wireResults = bodies[1]?.messages.filter((m) => m.role === "tool") ?? []
+      expect(wireResults.slice(0, -1)).toHaveLength(12)
+      expect(wireResults.slice(0, -1).every((m) => m.content === UNRUN_RESULT && !("unrunReason" in m))).toBe(true)
+      expect(wireResults.at(-1)?.content).toContain("파일을 썼다: report.html")
+      expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>Report</h1>")
+      expect(["blocked-0", "ask-first", "missing", "gate-rejected"].some((path) => existsSync(join(root, path)))).toBe(false)
+      expect(saved.find((m) => m.tool_call_id === "call_gate")?.unrunReason).toContain("허가 실패")
+      expect(saved.find((m) => m.tool_call_id === "call_ask")?.unrunReason).toContain("승인되지 않았다")
+      expect(session.transcriptText()).toContain("상위 디렉터리를 찾을 수 없다")
+      expect(session.lastAssistantText()).toBe("리포트를 작성했다")
+    } finally {
+      resetPermitsRequiredForTests()
+    }
+  })
+
   test("허용목록 밖 명령은 사용자 승인 후 실행한다", async () => {
     const bodies: CapturedBody[] = []
     const out: string[] = []

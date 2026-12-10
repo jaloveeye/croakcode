@@ -30,7 +30,7 @@ import {
   removeApprovalRule,
   statsHistory,
 } from "./store"
-import type { Message } from "./chat"
+import { UNRUN_RESULT, type Message } from "./chat"
 
 let root = ""
 let prev: string | undefined
@@ -811,13 +811,14 @@ describe("history store", () => {
     store.persist(msg("user", "안녕"))
     store.persist({ role: "user", content: "그림", images: [image] })
     store.persist({ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }] } as Message)
+    store.persist({ role: "tool", content: UNRUN_RESULT, tool_call_id: "c1", unrunReason: "로컬 읽기 거부" })
     store.setStatus("closed")
     store.close()
 
     const data = exportHistory(id)
     expect(data?.version).toBe(1)
     expect(data?.info.id).toBe(id)
-    expect(data?.messages).toHaveLength(3)
+    expect(data?.messages).toHaveLength(4)
 
     const imported = importHistory({ ...data, info: { ...data?.info, id: "ses_imported" } }, root)
     expect(imported.id).toBe("ses_imported")
@@ -994,6 +995,7 @@ describe("history store", () => {
       content: "비밀 답",
       tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: JSON.stringify({ filePath: "secret.txt" }) } }],
     } as Message)
+    store.persist({ role: "tool", content: UNRUN_RESULT, tool_call_id: "c1", unrunReason: "로컬 진단에만 남는 경로" })
     store.setStatus("closed")
     store.close()
 
@@ -1003,6 +1005,7 @@ describe("history store", () => {
     expect(data?.messages[1]?.images).toBeUndefined()
     expect(data?.messages[2]?.content).toBe("[redacted:assistant]")
     expect(data?.messages[2]?.tool_calls?.[0]?.function.arguments).toBe("{}")
+    expect(data?.messages[3]?.unrunReason).toBeUndefined()
   })
 
   test("import 는 같은 id 와 잘못된 형식을 거부한다", () => {

@@ -888,6 +888,7 @@ function redactExportMessage(message: Message): Message {
     ...message,
     content,
     images: undefined,
+    unrunReason: undefined,
     ...(toolCalls ? { tool_calls: toolCalls } : {}),
   }
 }
@@ -1158,6 +1159,7 @@ function normalizeImportMessage(raw: unknown, index: number): Message {
     ...(images ? { images } : {}),
     ...(toolCalls ? { tool_calls: toolCalls } : {}),
     ...(toolCallId !== undefined ? { tool_call_id: toolCallId } : {}),
+    ...(role === "tool" && typeof raw.unrunReason === "string" ? { unrunReason: raw.unrunReason } : {}),
   }
 }
 

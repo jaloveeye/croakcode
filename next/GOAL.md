@@ -7,8 +7,8 @@
 
 ## 0. 목표
 
-`next/`가 기존 croakcode(`upstream/`, opencode fork 본체)와 **동일한 사용성**을 제공하고,
-최종적으로 기존 `croakcode` 배포 바이너리를 대체하는 것이 목표다.
+`next/`의 목표는 루프·도구 실행·맥락 관리·권한·복구를 직접 설계하고 검증할 수 있는 독립 에이전트 하네스다.
+기존 croakcode(`upstream/`, OpenCode 포크)와 설치된 OpenCode를 실제 작업의 비교 기준으로 삼아 기존 배포 바이너리를 대체한다.
 
 동등성은 “명령이 존재하는가”가 아니라 **기존 사용자가 같은 방식으로 같은 일을 끝낼 수 있는가**로 판정한다.
 따라서 아래 세 축을 함께 본다.
@@ -48,9 +48,14 @@
 
 | 항목 | 값 |
 |---|---|
-| 기준일 | 2026-12-09 |
-| 기준 커밋 | `7e526d7` (v0.7.17 검증 기록) + 셸 취소·부분 읽기·상태 확인·정규식 검색·부분 저장·출력 보관·재시도·읽기 상태 작업 트리 |
-| 비교 대상 | `next/` (배포 소스, `package:release` → `dist/release/<version>`) vs `upstream/` (이전 `croakcode`) |
+| 기준일 | 2026-12-10 |
+| 기준 커밋 | `e22d938` (`v0.7.18` 릴리스 검증 기록) + 모델 도구 실행 한도 처리와 대형 파일 첫 페이지 작업 트리 |
+| 비교 대상 | `next/` (배포 소스), 이전 `croakcode` `v0.6.16` (비교 소스), OpenCode `0.0.0-dev-202611060546` (로컬 리포트 실행 비교) |
+| 변경 전 실사용 격차 | [최초 리포트 요청 비교](./EQUIVALENCE.md#2026-12-10-로컬-웹-리포트-요청의-opencodecroakcode-비교). `v0.7.18`은 32라운드·호출 69회 뒤 파일 생성 없이 종료했다. 당시 OpenCode는 16라운드에서 첫 파일을 쓰고 20라운드까지 리포트 파일 5개를 만들었다. 로컬 HTTP 200을 확인했다 |
+| 이번 작업 검증 | `bun test ./next --only-failures` 933 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` Linux PTY 42개 검사 통과 |
+| WSL 로컬 설치 | `0.7.19-dev.6e9818a600f1` Linux x64 빌드가 `croakcode`에서 실행된다. 설치 파일의 SHA-256, TUI E2E 42개, 실제 게이트에서 거부 뒤 최종 답변 표시·저장을 확인했다. 이전 `0.7.19-dev.4e1da3a5e4d4`는 `croakcode.bak-wsl-20261210-091812`로 보관했다 |
+| WSL 리포트 1차 재현 | 동일 `dev-main`·`high`로 순차 실행했다. 첫 파일은 croakcode 11분 21초, OpenCode 7분 40초. 둘 다 Chromium 렌더링을 확인했다. croakcode는 11분 53초에 게이트 403, OpenCode는 12분 31초까지 최종 답변 미확인. 정상 종료 보조 검사에서는 두 TUI의 실시간 표시·종료 후 유지·재열기 복원을 확인했다. [재현 결과](./EQUIVALENCE.md#wsl-리포트-1차-재현-결과-2026-12-10) |
+| 승인 거부 뒤 턴 유지 | 로컬 정책·사용자 승인·게이트 permit 거부와 쓰기 사전 검사 오류는 permit 세션에서 첫 요청부터 게이트 계약의 미실행 결과로 제출한다. 실제 게이트의 `pwd` 거부 → 읽기 → 최종 답변에서 이전 WSL 빌드는 403 복구 1회, 수정본은 0회였다. 리포트 전체 재실행은 미검증이다 |
 | `next` 테스트 기록 | 930 pass / 0 fail (`bun test ./next --only-failures`, 48개 파일, 2026-12-09). `bun run build:next` 통과. Linux PTY E2E 42개 검사 통과(무인자 홈·탭 제목·홈 스크롤·`/status`·종료 resume 안내·로컬/원격 TUI). 별도 PTY 비교에서 `none` 턴의 로컬 SSH가 Esc 후 26ms에 닫히고 142ms에 중단 표시를 확인했다. 세션/run CLI 표면·run JSON 이벤트·usage/cache 계산·스트림 상한·좁은 화면 표 접기·스트리밍 스크롤 앵커·모델 내부 스트림·doom loop·스트림 idle/compaction 예외·부분 답변 보존·모델별 추론 수준 저장·밀리초 진행 갱신·멀티라인 입력·resume 이전 대화 복원·질문 대화상자·403 permit 복구·전체 명령 메뉴·다음 행동 Tab 제안·실행 중 셸 취소·큰 파일 부분 읽기·상태 확인 예산·permit 복구 뒤 run 이벤트·ripgrep 정규식 검색·중단 부분 저장·출력 원문 보관·5xx 재시도·read_before_write/read_dedup 테스트 포함 |
 | 루트 테스트 기록 | 181 pass / 0 fail (`scripts/phase1-headless-check.sh` 선행, `bun run test`, 2026-12-09) |
 | 배포 상태 | `next/`가 기존 `croakcode` 릴리스(`package:release` → `bin/croakcode`+`config/`+`manifest.json` product `croakcode`)와 `v*` 태그 릴리스 CI의 소스다. `scripts/install.sh`·`install.ps1` 설치, `croakcode upgrade`, `uninstall`(기존 설치 경로 포함), 설치본 `~/.croakcode` 전역 설정 로드를 로컬에서 검증했다. `v0.7.0`(CI run 47749994418)·`v0.7.1`(CI run 48196237844)·`v0.7.2`(CI run 48200514499)·`v0.7.3`(CI run 48203283846)을 GitHub Release로 게시했다. v0.7.3 게시본 linux-x64 체크섬·`--version`=`0.7.3`·`resume --session` 이전 대화 표시를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-101732`). `v0.7.4`(CI run 48209495633)는 403 permit 자동 복구·질문 대화상자·전체 명령 메뉴를 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.4`·TUI 전체 명령 메뉴·resume 이전 대화를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-110225`). `v0.7.5`(CI run 48212180835)는 응답 뒤 다음 행동 Tab 제안을 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.5`를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-112213`). 게이트 `/download`에도 v0.7.5를 게시해 manifest `latest 0.7.5`·`minimum 0.7.0`, 설치 페이지·`install.sh` 게이트 주소 채움, 임시 HOME `install.sh` 설치(`0.7.5`)와 0.6.16→0.7.5 `upgrade`를 확인했다. `v0.7.6`(CI run 48229418581)은 doom loop·스트림 idle/compaction 예외·부분 답변 보존을 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.6`을 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-133556`). 게이트 `/download`에도 v0.7.6을 게시해 manifest `latest 0.7.6`·`minimum 0.7.0`, `/download/` 버전 0.7.6, 임시 HOME 0.7.5 설치본에서 `upgrade` 후 `0.7.6`을 확인했다. `v0.7.7`은 세션/run CLI 표면과 좁은 화면 표 접기를 GitHub Release로 게시했고(CI run 48235204162), 게이트/로컬 설치는 스트리밍 스크롤 수정을 포함한 `v0.7.8`에서 함께 반영한다. `v0.7.8`(CI run 48236332774)은 스트리밍 스크롤 앵커 수정을 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.8`을 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-143108`). 게이트 `/download`에도 v0.7.8을 게시해 manifest `latest 0.7.8`·`minimum 0.7.0`, `/download/` 버전 0.7.8, 임시 HOME 0.7.6 설치본에서 `upgrade` 후 `0.7.8`을 확인했다. `v0.7.9`(CI run 48238299333)는 run JSON 이벤트·종료 코드를 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.9`를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-144740`). 게이트 `/download`에도 v0.7.9를 게시해 manifest `latest 0.7.9`·`minimum 0.7.0`, `/download/` 버전 0.7.9, 임시 HOME 0.7.8 설치본에서 `upgrade` 후 `0.7.9`를 확인했다. `v0.7.10`(CI run 48240966185)은 usage/cache 계산과 스트림 상한을 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.10`을 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-150734`). 게이트 `/download`에도 v0.7.10을 게시해 manifest `latest 0.7.10`·`minimum 0.7.0`, `/download/` 버전 0.7.10, 임시 HOME 0.7.9 설치본에서 `upgrade` 후 `0.7.10`을 확인했다. `v0.7.11`은 허가 복구 알림을 기본으로 숨기는 릴리스를 GitHub Release로 게시했고(CI run 48243099227), 게이트/로컬 설치는 입력 깜빡임 수정을 포함한 `v0.7.12`에서 함께 반영한다. `v0.7.12`(CI run 48244242426)는 스트리밍 중 입력 깜빡임을 없앤 릴리스이며, 게시본 linux-x64 체크섬·`--version`=`0.7.12`를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-153220`). 게이트 `/download`에도 v0.7.12를 게시해 manifest `latest 0.7.12`·`minimum 0.7.0`, `/download/` 버전 0.7.12, 임시 HOME 0.7.10 설치본에서 `upgrade` 후 `0.7.12`를 확인했다. `v0.7.13`(CI run 48247896021)은 답변 중 프롬프트 FIFO 큐를 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.13`을 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-155933`). 게이트 `/download`에도 v0.7.13을 게시해 manifest `latest 0.7.13`·`minimum 0.7.0`, `/download/` 버전 0.7.13, 임시 HOME 0.7.12 설치본에서 `upgrade` 후 `0.7.13`을 확인했다. `v0.7.14`(CI run 48251675038)는 답변 중 상태 변경 명령 차단과 Alt+S submit-now를 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.14`를 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-162608`). 게이트 `/download`에도 v0.7.14를 게시해 manifest `latest 0.7.14`·`minimum 0.7.0`, `/download/` 버전 0.7.14, 임시 HOME 0.7.13 설치본에서 `upgrade` 후 `0.7.14`를 확인했다. `v0.7.15`는 드래그 선택 중 화면 고정 릴리스를 GitHub Release로 게시했고(CI run 48253483582), 게이트/로컬 설치는 compaction 진행 표시·자동완성 기본 끔를 포함한 `v0.7.16`에서 함께 반영한다. `v0.7.16`(CI run 48254757944)은 `/compact` 시작 즉시 `대화 압축 중` 상태와 진행 안내를 표시하는 릴리스이며, 게시본 linux-x64 체크섬·`--version`=`0.7.16`을 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-164819`). 게이트 `/download`에도 v0.7.16을 게시해 manifest `latest 0.7.16`·`minimum 0.7.0`, `/download/` 버전 0.7.16, 임시 HOME 0.7.14 설치본에서 `upgrade` 후 `0.7.16`을 확인했다. `v0.7.17`(CI run 48257834288)은 TUI 자동완성을 기본으로 끄는 릴리스이며, 게시본 linux-x64 체크섬·`--version`=`0.7.17`을 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261209-170900`). 게이트 `/download`에도 v0.7.17을 게시해 manifest `latest 0.7.17`·`minimum 0.7.0`, `/download/` 버전 0.7.17, 임시 HOME 0.7.16 설치본에서 `upgrade` 후 `0.7.17`을 확인했다. `v0.7.18`(CI run 48424218679)은 이전 croakcode 대조 수정·부분 저장·출력 보관·재시도·`/` 명령 메뉴 복구를 포함하며, 게시본 linux-x64 체크섬·`--version`=`0.7.18`을 확인한 뒤 로컬 설치본을 교체했다(백업 `croakcode.bak-20261210-075038`). 게이트 `/download` 게시 도구와 자격 증명은 이 작업공간에 없어 v0.7.18 게이트 반영은 미실행이다. 별도 `croakcode-next` 채널도 유지한다 |
@@ -63,6 +68,7 @@
 | 기본 진입 | 인자 없이 TUI 실행 (`tui-thread`, `$0`) | TTY에서 인자 없이 `session` TUI, `[project]`/`tui-thread` 별칭은 프로젝트·이어가기·첫 프롬프트 옵션 지원, 비TTY에서는 사용법 출력 | 동등 | TUI 자체 품질은 §8 참조 |
 | 비대화형 `run` | 메시지·도구·세션·포맷·첨부·모델·에이전트·권한 옵션을 갖춘 완전한 에이전트 실행 | 프롬프트를 세션 에이전트로 실행하고 `--format text\|json`, `--attach`, `--agent`, `--model`, `--yes` 지원. 기존 `run <file> [prompt]`는 파일 요약 모드로 유지 | 부분~동등 | 권한 규칙 세밀도·MCP/플러그인 옵션 차이 |
 | 대화형 세션 | 풀 TUI + 서버/세션 코어 | 자체 TUI + 자체 세션 루프 | 부분 | TUI·세션 코어가 별도 구현이라 세부 동작 차이 |
+| 에이전트 루프·진척 | 에이전트 `steps`·기본 상한 없음, part 영속 | 일반 기본 32 도구 라운드·하위 16, 연속 동일 호출 3회 감지. 최대 8라운드 전부터 남은 횟수를 모델에 알리고 한도 뒤 도구 없이 마지막 결과를 정리해 저장한다 (`next/chat.ts`, `next/session.ts`) | 부분 | 에이전트별 단계 예산, 탐색에서 구현으로의 전환, 산출물 검증, 동일 요청 실측 |
 | 에이전트 역할 | `opencode.json`/`.croakcode/agent/*.md` 커스텀 정의 | 내장 12개 + `.croakcode`/`.opencode`의 `agent(s)/*.md` frontmatter와 `croakcode.json`/`opencode.json` `agent` 정의 | 부분~동등 | 도구 표현·권한 세밀도 차이 |
 | 위임(`task`) | 감사·영속 태스크·백그라운드·취소 포함 Phase 4 | `tasks`·`task_audit` 영속, `task_id` 재개, 백그라운드 실행, `/tasks` 상태·결과·감사·취소·principal 폐기, 결과 전달 가드(CX-03), 깊이 3, 최대 4 병렬, 원격 목록·상세·취소 API, principal 발급·폐기·capability/만료, permit nonce·정책 리비전 감사, run-id 기반 결과 전달 가드, run/grant 레지스트리 영속·감사 연결, 세션 루트 run(1세션 1활성), 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability·scope/constraint 상승 차단, 위임 권한 전용 승인 대화상자 | 부분~동등 | 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이 |
 | `plan` / `question` | 계획 전환·질문 흐름 | 유사하게 구현. TUI `question`은 선택지·직접 입력 줄이 있는 대화상자로 받고 답을 대화 기록에 남긴다 | 부분~동등 | 세부 정책 차이 |
@@ -77,12 +83,13 @@
 
 | 도구 | 기존 croakcode | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| `read` | 범용·큰 파일 부분 읽기, `read_dedup`, `read_before_write` | cwd 내 상대 경로, offset/limit. 큰 파일은 요청 범위까지만 최대 8 MiB를 탐색하고 도구 반환을 16 KiB로 제한. `experimental.read_dedup`·`read_before_write` 지원 | 부분~동등 | 전체 읽기는 16 KiB 초과 시 범위를 지정해야 하고, 디렉터리·이미지/PDF는 `read`가 아닌 `ls`·`glob`·이미지 첨부로 처리한다 |
+| `read` | 범용·큰 파일 부분 읽기, `read_dedup`, `read_before_write` | cwd 내 상대 경로, offset/limit. 큰 파일은 첫 요청에서 16 KiB 내 텍스트와 다음 offset을 반환하며 최대 8 MiB를 탐색한다. `experimental.read_dedup`·`read_before_write` 지원 (`next/fsafe.ts`, `next/session.ts`) | 부분~동등 | 이전판의 50 KiB 반환 범위와 차이가 있다. 디렉터리·이미지/PDF는 `ls`·`glob`·이미지 첨부로 처리한다 |
 | `write` / `edit` | 범용, 크기 제한 완화 | session 전용, 64 KiB/16 KiB, permit | 부분 | `run` 불가, 대용량 파일 불가 |
 | `apply_patch` | upstream 형식 | 동일 형식·다중 파일·permit | 부분 | cwd 밖·대용량 제한 |
 | `glob` / `grep` | ripgrep 기반 범용 | 모델 `grep`은 ripgrep 정규식으로 검증된 파일을 검색한다. 로컬 `/grep`·찾기 API는 리터럴 검색을 지원한다 | 부분~동등 | `grep`은 path 정렬·5초 제한·8 MiB 파일 상한, `glob`은 로컬 순회 200건/깊이 12다. 이전판의 mtime 정렬·partial 안내와 다르다 |
 | `shell` | 임의 argv + 사용자 승인 | 임의 argv. 안전 허용목록 7개는 자동, 그 외는 TUI/REPL·서버 API·ACP 클라이언트·`run --yes` 승인 후 실행. 승인 전에는 permit 미생성. 프로젝트/워크스페이스/전역 단위 승인 규칙을 저장하고 `/permissions`로 조회·삭제·deny 추가. 턴 취소 시 실행 중인 모델 셸 명령을 종료하고 Unix에서는 같은 프로세스 그룹도 종료 | 부분~동등 | 세부 규칙 차이. Windows는 직접 시작한 프로세스만 종료 |
 | 오류 재시도 | 5xx·rate limit·`Retry-After` 지수 백오프 | 408/409/429/5xx 최대 3회, `Retry-After` 존중, 빈 일반 응답 1회 재요청 | 동등에 가까움 | 사용량 패널 정체 표시는 없음 |
+| 승인 거부 뒤 도구 응답 | permit이 없는 오류는 게이트 계약의 미실행 표식으로 직렬화 | permit 세션의 사전 검사·승인 거부·발급 실패를 즉시 미실행 결과로 제출하고 상세 사유는 세션 이력에 보존한다 (`next/session.ts`, `next/chat.ts`, `next/store.ts`) | 부분~동등 | 과거 이력은 기존 403 복구 경로를 사용한다. 거부 사유는 로컬 기록에 표시한다 |
 | 응답 저장·중단 | 이벤트마다 part 저장, 중단 도구 `interrupted` | 턴 종료 시 일괄 저장. 중단·오류 시 `onPartial`로 지금까지 이력과 `ABORTED_RESULT` tool 메시지를 저장 | 부분~동등 | 스트리밍 중 텍스트 실시간 저장은 이전판이 더 세밀 |
 | `task` | 영속·감사·백그라운드 위임 | 영속 태스크·`task_id` 재개·백그라운드·`/tasks` 취소/principal 폐기·도구 결정 감사·결과 전달 가드(CX-03)·원격 목록/상세/취소 API, principal 발급·폐기·capability/만료, permit nonce·정책 리비전 감사, run-id 기반 결과 전달 가드, run/grant 레지스트리 영속·감사 연결, 세션 루트 run(1세션 1활성)과 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability(pattern/action)와 grant scope/constraint 상승 차단, 위임 권한 전용 승인 대화상자 | 부분~동등 | 업스트림 delegation 레지스트리·조직 정책 레이어와 세부 구조 차이 |
 | `todowrite` | todo 도구 | 세션별 JSON, `/todos` | 부분 | 영속·표시는 충분, 모델/서버 연동 차이 |
@@ -276,6 +283,22 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 > 세션/run 수명주기 상세 설계: [`docs/superpowers/plans/2026-12-09-session-run-lifecycle-design.md`](../docs/superpowers/plans/2026-12-09-session-run-lifecycle-design.md)
 
+### 독립 에이전트 하네스 실행 계획
+
+첫 목표는 WSL의 `croakcode`에서 프로젝트 분석부터 리포트 파일 생성, 실행, 검증까지 한 작업으로 끝내는 것이다. 이 작업을 첫 재현 사례로 삼고, 이후 다중 파일 수정과 테스트, 권한 거부 뒤 대체 경로, 맥락 초과, 강제 종료 뒤 재개로 검증 범위를 넓힌다. 순서와 우선순위는 현재 관측을 바탕으로 정한 초안이다. [실측과 비교 근거](./EQUIVALENCE.md#2026-12-10-로컬-웹-리포트-요청의-opencodecroakcode-비교)
+
+| 순서 | 우선순위 | 할 일 | 현재 상태 | 완료 기준 |
+|---:|---|---|---|---|
+| 1 | P0 | **리포트 작업을 재현 가능한 평가로 만들기** | 1차 순차 비교 완료. 두 산출물의 Chromium 렌더링 검증, 리포트 턴의 정상 종료·최종 답변은 재현되지 않음. 정상 종료 보조 검사는 양쪽 통과 | OpenCode와 `next`를 같은 저장소 스냅샷과 프롬프트로 각각 격리된 작업 디렉터리에서 반복 실행한다. 물리 모델·추론 수준·권한 조건을 맞추고 역할·요청 별칭 등 남은 차이를 기록한다. 파일 생성·HTTP·브라우저 렌더링과 턴 정상 종료·답변 보존을 각각 판정한다 |
+| 2 | P0 | **실행과 모델 요청 관측** | 단계별 시간과 토큰 기록 있음. 실패 사유와 실제 요청 구성이 한곳에 없음 | 역할·모델 별칭·추론 수준의 설정 출처, 노출 도구, 라운드별 결과, 승인 대기·거부·시간 초과·재시도·종료 사유를 한 실행 기록에서 비교한다. 민감한 인자와 인증 토큰은 기록에서 제외한다 |
+| 3 | P0 | **에이전트 루프와 진행 제어** | 동일 호출 감지, 남은 라운드 안내, 한도 도달 시 정리 저장 구현 | 쓰기가 필요한 작업이 조사에 머무를 때 확보한 근거를 바탕으로 구현에 착수하거나 막힌 이유를 보고한다. 에이전트별 예산을 적용하고, 검증된 완료·한도 도달·권한 대기·취소를 구분한다 |
+| 4 | P0 | **도구 호출 계약과 권한 정리** | 대형 파일 페이지 읽기, argv, 승인·permit 구현. 명령 형태 오류와 거부 원인 전달에 차이 있음 | 모델이 입력 오류와 승인 거부를 구분한다. 항상 금지된 도구는 노출에서 제외하고 인자별 권한은 실행 직전에 확인한다. 파일 묶음 읽기와 테스트 실행을 허용 범위 안에서 완료한다 |
+| 5 | 보류 | **WSL 셸 격리 검증** | 내장 도구의 파일 경계와 셸 승인 있음. 거버넌스 확장은 후순위로 두고 도구 오류가 턴을 막는 경로를 먼저 수정했다 | 허용한 작업 경로와 네트워크 범위를 프로세스 수준에서 적용한다. 과제용 파일·테스트 실행, 범위 밖 접근 차단, 취소 후 자손 프로세스 종료를 검증한다 |
+| 6 | P0 | **도구 체크포인트와 세션 재개** | 정상 종료와 처리한 중단에서 이력 저장. 강제 종료 시 누락 가능 | 쓰기를 마친 직후 프로세스를 종료한 뒤 같은 세션에서 결과와 검증 상태를 복원한다. 완료한 부작용을 중복 실행하지 않고 실행 결과가 불확실한 도구는 다시 실행하기 전에 상태를 확인한다 |
+| 7 | P1 | **턴 내부 맥락 복구와 작업 기억** | 성공 턴 뒤 요약 압축. 첫 장기 턴의 과부하 복구는 부족 | 첫 턴에서 맥락이 넘치는 재현 사례를 통과한다. 요약 후에도 사용자 요구, 변경 파일, 승인 범위, 검증 결과, 남은 작업을 보존한다 |
+| 8 | P1 | **내 작업 방식에 맞는 프로젝트 설정** | 역할과 도구 설정, 위임 런타임 있음. 에이전트별 모델·추론·예산과 적용 출처는 부분 구현 | 프로젝트에서 역할별 도구·모델·추론·예산·검증 명령을 설정한다. 실제 적용값과 출처를 CLI에서 확인하고 위임의 권한 범위를 회귀 테스트한다 |
+| 9 | P1 | **대표 작업 평가를 WSL 배포 기준에 연결** | 로컬 설치, 버전 표시, 백업, TUI E2E 검증 완료. 실제 작업 평가와는 미연결 | 후보 빌드마다 대표 작업 완료율과 실패 유형을 기록한다. 첫 산출물까지 라운드, 재시도, 시간, 토큰은 기준선과 비교한다. 권한·재개 회귀와 설치·롤백을 함께 확인한다 |
+
 ### P0 — 이것 없이는 “동등” 불가
 
 - [x] `shell` 일반화 + TUI/REPL 승인: 임의 argv, 허용목록 밖 사용자 승인, 승인 전 permit 미생성
@@ -358,6 +381,11 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-10 | 승인 거부 뒤 턴 유지 | permit 세션에서 실행 전 거부된 호출을 처음부터 게이트 계약의 미실행 표식으로 보내고, 진단을 로컬 세션 기록에 보존한다 (`next/chat.ts`, `next/session.ts`, `next/store.ts`). 수정 빌드를 WSL `croakcode`에 설치했다 | 전체 934 pass / 0 fail, 빌드 통과. 실제 게이트에서 `pwd` 거부 후 기존 빌드의 복구 1회, 수정된 설치본의 복구 0회를 확인했다. 두 실행 모두 허용된 파일 읽기와 최종 응답을 저장했다 |
+| 2026-12-10 | WSL 1차 실측 | 동일 `dev-main`·`high`로 로컬 웹 리포트를 두 TUI에서 순차 실행했다. 첫 파일 시각, 턴 종료·관측 한도, 브라우저 렌더링, 대화창 보존을 각각 기록했다 | croakcode 29라운드·88회와 마지막 게이트 403, OpenCode 41라운드·97회와 관측 한도 종료. 두 리포트 HTTP 200과 Chromium 렌더링 확인. 별도 정상 종료 작업은 생성 중 표시·종료 후 유지·세션 재열기 통과 |
+| 2026-12-10 | 로드맵 | 독립 에이전트 하네스의 후속 작업을 순서·우선순위·현재 상태·완료 기준으로 정리했다 | 기존 OpenCode 비교와 WSL 설치 검증을 근거로 작성. 첫 평가 대상은 수정본으로 웹 리포트를 완성하는 시나리오다 |
+| 2026-12-10 | WSL 로컬 빌드 | `0.7.19-dev.4e1da3a5e4d4` Linux x64 바이너리를 기존 WSL `croakcode` 실행 경로에 설치했다. 스테이징 소스에 로컬 버전을 넣고 TUI E2E가 검사 대상 바이너리의 버전을 읽도록 수정했다 (`next/e2e-tui.py`) | WSL `/tmp`에서 `croakcode --version` 확인, 설치 파일과 빌드 파일 SHA-256 일치, 백업 바이너리 `0.7.18` 확인, 설치본 TUI E2E 42개 통과 |
+| 2026-12-10 | 작업 트리 | OpenCode와 `v0.7.18`의 같은 로컬 리포트 요청을 세션 이력으로 비교하고 루프·도구·격리·권한·맥락·모델·역할·복구·산출물 검증 격차를 기록한다. 대형 파일 첫 페이지와 다음 offset, 한도 전 진행 안내, 한도 뒤 도구 없는 정리와 저장을 구현한다 (`next/EQUIVALENCE.md`, `next/chat.ts`, `next/fsafe.ts`, `next/session.ts`) | 933 pass / 0 fail, 빌드 통과, Linux PTY E2E 42개 검사 통과. 두 페이지 연속 읽기, 32번째 도구의 파일 쓰기와 최종 응답·재개 이력, 정리 중 도구 호출 거부를 검증했다. 수정본의 실제 모델 리포트 재실행은 미검증 |
 | 2026-12-10 | v0.7.18 | GitHub Release v0.7.18 게시를 검증한다. linux-x64 아카이브 체크섬, `--version`=`0.7.18`, 5개 타깃·`SHA256SUMS`·`manifest.json` 자산을 확인하고 로컬 설치본을 교체했다. 게이트 `/download`는 publisher/자격 증명 부재로 미실행 | `release` run 48424218679 success. 자산 `croakcode-0.7.18-{linux-x64,linux-arm64,darwin-x64,darwin-arm64}.tar.gz`·`windows-x64.zip`·`SHA256SUMS`·`manifest.json`, prerelease=false. `sha256sum -c` OK, 바이너리 `--version`=`0.7.18`, 로컬 `~/.local/bin/croakcode --version`=`0.7.18`(백업 `croakcode.bak-20261210-075038`). `bun test ./next` 930 pass / 0 fail, 루트 181 pass / 0 fail, Linux PTY E2E 42개 통과 |
 | 2026-12-09 | 작업 트리 | TUI에서 `/` 명령 메뉴가 `autocomplete: false` 기본값 때문에 열리지 않던 문제를 고친다. 슬래시 메뉴는 명령 탐색의 기본 UI로 항상 열고, `autocomplete`는 `@` 파일 후보와 Tab 다음 행동 제안에만 적용한다(`next/tui.ts`, `next/tui.test.ts`, 문서) | `bun test next/tui.test.ts -t "autocomplete false"` 통과. `autocomplete: false`에서 `/` 입력 시 `/model`과 `전체 N개`가 보이고, `@` 파일·Tab 제안은 숨는 회귀 테스트를 유지한다 |
 | 2026-12-09 | 작업 트리 | 이전 croakcode `327367d`와 `next`의 입력→요청→탐색→도구→저장 차이를 전체 기록하고, 동작이 다른 부분을 맞춘다. 큰 도구 출력 원문 보관(모델 도구·셸, `next/truncate.ts`), 중단·오류 시 부분 이력과 `ABORTED_RESULT` 저장(`next/chat.ts`, `next/session.ts`), permit 403 복구를 call ID/최근 결과로 축소, 408/409/429/5xx 재시도와 빈 응답 1회 재요청, `experimental.read_dedup`/`read_before_write`(`next/config.ts`, `next/session.ts`) | `bun test ./next --only-failures` 930 pass / 0 fail, 루트 181 pass / 0 fail, `bun run build:next` 통과, Linux PTY E2E 42개 통과. 503 후 재시도, 빈 응답 재요청, 과거 grep 결과를 남기는 permit 복구, 중단 전 user 메시지·ABORTED 결과 재개 포함, truncation 원문 파일, 읽기 전 쓰기·중복 읽기 테스트를 추가했다. 남은 차이는 `next/EQUIVALENCE.md`의 2026-12-09 세부 차이 표에 기록했다 |
