@@ -4,9 +4,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   MAX_IMAGE_BYTES,
+  MAX_REQUEST_IMAGES,
   describeImage,
   formatBytes,
   imageDataUrl,
+  limitRequestImages,
   readClipboardImage,
   readImageFile,
   sniffImageMime,
@@ -80,6 +82,78 @@ describe("readImageFile", () => {
     expect(() => readImageFile(text)).toThrow("지원하지 않는 이미지 형식")
 
     expect(() => readImageFile(join(temp(), "missing.png"))).toThrow("찾을 수 없다")
+  })
+})
+
+describe("모델 요청 이미지 한도", () => {
+  function imagePart(n: number) {
+    return { type: "image_url", image_url: { url: `https://example.test/img-${n}.png` } }
+  }
+
+  test("한도 이하이면 원본 배열을 그대로 돌려준다", () => {
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "hi" }, imagePart(1)] },
+      { role: "user", content: Array.from({ length: MAX_REQUEST_IMAGES - 1 }, (_, i) => imagePart(i + 2)) },
+    ]
+    const result = limitRequestImages(messages)
+    expect(result.messages).toBe(messages)
+    expect(result.imageCount).toBe(MAX_REQUEST_IMAGES)
+    expect(result.omittedImageCount).toBe(0)
+  })
+
+  test("총 68장이면 앞 4장만 탈락하고 최신 64장이 남는다", () => {
+    const messages = Array.from({ length: 68 }, (_, i) => ({
+      role: "user",
+      content: [{ type: "text", text: `m${i}` }, imagePart(i)],
+    }))
+    const snapshot = JSON.stringify(messages)
+    const result = limitRequestImages(messages)
+    expect(result.imageCount).toBe(64)
+    expect(result.omittedImageCount).toBe(4)
+    expect(JSON.stringify(messages)).toBe(snapshot)
+    const kept: number[] = []
+    for (const message of result.messages as { content: { type: string; image_url?: { url: string } }[] }[]) {
+      for (const part of message.content) {
+        if (part.type === "image_url") kept.push(Number(part.image_url!.url.match(/img-(\d+)/)![1]))
+      }
+    }
+    expect(kept).toEqual(Array.from({ length: 64 }, (_, i) => i + 4))
+    const first = (result.messages[0] as { content: { type: string; text?: string }[] }).content
+    expect(first.some((part) => part.type === "text" && part.text?.includes("이전 이미지 1개"))).toBe(true)
+  })
+
+  test("한도가 메시지 중간에 걸려도 텍스트와 최신 이미지 순서를 유지한다", () => {
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: [{ type: "text", text: "old" }, imagePart(0), imagePart(1)] },
+      { role: "assistant", content: [{ type: "text", text: "ok" }], tool_call_id: "t1" },
+      { role: "user", content: Array.from({ length: 66 }, (_, i) => imagePart(i + 2)) },
+    ]
+    const snapshot = JSON.stringify(messages)
+    const result = limitRequestImages(messages)
+    expect(result.imageCount).toBe(64)
+    expect(result.omittedImageCount).toBe(4)
+    expect(JSON.stringify(messages)).toBe(snapshot)
+    expect(result.messages[0]).toBe(messages[0])
+    expect(result.messages[2]).toBe(messages[2])
+    const oldContent = (result.messages[1] as { content: { type: string; text?: string }[] }).content
+    expect(oldContent[0]).toEqual({ type: "text", text: "old" })
+    expect(oldContent.filter((part) => part.type === "image_url")).toHaveLength(0)
+    expect(oldContent[oldContent.length - 1]).toEqual({
+      type: "text",
+      text: "[croakcode: 이전 이미지 2개가 이번 요청에서 생략됐다. 필요하면 다시 첨부를 요청한다.]",
+    })
+    const latest = (result.messages[3] as { content: { type: string; image_url?: { url: string } }[] }).content
+    const urls = latest.filter((part) => part.type === "image_url").map((part) => part.image_url!.url)
+    expect(urls).toEqual(Array.from({ length: 64 }, (_, i) => `https://example.test/img-${i + 4}.png`))
+  })
+
+  test("malformed 메시지와 비배열 content 는 그대로 통과한다", () => {
+    const messages = [null, { role: "user", content: "plain" }, { role: "user" }, 42]
+    const result = limitRequestImages(messages)
+    expect(result.messages).toBe(messages)
+    expect(result.imageCount).toBe(0)
+    expect(result.omittedImageCount).toBe(0)
   })
 })
 

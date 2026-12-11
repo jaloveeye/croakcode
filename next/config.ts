@@ -46,9 +46,9 @@ export type ConfigCommand = {
 export type ConfigExperimental = {
   readBeforeWrite?: boolean
   readDedup?: boolean
-  /** 이전 croakcode 설정과 호환하려고 읽는다. 아직 요청 구성에는 적용하지 않는다. */
+  /** 고정 역할·프로젝트 지시와 그 턴의 변동 시스템 안내를 분리한다. */
   stablePromptPrefix?: boolean
-  /** 이전 croakcode 설정과 호환하려고 읽는다. 아직 도구 정의를 지연하지 않는다. */
+  /** 확장 도구 정의를 첫 도구 라운드 이후로 미룬다. */
   deferredTools?: boolean
 }
 

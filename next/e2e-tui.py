@@ -130,6 +130,9 @@ def main():
     }
     for k in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"):
         os.makedirs(env[k], exist_ok=True)
+    env["CROAKCODE_TUI_CONFIG"] = os.path.join(base, "tui.json")
+    with open(env["CROAKCODE_TUI_CONFIG"], "w", encoding="utf-8") as f:
+        json.dump({"promptShortcuts": {"alt+1": "진행해"}}, f)
 
     work = os.path.join(base, "work")
     os.makedirs(os.path.join(work, "src", "deep"), exist_ok=True)
@@ -302,7 +305,15 @@ def main():
         time.sleep(0.2)
         beta.read(0.2)
 
-        print("[4e] beta 이미지 첨부")
+        print("[4e] beta 프롬프트 단축키")
+        beta.send("\x1b1")
+        check("Alt+1 문구 입력", "진행해" in strip(beta.read(0.4)))
+        beta.send(" 확인")
+        check("단축키 문구 편집", "진행해 확인" in strip(beta.read(0.4)))
+        beta.send("\x15")  # Ctrl+U로 입력 정리
+        beta.read(0.2)
+
+        print("[4f] beta 이미지 첨부")
         beta.send("/image clip.png\r")
         time.sleep(0.4)
         beta.read(0.3)

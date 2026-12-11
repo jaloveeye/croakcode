@@ -40,6 +40,17 @@ bun run package:release -- --minimum 0.6.16 linux-x64
 
 TUI의 `/` 명령 메뉴는 항상 표시됩니다. `tui.json`의 `autocomplete` 기본값 `false`는 `@` 파일 인라인 후보와 응답 뒤 Tab 다음 행동 제안만 끄며, `"autocomplete": true`로 다시 켤 수 있습니다. `/` 메뉴의 ↑/↓·Tab 채우기·Enter 실행, `/help`, `Ctrl+G` 명령 팔레트, 직접 입력은 그대로 동작합니다.
 
+자주 쓰는 문장은 `~/.local/share/croakcode-next/tui.json`의 `promptShortcuts`에 등록할 수 있습니다. `Alt+1`을 누르면 커서 위치에 `진행해`가 들어갑니다. 문장을 편집한 뒤 Enter로 보냅니다. 같은 키에 기존 편집 동작이 있으면 그 동작이 우선합니다.
+
+```json
+{
+  "promptShortcuts": {
+    "alt+1": "진행해",
+    "alt+2": "변경 내용을 검증해"
+  }
+}
+```
+
 ## 요구 사항
 
 - Node.js 22+

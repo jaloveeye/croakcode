@@ -643,6 +643,8 @@ export function createTui(
     schedule()
   }
 
+  const promptShortcuts = config.promptShortcuts ?? {}
+
   const whichKeyLines = (): string[] => {
     const lines: string[] = []
     for (const entry of keybindActions()) {
@@ -650,6 +652,11 @@ export function createTui(
       if (!binding || binding.trim().toLowerCase() === "none") continue
       if (entry.action === "agent_cycle" && !agentCycle) continue
       lines.push(`${binding.padEnd(18)} ${keybindDescription(state.language, entry.action, entry.description)}`)
+    }
+    for (const [key, text] of Object.entries(promptShortcuts)) {
+      if (matchAction(key, keybinds, EDITOR_ACTIONS)) continue
+      const first = text.split("\n")[0] ?? ""
+      lines.push(`${key.padEnd(18)} ${first}`)
     }
     return lines
   }
@@ -2796,10 +2803,18 @@ export function createTui(
 
   // 입력 편집용 키 처리. 설정에 없는 키는 일반 문자로 취급한다.
   const handleEditKey = (sequence: string): boolean => {
-    const action = matchAction(keyFromSequence(sequence), keybinds, EDITOR_ACTIONS)
-    if (!action) return false
-    if (action === "agent_cycle" && !agentCycle) return false
-    runEditAction(action)
+    const key = keyFromSequence(sequence)
+    const action = matchAction(key, keybinds, EDITOR_ACTIONS)
+    if (action) {
+      if (action === "agent_cycle" && !agentCycle) return false
+      runEditAction(action)
+      return true
+    }
+    // 프롬프트 단축키는 편집 동작이 우선하고, 로그인 코드·질문 흐름에서는 동작하지 않는다.
+    if (state.loginCode || state.status.phase === "question") return false
+    const shortcut = promptShortcuts[key]
+    if (shortcut === undefined) return false
+    insert(shortcut)
     return true
   }
 

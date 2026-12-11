@@ -1001,6 +1001,56 @@ describe("image command", () => {
     expect(out.join("")).toContain("이미지를 봤다")
   })
 
+  test("재개한 세션의 이미지 요청 한도", async () => {
+    const store = createHistoryStore(root)
+    const image = { mime: "image/png", data: PNG.toString("base64"), size: PNG.length }
+    try {
+      const messages: Message[] = []
+      for (let i = 0; i < 17; i++) {
+        messages.push({
+          role: "user",
+          content: `이전 문장 ${i + 1}`,
+          images: Array.from({ length: 4 }, () => image),
+        })
+      }
+      store.persistBatch(messages)
+
+      const bodies: CapturedBody[] = []
+      const gate = scriptGate(bodies, () => textEvents("응답"))
+      const out: string[] = []
+      const history = loadHistory(store.id)?.messages ?? []
+      const session = await openWith("image-resume-limit", out, {
+        gate,
+        history,
+        onAppend: store.persist,
+      })
+
+      session.attach([image])
+      await session.handleLine("새 이미지 확인")
+
+      const parts = bodies[0]?.messages.flatMap((message) =>
+        Array.isArray(message.content) ? (message.content as unknown as Array<{ type: string }>) : [],
+      ) ?? []
+      expect(parts.filter((part) => part.type === "image_url")).toHaveLength(64)
+
+      const lastUser = bodies[0]?.messages.filter((message) => message.role === "user").at(-1)
+      const lastParts = lastUser?.content as unknown as Array<{ type: string; text?: string }>
+      expect(lastParts.filter((part) => part.type === "image_url")).toHaveLength(1)
+      expect(lastParts.some((part) => part.type === "text" && part.text === "새 이미지 확인")).toBe(true)
+      expect(out.join("")).toContain("이전 이미지 5개를 모델 요청에서 생략했다")
+
+      const saved = loadHistory(store.id)?.messages ?? []
+      const totalImages = saved.reduce(
+        (sum, message) => sum + (message.images?.length ?? 0),
+        0,
+      )
+      expect(totalImages).toBe(69)
+      expect(saved.at(-1)?.content).toBe("응답")
+    } finally {
+      store.close()
+    }
+  })
+
   test("/image list 와 clear, 이미지가 아닌 파일 거부", async () => {
     const out: string[] = []
     const session = await open("image-list", out)
@@ -2362,6 +2412,145 @@ async function openWith(
   opened.push(session)
   return session
 }
+
+test.each([
+  { method: "도구 결과 축소", summarize: false },
+  { method: "오래된 이력 요약", summarize: true },
+])("텍스트 맥락 복구 뒤 SQLite에 원래 도구 결과를 남긴다 — $method", async ({ summarize }) => {
+  const store = createHistoryStore(root)
+  const out: string[] = []
+  const original = "fixture-data\n".repeat(3000)
+  const oldRequest = "원래 제약을 그대로 유지해. " + "old ".repeat(4000)
+  const history: Message[] = summarize ? [
+    { role: "user", content: oldRequest },
+    { role: "assistant", content: "변경 파일 fixture.txt를 확인했다." },
+  ] : []
+  const summary = "원래 제약을 유지. 변경 파일은 fixture.txt."
+  const bodies: CapturedBody[] = []
+  let checkpoint: Message[] = []
+  let permitCount = 0
+  const permitGate = permitScriptGate([], () => [])
+  const gate: Gate = {
+    publicKey: permitGate.publicKey,
+    async post(route, raw, identity, timeoutMs) {
+      if (route === "/v1/execution-permits") {
+        permitCount++
+        return permitGate.post(route, raw, identity, timeoutMs)
+      }
+      if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
+      const body = raw as CapturedBody
+      bodies.push(body)
+      if (bodies.length === 1) return sse(tool("read", { filePath: "fixture.txt" }, "call_fixture"))
+      if (body.messages[0]?.content?.includes("이전 대화를 요약한다")) return sse(textEvents(summary))
+      const toolResult = body.messages.find((message) => message.role === "tool")
+      if (Buffer.byteLength(toolResult?.content ?? "") > 32 * 1024 ||
+          (summarize && body.messages.some((message) => message.content === oldRequest))) {
+        return Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 })
+      }
+      checkpoint = loadHistory(store.id)?.messages ?? []
+      return sse(textEvents("복구 완료"))
+    },
+  }
+  writeFileSync(join(root, "fixture.txt"), original)
+  try {
+    store.persistBatch(history)
+    const session = await startSession({
+      name: "text-context-recovery",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output(out),
+      cwd: root,
+      gate,
+      history,
+      agent: "orchestrator",
+      onCheckpoint: store.persistBatch,
+      onAppend: store.persist,
+      modelTitle: false,
+    })
+    opened.push(session)
+
+    await session.handleLine("fixture.txt 읽어줘")
+
+    expect(bodies).toHaveLength(summarize ? 5 : 3)
+    expect(permitCount).toBe(1)
+
+    const mainRequests = summarize ? [bodies[1]!, bodies[2]!, bodies[4]!] : bodies.slice(1)
+    for (const { messages } of mainRequests) {
+      expect(messages.flatMap((message) => message.tool_calls ?? []).map((call) => call.id)).toEqual(["call_fixture"])
+    }
+
+    const rejectedTool = bodies[1]?.messages.filter((message) => message.role === "tool").at(-1)
+    expect(rejectedTool?.tool_call_id).toBe("call_fixture")
+    expect(rejectedTool?.content).toBe(original)
+
+    const retryTool = bodies.at(-1)?.messages.filter((message) => message.role === "tool").at(-1)
+    expect(retryTool?.tool_call_id).toBe("call_fixture")
+    expect(typeof retryTool?.content).toBe("string")
+    expect((retryTool?.content as string).length).toBeLessThan(original.length)
+    expect(retryTool?.content).toContain("맥락 한도")
+
+    expect(checkpoint.filter((message) => message.role === "tool")).toEqual([expect.objectContaining({
+      tool_call_id: "call_fixture", content: original,
+    })])
+    const saved = loadHistory(store.id)?.messages ?? []
+    if (summarize) {
+      expect(bodies[3]?.tools).toBeUndefined()
+      expect(bodies.at(-1)?.messages.some((message) => message.content?.includes(summary))).toBe(true)
+      expect(bodies.at(-1)?.messages.some((message) => message.content === "fixture.txt 읽어줘")).toBe(true)
+      expect(saved[0]?.content).toBe(oldRequest)
+      expect(saved.some((message) => message.content?.includes(summary))).toBe(false)
+    }
+    const originals = saved.filter((message) => message.role === "tool" && message.content === original)
+    expect(originals).toHaveLength(1)
+    expect(originals[0]?.tool_call_id).toBe("call_fixture")
+    expect(saved.at(-1)?.content).toBe("복구 완료")
+    expect(out.join("")).toContain("복구 완료")
+  } finally {
+    store.close()
+  }
+})
+
+test.each([true, false])("고정 프롬프트 접두부와 달라지는 미확정 도구 안내 — %s", async (stable) => {
+  writeFileSync(join(root, "opencode.json"), JSON.stringify({ experimental: { stable_prompt_prefix: stable } }))
+  const store = createHistoryStore(root)
+  const bodies: CapturedBody[] = []
+  try {
+    store.beginToolAttempt("read")
+    const session = await startSession({
+      name: "stable-prefix",
+      input: new PassThrough() as unknown as NodeJS.ReadableStream,
+      output: output([]),
+      cwd: root,
+      agent: "orchestrator",
+      gate: scriptGate(bodies, () => textEvents("응답")),
+      toolJournal: store,
+      onAppend: store.persist,
+      modelTitle: false,
+    })
+    opened.push(session)
+
+    await session.handleLine("첫 요청")
+    store.beginToolAttempt("write")
+    await session.handleLine("두 번째 요청")
+
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]?.messages[0]?.role).toBe("system")
+    expect(bodies[1]?.messages[0]?.role).toBe("system")
+    if (stable) {
+      expect(bodies[0]?.messages[0]?.content).toBe(bodies[1]?.messages[0]?.content)
+      expect(bodies[0]?.messages[1]?.role).toBe("system")
+      expect(bodies[1]?.messages[1]?.role).toBe("system")
+    }
+    const runtime = stable ? 1 : 0
+    expect(bodies[0]?.messages[runtime]?.content).toContain("[도구 복구 알림]")
+    expect(bodies[0]?.messages[runtime]?.content).toContain("호출이 1건")
+    expect(bodies[1]?.messages[runtime]?.content).toContain("호출이 2건")
+    expect(loadHistory(store.id)?.messages.map((message) => message.content)).toEqual([
+      "첫 요청", "응답", "두 번째 요청", "응답",
+    ])
+  } finally {
+    store.close()
+  }
+})
 
 describe("thinking", () => {
   test("사고 요약을 제목으로 보여주고 /thinking 으로 본문을 펼친다", async () => {

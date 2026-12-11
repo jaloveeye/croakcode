@@ -3576,7 +3576,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         options.onToolRecovery?.(notice)
         recoveryNotice = `\n\n[도구 복구 알림] ${summary} 도구: ${notice.tools.join(", ")}. 관련 작업을 다시 실행하기 전에 파일이나 외부 시스템의 상태부터 확인한다. 확인할 수 없으면 상태를 사용자에게 알리고 결정을 요청한다.`
       }
-      const system = activeAgent.prompt + skillPrompt() + projectInstructions + taskNotice + recoveryNotice
+      const prefix = activeAgent.prompt + skillPrompt() + projectInstructions
+      const runtimeContext = taskNotice + recoveryNotice
+      const stablePrefix = config.experimental?.stablePromptPrefix === true
       const tools = check
         ? toolsForAgent(activeAgent, 0).filter((tool) => CHECK_TOOLS.has(toolName(tool)) && !isToolAlwaysDenied(configuredPermissions, toolName(tool)))
         : agentTools(activeAgent, 0)
@@ -3672,7 +3674,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
-        [{ role: "system", content: system + turnPrompt }, ...conversation, user],
+        [{ role: "system", content: prefix + (stablePrefix ? "" : runtimeContext) + turnPrompt }, ...conversation, user],
         tools,
         runTool(activeAgent, 0, controller.signal, undefined, check),
         effectiveRounds,
@@ -3698,6 +3700,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         {
           doomLoop,
           compactionPending: !check && autoCompactNeeded(),
+          allowContextSummary: autoCompact,
+          deferToolDefinitions: !check && config.experimental?.deferredTools === true,
+          runtimeContext: stablePrefix ? runtimeContext : undefined,
           toolBudget: check ? CHECK_MAX_TOOL_CALLS : undefined,
           onToolBegin: options.toolJournal?.beginToolAttempt,
           onPartial: persistPartial,
@@ -3705,6 +3710,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
             ? (messages, repaired) => saveProgress(messages, repaired, "checkpoint")
             : undefined,
           onTrace: options.onChatTrace,
+          onImageLimit: (omitted) => emit(`(이미지) 이전 이미지 ${omitted}개를 모델 요청에서 생략했다. 필요하면 다시 첨부해 주세요.`),
         },
       )
       if (result.usage) {

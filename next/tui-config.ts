@@ -296,6 +296,8 @@ export type TuiConfig = {
   sidebar?: boolean
   /** 슬래시/@ 인라인 후보와 Tab 다음 행동 제안을 표시할지 여부(기본 false). */
   autocomplete?: boolean
+  /** 사용자가 지정한 프롬프트 단축키. 키 토큰 → 삽입할 텍스트. 기본값은 없다. */
+  promptShortcuts?: Record<string, string>
 }
 
 export function defaultTuiConfig(): TuiConfig {
@@ -421,6 +423,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
 }
 
+/** 프롬프트 단축키로 삽입할 수 있는 텍스트의 최대 길이. */
+const PROMPT_SHORTCUT_MAX_LENGTH = 4096
+
+/**
+ * 프롬프트 단축키 키 토큰을 정규화한다. 현재 터미널 파서가 보고할 수 있는
+ * alt+ASCII 글자/숫자, ctrl+ASCII 글자만 허용하고 나머지는 undefined.
+ */
+function normalizePromptShortcutKey(token: string): string | undefined {
+  const key = normalizeKeyToken(token)
+  return /^(?:alt\+[a-z0-9]|ctrl\+[a-z])$/.test(key) ? key : undefined
+}
+
+/**
+ * 프롬프트 단축키로 삽입할 텍스트를 검증한다. 비문자열, 공백뿐인 값,
+ * LF/탭 외의 제어 문자, 길이 초과는 undefined. CRLF는 LF로 정규화한다.
+ */
+function normalizePromptShortcutText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const text = value.replace(/\r\n/g, "\n")
+  if (text.trim().length === 0) return undefined
+  if (text.length > PROMPT_SHORTCUT_MAX_LENGTH) return undefined
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) return undefined
+  return text
+}
+
 function readColors(value: unknown): Partial<ThemeColors> {
   if (!isRecord(value)) return {}
   const colors: Partial<ThemeColors> = {}
@@ -494,6 +521,18 @@ export function parseTuiConfig(raw: unknown): TuiConfig {
   if (typeof raw.launchpad === "boolean") config.launchpad = raw.launchpad
   if (typeof raw.sidebar === "boolean") config.sidebar = raw.sidebar
   if (typeof raw.autocomplete === "boolean") config.autocomplete = raw.autocomplete
+
+  if (isRecord(raw.promptShortcuts)) {
+    const shortcuts: Record<string, string> = {}
+    for (const [token, value] of Object.entries(raw.promptShortcuts)) {
+      const key = normalizePromptShortcutKey(token)
+      if (!key) continue
+      const text = normalizePromptShortcutText(value)
+      if (text === undefined) continue
+      shortcuts[key] = text
+    }
+    if (Object.keys(shortcuts).length > 0) config.promptShortcuts = shortcuts
+  }
 
   if (isRecord(raw.keybinds)) {
     for (const [action, value] of Object.entries(raw.keybinds)) {

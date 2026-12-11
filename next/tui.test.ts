@@ -897,6 +897,44 @@ describe("tui 메시지 복사", () => {
 })
 
 describe("tui 설정", () => {
+  test("프롬프트 단축키 Alt+1은 커서에 텍스트를 넣고 바로 보내지 않는다", async () => {
+    open = harness({
+      config: {
+        theme: "opencode",
+        keybinds: defaultKeybinds(),
+        promptShortcuts: { "alt+1": "진행해" },
+      },
+    })
+    open.send("\x1b1")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+    open.send(" 확인")
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["진행해 확인"])
+  })
+
+  test("프롬프트 단축키가 있어도 예약된 Ctrl+S 동작은 유지된다", async () => {
+    open = harness({
+      config: {
+        theme: "opencode",
+        keybinds: defaultKeybinds(),
+        promptShortcuts: { "ctrl+s": "진행해" },
+      },
+    })
+    open.send("보관할 메시지")
+    open.send("\x13")
+    open.send("\x15")
+    await sleep(10)
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual([])
+    open.send("\x10") // Ctrl+P로 stash 복원
+    open.send("\r")
+    await sleep(10)
+    expect(open.session.lines).toEqual(["보관할 메시지"])
+  })
+
   test("tui.json 키바인드가 기본 키를 대체한다", async () => {
     open = harness({
       config: {

@@ -67,6 +67,51 @@ export function imageDataUrl(image: ImageAttachment): string {
   return `data:${image.mime};base64,${image.data}`
 }
 
+/** 한 요청에 실을 수 있는 이미지 수. 실제 모델 한도(67장)보다 여유를 둔 내장 기본값. */
+export const MAX_REQUEST_IMAGES = 64
+
+function isImagePart(part: unknown): boolean {
+  return typeof part === "object" && part !== null && "type" in part && part.type === "image_url"
+}
+
+/**
+ * OpenAI Chat Completions 형식 메시지 배열에서 image_url 파트만 세어 최신 MAX_REQUEST_IMAGES 장을 남긴다.
+ * 입력은 건드리지 않고, 바뀐 메시지만 새 객체로 만든다. 한도 이하이면 원본 배열을 그대로 돌려준다.
+ */
+export function limitRequestImages(messages: unknown[]): {
+  messages: unknown[]
+  imageCount: number
+  omittedImageCount: number
+} {
+  let result = messages
+  let imageCount = 0
+  let omittedImageCount = 0
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (typeof message !== "object" || !message || !("content" in message) || !Array.isArray(message.content)) continue
+    const images = message.content.filter(isImagePart).length
+    const keptCount = Math.min(images, MAX_REQUEST_IMAGES - imageCount)
+    const omitted = images - keptCount
+    imageCount += keptCount
+    omittedImageCount += omitted
+    if (!omitted) continue
+
+    let skip = omitted
+    const kept = message.content.filter((part) => {
+      if (skip === 0 || !isImagePart(part)) return true
+      skip -= 1
+      return false
+    })
+    kept.push({
+      type: "text",
+      text: `[croakcode: 이전 이미지 ${omitted}개가 이번 요청에서 생략됐다. 필요하면 다시 첨부를 요청한다.]`,
+    })
+    if (result === messages) result = messages.slice()
+    result[index] = { ...message, content: kept }
+  }
+  return { messages: result, imageCount, omittedImageCount }
+}
+
 /** 이미지 파일을 검증하고 base64 첨부로 읽는다. cwd 제한은 호출자가 validateReadTarget 으로 한다. */
 export function readImageFile(file: string): ImageAttachment {
   let size: number

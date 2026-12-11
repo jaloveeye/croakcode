@@ -203,3 +203,46 @@ test("autocomplete는 기본 false이고 설정으로 켤 수 있다", () => {
   expect(parseTuiConfig({ autocomplete: true }).autocomplete).toBe(true)
   expect(parseTuiConfig({ autocomplete: false }).autocomplete).toBe(false)
 })
+
+describe("프롬프트 단축키 설정", () => {
+  test("프롬프트 단축키는 기본값이 없다", () => {
+    expect(defaultTuiConfig().promptShortcuts).toBeUndefined()
+    expect(parseTuiConfig({}).promptShortcuts).toBeUndefined()
+  })
+
+  test("프롬프트 단축키 키를 정규화해 읽는다", () => {
+    const config = parseTuiConfig({
+      promptShortcuts: { "Alt+1": "진행해", "ctrl+Shift+A": "검증해", "opt+2": "확인" },
+    })
+    expect(config.promptShortcuts).toEqual({ "alt+1": "진행해", "alt+2": "확인" })
+  })
+
+  test("프롬프트 단축키로 쓸 수 없는 키는 버린다", () => {
+    const config = parseTuiConfig({
+      promptShortcuts: {
+        a: "맨키",
+        none: "없음",
+        "alt+enter": "엔터",
+        "ctrl+1": "숫자",
+        "shift+a": "시프트",
+        "alt+1": "진행해",
+      },
+    })
+    expect(config.promptShortcuts).toEqual({ "alt+1": "진행해" })
+  })
+
+  test("프롬프트 단축키 텍스트가 잘못되면 버린다", () => {
+    const config = parseTuiConfig({
+      promptShortcuts: {
+        "alt+1": "",
+        "alt+2": "   ",
+        "alt+3": 42,
+        "alt+4": "줄\u0000바꿈",
+        "alt+5": "가".repeat(4097),
+        "alt+6": "진행해\r\n검증해",
+        "alt+7": "탭\t허용",
+      },
+    })
+    expect(config.promptShortcuts).toEqual({ "alt+6": "진행해\n검증해", "alt+7": "탭\t허용" })
+  })
+})

@@ -199,6 +199,254 @@ function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: 
   return new Response(`${body}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
 }
 
+test("이미지 68장 이력은 요청을 64장으로 제한하고 저장 이력을 보존한다", async () => {
+  const history: Message[] = Array.from({ length: 17 }, (_, index) => ({
+    role: "user",
+    content: `turn-${index}`,
+    images: Array.from({ length: 4 }, (_, offset) => ({
+      mime: "image/png", size: 2, data: Buffer.from([index, offset]).toString("base64"),
+    })),
+  }))
+  const requests: unknown[][] = []
+  const notices: number[] = []
+  const trace: ChatTraceEvent[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const { messages } = raw as { messages: { content: unknown }[] }
+      const parts = messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])
+      requests.push(parts)
+      if (parts.filter((part) => part.type === "image_url").length > 67) {
+        return Response.json({ error: "At most 67 images may be provided" }, { status: 400 })
+      }
+      return requests.length === 1
+        ? sseResponse([{ tool: true }, { finish: "tool_calls" }])
+        : sseResponse([{ content: "완료", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, history, [{ type: "function", function: { name: "read" } }], async () => "읽기 완료", 4,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { onTrace: (event) => trace.push(event), onImageLimit: (count) => notices.push(count) },
+  )
+  expect(turn.outcome).toBe("completed")
+  for (const parts of requests) {
+    const images = (parts as Array<{ type: string; image_url?: { url: string } }>)
+      .filter((part) => part.type === "image_url")
+    expect(images).toHaveLength(64)
+    expect(images.at(-1)?.image_url?.url).toBe(`data:image/png;base64,${history[16]?.images?.[3]?.data}`)
+  }
+  expect(requests).toHaveLength(2)
+  expect(trace.filter((event) => event.type === "model_request")).toEqual([
+    expect.objectContaining({ imageCount: 64, omittedImageCount: 4 }),
+    expect.objectContaining({ imageCount: 64, omittedImageCount: 4 }),
+  ])
+  expect(notices).toEqual([4])
+  expect(turn.messages.slice(0, 17)).toEqual(history)
+  expect(turn.messages.flatMap((message) => message.images ?? [])).toHaveLength(68)
+})
+
+test("텍스트 맥락 초과에서 이미 실행한 도구를 다시 실행하지 않고 턴을 완료한다", async () => {
+  const original = "가나다 ".repeat(4500)
+  const requests: Message[][] = []
+  const checkpoints: Message[][] = []
+  const traces: ChatTraceEvent[] = []
+  const executed: string[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, body: { messages: Message[] }) {
+      requests.push(body.messages)
+      if (Buffer.byteLength(JSON.stringify(body)) > 32 * 1024) {
+        return Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 })
+      }
+      return requests.length === 1
+        ? sseResponse([{ tool: true, filePath: "fixture.txt" }, { finish: "tool_calls" }])
+        : sseResponse([{ content: "완료", finish: "stop" }])
+    },
+  }
+  const input: Message[] = [
+    { role: "system", content: "변경 범위를 지킨다." },
+    { role: "user", content: "fixture.txt를 읽고 결과를 정리해 줘." },
+  ]
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, input, [{ type: "function", function: { name: "read" } }],
+    async (call) => {
+      executed.push(call.id)
+      return original
+    }, 4, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { onTrace: (event) => traces.push(event), onCheckpoint: (messages) => checkpoints.push(messages.slice()) },
+  )
+  expect(turn.outcome).toBe("completed")
+  expect(turn.text).toBe("완료")
+  expect(executed).toEqual(["call_fixture.txt"])
+  expect(requests).toHaveLength(3)
+  expect(requests[2]!.slice(0, 3)).toEqual(requests[1]!.slice(0, 3))
+  const full = requests[1]!.find((message) => message.role === "tool")
+  const shortened = requests[2]!.find((message) => message.role === "tool")
+  expect(full?.content).toBe(original)
+  expect(shortened?.tool_call_id).toBe(full?.tool_call_id)
+  expect(shortened?.content).toContain("맥락 한도")
+  expect(Buffer.byteLength(shortened!.content!)).toBeLessThan(2400)
+  expect(shortened?.content).not.toContain("\uFFFD")
+  expect(checkpoints).toHaveLength(1)
+  expect(checkpoints[0]!.at(-1)?.content).toBe(original)
+  expect(turn.messages.find((message) => message.role === "tool")).toEqual(checkpoints[0]!.at(-1))
+  expect(traces.filter((event) => event.type === "model_error")).toEqual([
+    { type: "model_error", round: 2, attempt: 1, reason: "context_overflow_retry", httpStatus: 400 },
+  ])
+  expect(traces.filter((event) => event.type === "model_request").map(({ round, attempt }) => [round, attempt]))
+    .toEqual([[1, 1], [2, 1], [2, 2]])
+})
+
+test.each([
+  { label: "줄일 도구 결과가 없는 입력", hasResult: false, error: "This model's maximum context length is 32768 tokens including text and images", requests: 1, reason: "context_overflow" },
+  { label: "축소 뒤에도 넘는 요청", hasResult: true, error: "context_length_exceeded", requests: 2, reason: "context_overflow" },
+  { label: "이미지 개수 제한", hasResult: true, error: "At most 67 image(s) may be provided", requests: 1, reason: "error" },
+])("텍스트 맥락 초과 재시도 범위 — $label", async ({ hasResult, error, requests, reason }) => {
+  const original = "fixture-result ".repeat(3000)
+  const input: Message[] = [{ role: "user", content: original }]
+  if (hasResult) {
+    input.push({
+      role: "assistant", content: null,
+      tool_calls: [{ id: "done", type: "function", function: { name: "read", arguments: "{}" } }],
+    }, { role: "tool", tool_call_id: "done", content: original })
+  }
+  const traces: ChatTraceEvent[] = []
+  let requestCount = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      requestCount += 1
+      return Response.json({ error: { message: error } }, { status: 400 })
+    },
+  }
+  await expect(chatTurn(
+    gate, { sid: "s", rid: "r" }, input, [], async () => { throw new Error("실행되면 안 된다") }, 4,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { onTrace: (event) => traces.push(event) },
+  )).rejects.toThrow("HTTP 400")
+  expect(requestCount).toBe(requests)
+  const errors = traces.filter((event) => event.type === "model_error")
+  expect(errors.map((event) => event.reason)).toEqual(requests === 2 ? ["context_overflow_retry", reason] : [reason])
+  expect(input.at(-1)?.content).toBe(original)
+})
+
+test("오래된 이력 요약으로 맥락 초과에서 같은 라운드를 완료한다", async () => {
+  const oldRequest = "원래 요구: 파일 하나만 변경한다. " + "a".repeat(17_500)
+  const toolOutput = "large read ".repeat(3500)
+  const system: Message = { role: "system", content: "현재 승인 규칙을 적용한다." }
+  const user: Message = { role: "user", content: "최종 결과를 확인해서 마무리해." }
+  const input: Message[] = [
+    system,
+    { role: "user", content: oldRequest },
+    { role: "assistant", content: "변경 파일: main.py. 검증 통과: 4개. 네트워크 승인은 없었다." },
+    user,
+  ]
+  const summary = "요구: 파일 하나만 변경. main.py 변경. 검증 4개 통과. 네트워크 승인 없음."
+  const requests: { model: string; messages: Message[]; tools?: unknown[] }[] = []
+  const calls: string[] = []
+  const trace: ChatTraceEvent[] = []
+  const checkpoints: Message[][] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const body = raw as typeof requests[number]
+      requests.push(body)
+      if (Buffer.byteLength(JSON.stringify(raw)) > 18_600) {
+        return Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 })
+      }
+      if (requests.length === 1) return sseResponse([{ tool: true, filePath: "main.py" }, { finish: "tool_calls" }])
+      if (body.messages[0]?.content?.includes("이전 대화를 요약한다")) return sseResponse([{ content: summary, finish: "stop" }])
+      return sseResponse([{ content: "확인 완료", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, input, [{ type: "function", function: { name: "read" } }],
+    async (call) => { calls.push(call.id); return toolOutput }, 4, "croak",
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { allowContextSummary: true, onTrace: (e) => trace.push(e), onCheckpoint: (messages) => checkpoints.push(messages.slice()) },
+  )
+  expect(turn.outcome).toBe("completed")
+  expect(turn.text).toBe("확인 완료")
+  expect(calls).toEqual(["call_main.py"])
+  expect(requests).toHaveLength(5)
+  expect(requests[3]?.tools).toBeUndefined()
+  expect(requests[3]?.model).toBe("croak")
+  expect(requests[3]?.messages[1]?.content).toContain("원래 요구: 파일 하나만 변경한다.")
+  expect(requests[3]?.messages[1]?.content).toContain("검증 통과: 4개")
+  expect(requests[4]?.messages[0]).toEqual(system)
+  expect(requests[4]?.messages[1]?.content).toContain(summary)
+  expect(requests[4]?.messages[2]).toEqual(user)
+  expect(requests[4]?.messages[3]?.tool_calls?.[0]?.id).toBe("call_main.py")
+  expect(requests[4]?.messages[4]?.tool_call_id).toBe("call_main.py")
+  expect(checkpoints[0]?.at(-1)?.content).toBe(toolOutput)
+  expect(turn.messages.slice(0, 4)).toEqual(input)
+  expect(turn.messages[5]?.content).toBe(toolOutput)
+  expect(trace.filter((e) => e.type === "model_error").map((e) => [e.round, e.attempt, e.reason])).toEqual([
+    [2, 1, "context_overflow_retry"], [2, 2, "context_summary_retry"],
+  ])
+})
+
+test.each([
+  { label: "요약 실패", summary: "", allowed: true, requestCount: 2 },
+  { label: "요약 후에도 초과", summary: "확인된 요약", allowed: true, requestCount: 3 },
+  { label: "자동 요약 끔", summary: "", allowed: false, requestCount: 1 },
+])("오래된 이력 요약의 재시도 상한 — $label", async ({ summary, allowed, requestCount }) => {
+  const input: Message[] = [
+    { role: "user", content: "earlier ".repeat(2000) },
+    { role: "assistant", content: "이전 답변" },
+    { role: "user", content: "현재 요구" },
+  ]
+  let n = 0
+  const partial: Message[][] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      n += 1
+      return n === 2
+        ? sseResponse([{ content: summary, finish: "stop" }])
+        : Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 })
+    },
+  }
+  await expect(chatTurn(
+    gate, { sid: "s", rid: "r" }, input, [], async () => { throw new Error("unexpected tool") }, 4,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { allowContextSummary: allowed, onPartial: (messages) => partial.push(messages) },
+  )).rejects.toThrow("HTTP 400")
+  expect(n).toBe(requestCount)
+  expect(partial).toEqual([input])
+})
+
+test("요청 실험은 첫 라운드의 도구만 지연하고 시스템 접두부와 안내를 분리한다", async () => {
+  const tools = ["read", "repo_overview", "skill"].map((name) => ({ type: "function", function: { name } }))
+  const captures: { messages: Message[]; tools: typeof tools }[] = []
+  const trace: ChatTraceEvent[] = []
+  const stable: Message = { role: "system", content: "고정 역할과 프로젝트 지시" }
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      captures.push(raw as typeof captures[number])
+      return captures.length === 1
+        ? sseResponse([{ tool: true }, { finish: "tool_calls" }])
+        : sseResponse([{ content: "완료", finish: "stop" }])
+    },
+  }
+  const input: Message[] = [stable, { role: "user", content: "진행해" }]
+  const result = await chatTurn(
+    gate, { sid: "s", rid: "r" }, input, tools, async () => "ok", 4,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { deferToolDefinitions: true, runtimeContext: "다시 실행 전 상태 확인", onTrace: (e) => trace.push(e) },
+  )
+  expect(captures[0]?.tools.map((tool) => tool.function.name)).toEqual(["read", "repo_overview"])
+  expect(captures[1]?.tools).toEqual(tools)
+  expect(captures[0]?.messages[0]).toEqual(stable)
+  expect(captures[1]?.messages[0]).toEqual(stable)
+  expect(captures[0]?.messages[1]).toEqual({ role: "system", content: "다시 실행 전 상태 확인" })
+  expect(captures[0]?.messages.at(-1)?.content).toContain("repo_overview")
+  expect(result.messages.slice(0, 2)).toEqual(input)
+  expect(trace.filter((e) => e.type === "model_request").map((e) => e.deferredToolCount)).toEqual([1, undefined])
+})
+
 test("스트림 바이트 제한은 환경 변수로 조정하고 0이면 끈다", async () => {
   const gate = {
     publicKey: generateKeyPairSync("ed25519").publicKey,

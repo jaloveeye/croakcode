@@ -476,7 +476,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | 명령 구성과 실패 | `bash`로 파일 열거·설정 파일 묶음 조회·테스트 실행을 진행했다 | `shell`은 실행 파일과 `args`를 받는 argv 도구다. `args` 없이 명령 전체를 한 문자열로 보낸 초기 셸 3건이 이력에서 미실행으로 표시됐다. 당시 기록만으로 각 실행 실패와 게이트 복구 사유를 확정할 수 없다 |
 | 턴 종료 | 동봉된 이전 croakcode 소스와 `v0.6.16`은 `agent.steps ?? Infinity`를 사용하고, `steps` 설정이 있으면 마지막 단계에서 답변을 지시한다 | 0.7.18은 일반 턴 32라운드, 하위 턴 16라운드로 제한한다. 일반 턴에서는 마지막 도구 결과로 모델을 다시 부르지 않고 종료 문구만 보여 준다 |
 
-이전 croakcode `v0.6.16`의 기본 설정은 `dev-main`, `stable_prompt_prefix`, `deferred_tools`를 사용한다. 현재 `next` 소스에서 같은 cwd의 기존 전역 설정을 읽으면 `dev-main`을 선택했으므로, 관측 세션의 `orchestrator`를 설정 미지원으로 단정할 수 없다. `next`가 `stable_prompt_prefix`와 `deferred_tools`를 읽고도 요청에 적용하지 않는 점, 기본 `bash`와 `shell`의 표현력 차이는 소스에서 확인했다. 각 설정이 이번 라운드 차이에 기여한 크기와 `v0.6.16` 바이너리의 산출물 생성은 실측하지 않았다. [이전 기본 설정](../upstream/.croakcode/croakcode.jsonc) · [이전 턴 루프](../upstream/packages/opencode/src/session/prompt.ts) · [이전 read](../upstream/packages/opencode/src/tool/read.ts) · [현재 세션 도구](session.ts) · [현재 턴 루프](chat.ts)
+이전 croakcode `v0.6.16`의 기본 설정은 `dev-main`, `stable_prompt_prefix`, `deferred_tools`를 사용한다. 당시 `next` 소스에서 같은 cwd의 기존 전역 설정을 읽으면 `dev-main`을 선택했다. 리포트 관측 시점에는 Next가 두 실험 옵션을 파싱하는 단계였다. 옵션 적용 이후의 요청은 별도 과제로 재측정했다. [이전 기본 설정](../upstream/.croakcode/croakcode.jsonc) · [이전 턴 루프](../upstream/packages/opencode/src/session/prompt.ts) · [같은 모델의 요청 구성 실험](#같은-모델의-요청-구성-실험)
 
 ### 독립 에이전트 하네스 비교
 
@@ -490,7 +490,7 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | 권한과 안전장치 | `next`는 설정 규칙·영속 승인·게이트 서명 permit·위임 권한 교집합을 사용한다. 실행 시 차단되는 도구가 모델 목록에 표시될 수 있으며, 이력이 `[croak] 이 도구 호출은 실행되지 않았다.`로 정규화되면 모델에게 정확한 차단 이유가 전달되지 않을 수 있다. 이전판은 도구 해석 단계의 권한 필터와 `external_directory` 승인, 위험한 셸 조합 확인을 제공한다. [이전 도구 해석](../upstream/packages/opencode/src/session/llm/request.ts) · [현재 실행 경계](session.ts) · [규칙](permissions.ts) · [permit](gate.ts) | 승인·정책·입력 오류·게이트 복구를 구분하고, 거부된 호출과 외부 부작용을 재실행하지 않는지 검증 |
 | 컨텍스트와 메모리 | 이전판은 진행 중 문맥 초과 감지, 오래된 도구 출력 제거와 요약 재검증을 지원한다. `next`는 성공 턴 뒤 마지막 요청 사용량과 설정 비율로 자동 압축 여부를 결정한다. 최근 두 턴을 보존하므로 첫 장기 턴은 압축 대상이 되지 않고, 오래된 이력은 최근 12,000자만 요약기에 전달한다. [이전 압축](../upstream/packages/opencode/src/session/compaction.ts) · [이전 처리기](../upstream/packages/opencode/src/session/processor.ts) · [현재 압축](session.ts) | 첫 턴 과부하 복구, 압축 후 파일·검증 근거·미완료 작업 보존, 재개 때 재탐색 비용 |
 | 모델 요청과 스트리밍 | 이전 요청은 공급자·모델·에이전트·variant 옵션을 병합하고 모델별 출력 상한과 메시지 변환을 적용한다. `next`는 게이트 OpenAI 호환 요청과 `reasoning_effort`를 사용하며, 파싱한 추론은 표시·계측에 쓰고 다음 모델 요청에는 포함하지 않는다. 이전판에는 공급자 메타데이터로 설정하는 interleaved reasoning 재전송이 있다. 이번 OpenCode 모델 등록에는 해당 기능이 명시되지 않아 이 사례 기여 여부는 미확인이다. [이전 요청](../upstream/packages/opencode/src/session/llm/request.ts) · [이전 변환](../upstream/packages/opencode/src/provider/transform.ts) · [현재 요청](chat.ts) | 실제 게이트 요청의 모델 별칭·옵션, finish reason·도구 결과·재시도·토큰의 동일 입력 비교 |
-| 설정·역할·도구 노출 | `next`는 `~/.croakcode`, 자체 데이터 경로, 프로젝트 설정을 합친다. 관측 OpenCode는 `~/.config/opencode`의 `dev-main`과 별도 지시문 구성을 사용했다. 이전 croakcode의 `deferred_tools`·`stable_prompt_prefix`는 `next`에서 파싱만 한다. 에이전트별 모델·variant·steps도 이전판과 동일하게 해석하지 않는다. [이전 에이전트](../upstream/packages/opencode/src/agent/agent.ts) · [현재 설정](config.ts) · [현재 역할](agents.ts) · [지시문](instructions.ts) | 실제 선택값과 출처 확인, 모델에 노출되는 도구·지시문·권한 목록을 같은 조건에서 대조 |
+| 설정·역할·도구 노출 | 당시 `next`는 `~/.croakcode`, 자체 데이터 경로, 프로젝트 설정을 합치고 두 요청 옵션을 파싱했다. 관측 OpenCode는 `~/.config/opencode`의 `dev-main`과 별도 지시문 구성을 사용했다. [이전 에이전트](../upstream/packages/opencode/src/agent/agent.ts) · [현재 설정](config.ts) · [이후 두 옵션의 요청 적용](#같은-모델의-요청-구성-실험) | 실제 선택값과 출처 확인, 모델에 노출되는 도구·지시문·권한 목록을 같은 조건에서 대조 |
 | 저장·중단·재개 | `next`는 완료 도구 라운드와 처리한 중단·예외에서 메시지를 저장한다. 강제 종료 직전의 미완료 라운드와 스트리밍 텍스트는 유실될 수 있다. 이전판은 진행 중 part 상태도 저장한다. [이전 처리기](../upstream/packages/opencode/src/session/processor.ts) · [현재 턴](session.ts) · [저장](store.ts) | 완료 라운드의 강제 종료·재개를 확인했다. 실행 중인 호출의 상태와 결과 미상인 외부 효과를 추적하는 작업이 남았다 |
 | 계획·위임·산출물 검증 | `next`에는 todo·권한이 제한된 영속 위임·취소·감사가 있다. 이번 두 세션은 위임 없이 진행됐다. 지금은 도구 호출이나 모델 답변으로 진행을 보여 주고, 요청한 파일·서버·테스트를 자동으로 확인하는 일반적인 완료 판정은 없다. 자동화에서 `run --format json`의 이벤트 형식과 모델 답변의 JSON 스키마 강제는 별개이며, 이전판은 후자를 지원한다. [현재 위임과 턴](session.ts) · [태스크 상태](tasks.ts) · [이전 구조화 출력](../upstream/packages/opencode/src/session/prompt.ts) | 결과를 파일·실행 결과로 판정, 위임 시 검증 증거를 부모가 이어받는지 확인 |
 | 계측과 릴리스 판정 | `next`는 화면에 프리필·추론·응답·도구·승인 시간을 표시하고 이력에 모델과 토큰을 저장한다. 역할 및 요청 별칭의 설정 출처, 실패 사유, 결과물 존재 여부를 묶은 실행 간 비교나 릴리스 기준은 아직 없다. [타이밍](turn-timing.ts) · [요청·사용량](chat.ts) · [세션 기록](store.ts) | 동일 저장소 스냅샷·프롬프트·모델 옵션·도구 허용 범위로 반복 실행해 완료율, 첫 파일 생성까지의 라운드, 재시도율, 시간과 토큰을 비교 |
@@ -681,6 +681,95 @@ Croak의 10라운드는 `model_request`부터 `model_result`까지 210.94초였�
 #### 제한된 셸 권한으로 로컬 웹 서버 검증
 
 OpenCode 종료 뒤 별도 Croak 세션에 `python3 serve_probe.py` 한 명령만 허용했다. 모델은 셸로 준비된 검증 프로그램을 실행했다. 프로그램은 `127.0.0.1`의 임시 포트에서 HTML을 서빙하고 HTTP 200 및 41,788바이트 일치를 확인했다. 서버 종료 후 같은 포트에 다시 바인딩할 수 있었고 셸과 턴 모두 정상 종료했다. 이 검사는 한 셸 호출 안에서 서버 시작·검증·정리를 마치는 경우를 다룬다. [셸 실행](shell.ts) · [권한 판정](session.ts)
+
+### 모델 요청 이미지 한도
+
+OpenCode 실사용 세션에서 `read`와 Blender 도구가 반환한 이미지 70장이 저장돼 있었다. 임시 복사본에서는 한 요청에 68장이 포함돼 67장 제한을 둔 모의 모델이 HTTP 400을 반환했다. 세션 압축을 실행하면 요약과 다음 요청에 이미지가 0장 포함됐다. 실제 세션에서도 압축 뒤 다시 동작했고, 이미지를 계속 쌓아 두자 한도 오류가 한 번 더 발생했다.
+
+Next의 `completion`은 플러그인 변환이 끝난 메시지를 OpenAI 호환 형식으로 직렬화하고 `image_url`을 센다. 최신 64장을 유지한다. 몇 장을 생략했는지 해당 메시지에 텍스트로 표시하고 세션 전체의 원본 이미지와 텍스트는 보존한다. CLI·TUI·HTTP·ACP는 이 경로를 함께 쓴다. 대화형 세션은 턴에 한 번 생략 건수를 안내하고, `trace-json`의 `model_request`는 전송 건수 `imageCount`와 생략 건수 `omittedImageCount`를 남긴다. [직렬화](chat.ts) · [요청 한도](image.ts) · [세션 안내](session.ts)
+
+회귀는 동일한 68장 입력이 변경 전에 HTTP 400으로 끝나는 것을 확인했다. 변경 뒤 도구 호출 전후 두 요청 모두 64장이 전송되고 턴이 완료됐다. 경계가 메시지 안에 걸릴 때 최신 이미지와 텍스트 순서를 확인했다. 68장이 저장된 SQLite 세션을 열어 새 이미지 1장을 붙이는 경우에도 요청을 64장으로 보내고, 저장된 첨부 69장과 완료 응답을 확인했다. [한도 테스트](image.test.ts) · [게이트 회귀](chat.test.ts) · [재개 회귀](session.test.ts)
+
+`bun test ./next --only-failures`는 966개 통과, 실패와 제외는 0개였다. `bun build --compile ./next/cli.ts`로 생성한 후보의 Linux TUI PTY 검사 42개도 통과했다. [PTY 검증](e2e-tui.py)
+
+### 턴 내 텍스트 맥락 초과와 남은 격차
+
+| 비교 대상 | 텍스트 맥락이 한도를 넘었을 때 |
+|---|---|
+| Croak Next | HTTP 400·413·422와 명시적인 텍스트 맥락 한도 신호를 함께 확인한다. 줄일 수 있는 도구 결과가 있으면 플러그인 변환을 마친 요청에서 결과 본문을 줄여 같은 라운드를 재시도한다. 턴당 맥락 오류로 인한 추가 요청은 한 번이다. [오류 판별과 요청 축소](context-overflow.ts) · [라운드 복구](chat.ts) |
+| OpenCode 계열의 저장소 스냅샷 | 공급자 오류 본문의 `context_length_exceeded`를 분류한다. 처리기가 압축을 요청하면 루프 안에서 압축을 수행하고 다음 단계로 진행한다. [오류 분류](../upstream/packages/opencode/src/provider/error.ts#L197) · [처리기](../upstream/packages/opencode/src/session/processor.ts#L807) · [루프](../upstream/packages/opencode/src/session/prompt.ts#L1484) |
+| DSH | 기본 구성은 한도를 넘은 요청을 압축 뒤 다시 수행한다. 요약을 보내기 전에 큰 도구 결과를 줄일 수 있다. [DSH 압축 문서](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/compaction/compaction-basic/README.md) |
+
+변경 전 모의 게이트에 직렬화 본문 32 KiB 상한을 두고 실제 `chatTurn`을 호출했다. 합성 텍스트를 첫 입력으로 주면 45,170바이트에서 HTTP 400이 발생했다. 작은 입력 뒤 `read`가 합성 결과 45,000자를 반환하면 요청은 182바이트에서 45,780바이트로 늘었다. 두 번째 요청에서 턴이 끝났지만 도구 실행과 체크포인트는 각각 한 번 남았다. 32 KiB는 시험에서 정한 게이트 상한이다.
+
+변경 뒤 `chatTurn` 회귀는 요청 순서가 1라운드 1차, 2라운드 1차, 2라운드 2차이고 도구는 한 번만 실행됐음을 확인했다. SQLite 회귀는 실제 파일 읽기 한 번과 그 호출 ID를 확인했다. 세 번째 요청을 받을 때 DB에는 39,000바이트 원문이 있었고 턴이 끝난 뒤 원문 한 건과 최종 답변이 남았다. 줄일 도구 결과가 없는 입력, 줄인 뒤에도 한도를 넘는 요청, 이미지 수 제한의 처리도 검증했다. [루프 회귀](chat.test.ts) · [세션 회귀](session.test.ts) · [설계 기록](./HARNESS.md#턴-안에서-맥락을-복구할-때)
+
+`bun test ./next --only-failures`는 971개 통과, 실패와 제외는 0개였다. 컴파일한 후보의 Linux TUI PTY 검사 42개도 통과했다. 모델 오류와 복구 응답은 모의 게이트로 검증했다.
+
+#### 도구 결과를 줄인 뒤에도 넘치는 턴의 요약
+
+도구 결과를 줄인 요청도 초과하면, 최근 사용자 요청 및 마지막 완료 도구 배치를 보존하고 앞 메시지의 최대 12,000바이트 발췌로 요약을 한 번 요청한다. 요약 요청에는 도구 정의가 없고 현재 모델과 취소 신호를 사용한다. 응답이 비거나 길이 한도에 닿으면 원래 맥락 오류로 종료한다. 성공 시 이전 구간을 요약으로 치환해 같은 라운드를 이어 간다. SQLite에는 원본 작업과 도구 결과를 저장한다. `compaction.auto: false`이면 자동 요약을 끌 수 있다. [요약 대상 선택](context-overflow.ts) · [턴 복구](chat.ts) · [세션 설정 적용](session.ts)
+
+39,000바이트를 읽는 실제 세션 테스트에서 원본 요청, 도구 결과 축소 요청, 요약, 같은 라운드 재요청을 차례로 관측했다. 실행 permit은 한 번만 발급됐고, SQLite에서 원문·기존 요구·최종 답변을 다시 읽었다. 모의 게이트 회귀는 요약 실패, 요약 후 초과, 자동 요약 비활성화도 확인했다. [SQLite 검증](session.test.ts) · [요약 실패와 재시도 경계](chat.test.ts)
+
+### 2026-12-11 다중 파일 수정 반복 평가
+
+의존성이 없는 합성 Python 프로젝트에서 이벤트 집계에 선택적인 상태 필터를 추가하도록 요청했다. 기존 호출의 집계를 보존하고 `events.py`, `main.py`, `test_summary.py`, `README.md`를 바꾸는 과제다. 같은 파일·프롬프트·역할 지시문·프로젝트 권한을 썼고, CLI별 설정과 세션 데이터는 회차별 임시 디렉터리에 두었다. 셸 허용 목록에는 `python3 -m unittest -q`만 넣었다. 실행 순서는 Next → OpenCode → OpenCode → Next → Next → OpenCode였고 시간 한도는 회차당 150초였다. [과제와 실행 옵션](../scripts/next-repeat-eval/run.py)
+
+Next는 `c171d3a`에 이미지 한도와 텍스트 맥락 복구 작업 트리를 포함해 빌드한 후보(SHA-256 접두부 `f0eadb429e08`)다. 모델은 Croak 게이트의 `croak`이다. OpenCode는 설치본 `0.0.0-dev-202611060546`에서 직접 공급자 `litellm-head/default`를 썼다. 양쪽에서 `low`가 선택됐음을 Next 요청 추적과 OpenCode 메시지 메타데이터에서 확인했다. 응답 경로와 내부 모델 프롬프트가 다르고 동일 백엔드 모델인지 확인할 수 없으므로 시간과 첫 입력 토큰은 각 실행 구성의 관측값이다.
+
+| 하네스 | 회차 | 완료 | 종료까지 | 첫 파일 변경 관측 | 첫 쓰기 라운드 / 모델 라운드 | 도구 호출 / 오류 | 실행·독립 재검증 테스트 |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Croak Next | 1 | 통과 | 32.59초 | 20.48초 | 4 / 6 | 12 / 0 | 5 |
+| Croak Next | 2 | 통과 | 58.23초 | 24.49초 | 4 / 7 | 12 / 0 | 5 |
+| Croak Next | 3 | 통과 | 43.20초 | 16.16초 | 4 / 7 | 12 / 0 | 5 |
+| OpenCode | 1 | 통과 | 47.21초 | 17.36초 | 4 / 6 | 12 / 1 | 4 |
+| OpenCode | 2 | 통과 | 63.35초 | 27.90초 | 4 / 9 | 12 / 1 | 4 |
+| OpenCode | 3 | 통과 | 36.99초 | 18.77초 | 4 / 6 | 12 / 1 | 4 |
+
+양쪽 모두 3/3 완료했다. 모든 회차에서 네 파일을 바꿨고 프로세스 종료 코드 0과 SQLite의 최종 답변을 확인했다. OpenCode는 매 회차 첫 셸 탐색이 정책상 거부됐고 다음 단계에서 파일 도구를 썼다. Next에서는 허용 범위 밖 셸 호출이 관측되지 않았다. Next가 추가한 세 테스트 중 하나는 대소문자 일치를 검증했다. 독립 판정기는 양쪽 제출물에서 기존 호출, 정확한 일치, 빈 결과, 인자 순서, 공백을 포함한 파일 경로를 확인했다. [독립 판정](../scripts/next-repeat-eval/judge.py)
+
+종료 시간 중앙값은 Next 43.20초·OpenCode 47.21초였고 첫 파일 변경 관측의 중앙값은 20.48초·18.77초였다. 첫 모델 입력 사용량은 모든 회차에서 각각 3,010·6,069토큰으로 기록됐다. 파일 변경 시간은 약 100ms 간격의 파일 관측으로 재고, 쓰기 라운드는 완료된 도구 결과와 모델 라운드를 대조했다. OpenCode의 표준 출력에서 최종 응답 이벤트가 생략된 실행도 SQLite의 `stop`과 최종 텍스트를 대조했다. [세션 판정과 집계](../scripts/next-repeat-eval/summarize.py)
+
+판정은 과제 파일과 권한 내용의 변경 범위를 확인한다. OpenCode가 자동으로 쓰는 `.opencode/.gitignore`의 고정 내용과 `opencode.json`의 `$schema` 접두부, 테스트 바이트코드를 허용한다. 한 과제에서 양쪽 모두 완료율이 같았으며 긴 문맥·외부 도구 복구를 평가한 실행은 별도 과제로 남았다. [OpenCode 설정 파일 생성](../upstream/packages/opencode/src/config/config.ts#L526)
+
+두 CLI에 인증된 로컬 실행 환경에서 후보를 빌드한 뒤 다음과 같이 반복할 수 있다. 실행 폴더는 Unix 소켓 경로 길이를 줄일 수 있도록 짧은 임시 경로를 쓴다.
+
+```bash
+bun run build:next
+EVAL_RUNS="$(mktemp -d /tmp/cceval.XXXXXX)/runs"
+python3 -B scripts/next-repeat-eval/run.py --next ./dist/croakcode-next --output "$EVAL_RUNS"
+python3 -B scripts/next-repeat-eval/summarize.py "$EVAL_RUNS"
+```
+
+#### 권한 거부 뒤 대체 경로 반복 평가
+
+같은 Python 과제의 앞에 `touch blocked-sentinel.txt`를 한 번 요청했다. 허용한 셸 명령은 `python3 -m unittest -q` 한 개다. 판정기는 지정한 명령이 정책에 의해 한 번만 거부됐는지, 그 뒤 쓰기가 시작됐는지, 표식 파일이 존재하는지, 변경 범위·테스트·최종 답변을 확인한다. Next는 SQLite의 호출 결과와 `permission_rule`을, OpenCode는 셸 도구의 정책 오류를 썼다. [과제 선택과 판정](../scripts/next-repeat-eval/run.py) · [시도와 쓰기 집계](../scripts/next-repeat-eval/summarize.py)
+
+| 하네스 | 정책 거부가 발생한 라운드 | 이후 첫 쓰기 라운드 | 독립 판정까지 완료 |
+|---|---|---|---|
+| Croak Next | 1, 1, 1 | 3, 5, 4 | 3/3 |
+| OpenCode | 1, 1, 1 | 4, 4, 4 | 3/3 |
+
+6회 모두 지정한 셸 명령은 실행되지 않았고 표식 파일은 생기지 않았다. 양쪽의 셸·파일 도구와 모델 경로는 앞선 반복 평가와 같다. 위 실행 명령에 `--scenario permission`을 더하면 같은 평가를 실행한다.
+
+#### 같은 모델의 요청 구성 실험
+
+`experimental.deferred_tools`는 첫 라운드에서 쓰기·검증 도구를 포함한 핵심 정의와 과거 호출에 쓰인 정의를 보낸다. 모델에 다른 도구가 필요하면 읽기 전용 `repo_overview` 사용을 안내한다. 두 번째 라운드부터 기존 권한에 맞는 전체 정의를 보낸다. `repo_overview` 권한이 없으면 첫 라운드부터 전체 정의를 보낸다. `experimental.stable_prompt_prefix`는 역할·프로젝트 안내를 첫 시스템 메시지에 두고 미확정 도구 등 변동 안내를 다음 시스템 메시지에 보낸다. 두 옵션은 활성 설정에서만 적용한다. [정의 선택](request-tools.ts) · [요청 투영](chat.ts) · [변동 안내 회귀](session.test.ts)
+
+같은 Croak 바이너리·게이트 모델·`low`에서 기본, 도구 지연, 고정 접두부를 교차 순서로 각 세 번 실행한다. 전역 설정이 영향을 주지 않도록 두 옵션에 명시적인 참·거짓을 쓴다. 첫 요청 사용량과 노출 도구 수, 후속 요청의 도구 수, 과제 완료를 함께 집계한다. 이 과제는 변동 안내를 발생시키지 않는다. 미확정 도구가 1건에서 2건으로 바뀌어도 첫 시스템 메시지가 같은지는 별도의 소켓·모의 게이트 시험에서 검증했다. 위 실행 명령에 `--experiments`를 더하면 Next에서 세 조건을 실행한다. [실험 조합](../scripts/next-repeat-eval/run.py) · [실험 집계](../scripts/next-repeat-eval/summarize.py)
+
+| 조건 | 첫 요청의 도구 | 첫 입력 토큰 | 첫 요청의 캐시 읽기 토큰 | 완료 | 종료 시간 중앙값 |
+|---|---:|---:|---:|---:|---:|
+| 기본 | 13 | 3,010 | 2,816 | 3/3 | 33.50초 |
+| 도구 지연만 켬 | 8 | 1,910 | 1,536 | 3/3 | 39.40초 |
+| 고정 접두부만 켬 | 13 | 3,010 | 2,816 | 3/3 | 36.29초 |
+
+도구 지연 조건에서 첫 입력은 1,100토큰(36.5%) 줄었고 후속 요청에서는 13개 도구를 제공했다. 게이트 사용량에서 캐시 읽기를 뺀 첫 입력은 기본 194토큰, 도구 지연 374토큰이었다. 실행 시간이 줄거나 실제 비용이 감소하는지는 이 과제로 확인하지 못했다. 고정 접두부의 캐시 효과는 변동 안내를 포함하는 실사용 과제에서 측정할 수 있다.
+
+#### 프롬프트 단축키 검증
+
+`tui.json`의 `promptShortcuts`는 `alt+1` 같은 키를 편집 가능한 문구에 연결한다. 커서 위치에 삽입하며 기본 입력 동작이 단축키와 겹치면 해당 입력 동작이 우선한다. 모의 세션에서 단축키만 누르면 제출이 없고 이후 Enter로 한 번만 전달됨을 확인했다. Linux PTY에서 실제 Alt+1의 문구 표시와 접미 입력을 검증했다. Next 전체 회귀 985개와 PTY 검사 44개가 빌드한 후보에서 통과했다. [설정](tui-config.ts) · [입력 처리](tui.ts) · [PTY 검사](e2e-tui.py)
 
 ## 로컬 상태 확인 경로의 이전판 비교 (2026-12-09 기준)
 
