@@ -30,7 +30,7 @@ import {
   removeApprovalRule,
   statsHistory,
 } from "./store"
-import { UNRUN_RESULT, type Message } from "./chat"
+import { toolAttemptID, UNRUN_RESULT, type Message } from "./chat"
 
 let root = ""
 let prev: string | undefined
@@ -154,6 +154,36 @@ describe("history store", () => {
     const forked = forkHistory(store.id, root)
     expect(forked.title).toBe("바뀐 제목")
     expect(loadHistory(forked.id)?.title).toBe("바뀐 제목")
+  })
+
+  test("미확정 도구 기록은 완료 메시지가 저장될 때만 지워진다", () => {
+    const first = createHistoryStore(root)
+    const id = first.id
+    const attemptA = first.beginToolAttempt("read")
+    const attemptB = first.beginToolAttempt("bash")
+    expect(new Set(first.pendingTools().map((row) => row.id))).toEqual(new Set([attemptA, attemptB]))
+    first.close()
+
+    const store = createHistoryStore(root, id)
+    try {
+      const pending = store.pendingTools()
+      expect(new Map(pending.map((row) => [row.id, row.tool]))).toEqual(new Map([[attemptA, "read"], [attemptB, "bash"]]))
+
+      store.persistBatch([
+        { role: "tool", content: "파일 내용", [toolAttemptID]: attemptA },
+      ])
+      expect(store.pendingTools().map((row) => row.id)).toEqual([attemptB])
+
+      const reloaded = loadedMessages(id)
+      expect(reloaded).toHaveLength(1)
+      expect(JSON.stringify(reloaded)).not.toContain(toolAttemptID.toString())
+      expect(JSON.stringify(reloaded)).not.toContain(attemptA)
+
+      store.persist(msg("user", "계속"))
+      expect(store.pendingTools().map((row) => row.id)).toEqual([attemptB])
+    } finally {
+      store.close()
+    }
   })
 
   test("stats 는 assistant 메시지의 토큰·비용·도구·모델을 집계한다", () => {

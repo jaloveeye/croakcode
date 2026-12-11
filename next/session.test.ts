@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { startSession, type ApprovalDecision, type ApprovalRequest, type Session } from "./session"
+import { startSession, type ApprovalDecision, type ApprovalRequest, type Session, type SessionOptions } from "./session"
 import { MAX_READ_BYTES } from "./fsafe"
 import { argsHash, markPermitsRequired, resetPermitsRequiredForTests, type Gate } from "./gate"
 import { ABORTED_RESULT, UNRUN_RESULT, type Message } from "./chat"
@@ -2315,6 +2315,7 @@ async function openWith(
     history?: Message[]
     snapshotID?: string
     onAppend?: (message: Message) => void
+    onChatTrace?: SessionOptions["onChatTrace"]
     onTurnActivity?: (turn: TurnActivity) => void
     onReplace?: (messages: Message[]) => void
     onTitle?: (title: string) => void
@@ -2342,6 +2343,7 @@ async function openWith(
     history: options.history,
     snapshotID: options.snapshotID,
     onAppend: options.onAppend,
+    onChatTrace: options.onChatTrace,
     onTurnActivity: options.onTurnActivity,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
@@ -3081,6 +3083,7 @@ describe("config permission", () => {
     writeFileSync(join(root, "approval-project.txt"), "새 세션도 읽는다")
     const bodies: CapturedBody[] = []
     const requests: ApprovalRequest[] = []
+    const firstEvents: unknown[] = []
     const gate = permitScriptGate(bodies, (_body, index) =>
       index === 0 ? tool("read", { filePath: "approval-project.txt" }) : textEvents("읽었다"),
     )
@@ -3089,6 +3092,11 @@ describe("config permission", () => {
       approve: async (request) => {
         requests.push(request)
         return "always-project"
+      },
+      onChatTrace: (evt) => {
+        if (evt.type === "permission_rule" || evt.type === "approval_choice") {
+          firstEvents.push(evt)
+        }
       },
     })
 
@@ -3104,8 +3112,14 @@ describe("config permission", () => {
       }),
     )
 
+    expect(firstEvents).toEqual([
+      { type: "permission_rule", tool: "read", scope: "config", action: "ask" },
+      { type: "approval_choice", tool: "read", source: "prompt", choice: "always-project", effective: "always" },
+    ])
+
     const nextBodies: CapturedBody[] = []
     const nextRequests: ApprovalRequest[] = []
+    const nextEvents: unknown[] = []
     const nextGate = permitScriptGate(nextBodies, (_body, index) =>
       index === 0 ? tool("read", { filePath: "approval-project.txt" }) : textEvents("새 세션에서 읽었다"),
     )
@@ -3115,6 +3129,11 @@ describe("config permission", () => {
         nextRequests.push(request)
         return "deny"
       },
+      onChatTrace: (evt) => {
+        if (evt.type === "permission_rule" || evt.type === "approval_choice") {
+          nextEvents.push(evt)
+        }
+      },
     })
 
     await next.handleLine("파일 읽어줘")
@@ -3123,6 +3142,13 @@ describe("config permission", () => {
     expect(nextBodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
       "새 세션도 읽는다",
     )
+
+    expect(nextEvents).toEqual([
+      { type: "permission_rule", tool: "read", scope: "project", action: "allow" },
+    ])
+    const traceText = JSON.stringify([firstEvents, nextEvents])
+    expect(traceText).not.toContain("approval-project.txt")
+    expect(traceText).not.toContain("새 세션도 읽는다")
   })
 
   test("워크스페이스 전체 허용은 그 워크스페이스의 새 세션에만 적용된다", async () => {

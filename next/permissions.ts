@@ -74,27 +74,21 @@ export function permissionPatterns(tool: string, args: Record<string, unknown>):
 }
 
 /**
- * 이미 permission 키와 pattern 값으로 풀린 승인 요청을 판정한다.
- * 저장된 승인 규칙은 도구 인자 해석 없이 이 경로로 검사한다.
+ * permission 키가 정확히 같고 pattern 이 value 와 일치하는 마지막 규칙을 찾는다.
+ * 저장된 승인 규칙을 도구 인자 해석 없이 검사할 때 쓴다.
  */
-export function evaluatePermissionValues(
-  rules: PermissionEntry[],
+export function matchingPermissionValue<T extends PermissionEntry>(
+  rules: T[],
   permission: string,
-  values: string[],
-): PermissionAction | null {
-  if (values.length === 0) return null
-  let decision: PermissionAction | null = null
-  for (const value of values) {
-    let matched: PermissionAction | null = null
-    for (const rule of rules) {
-      if (rule.permission !== permission) continue
-      if (!wildcardMatch(rule.pattern, value)) continue
-      matched = rule.action
-    }
-    if (matched === "deny") return "deny"
-    if (matched === "allow") decision = "allow"
+  value: string,
+): T | undefined {
+  let matched: T | undefined
+  for (const rule of rules) {
+    if (rule.permission !== permission) continue
+    if (!wildcardMatch(rule.pattern, value)) continue
+    matched = rule
   }
-  return decision === "allow" ? "allow" : null
+  return matched
 }
 
 /** 규칙이 검사할 입력. 경로/명령/쿼리처럼 사용자가 지정한 값을 쓴다. */
@@ -140,6 +134,26 @@ export function isToolAlwaysDenied(rules: PermissionEntry[], tool: string): bool
 }
 
 /**
+ * 도구 이름 별칭과 검사 입력을 풀어 마지막으로 일치한 규칙을 찾는다.
+ * 일치 규칙이 없으면 undefined.
+ */
+export function matchingPermission<T extends PermissionEntry>(
+  rules: T[],
+  tool: string,
+  args: Record<string, unknown>,
+): T | undefined {
+  const names = new Set(permissionNames(tool))
+  const values = permissionPatterns(tool, args)
+  let matched: T | undefined
+  for (const rule of rules) {
+    if (!names.has(rule.permission)) continue
+    if (!values.some((value) => wildcardMatch(rule.pattern, value))) continue
+    matched = rule
+  }
+  return matched
+}
+
+/**
  * 도구 실행 권한을 판정한다. 설정이 없으면 null, 있으면 마지막으로 일치한 규칙의 행동.
  * 기본값은 ask 가 아니라 null 로 두어 기존 허용목록/에이전트 설정을 그대로 존중한다.
  */
@@ -148,13 +162,5 @@ export function evaluatePermission(
   tool: string,
   args: Record<string, unknown>,
 ): PermissionAction | null {
-  const names = new Set(permissionNames(tool))
-  const values = permissionPatterns(tool, args)
-  let decision: PermissionAction | null = null
-  for (const rule of rules) {
-    if (!names.has(rule.permission)) continue
-    if (!values.some((value) => wildcardMatch(rule.pattern, value))) continue
-    decision = rule.action
-  }
-  return decision
+  return matchingPermission(rules, tool, args)?.action ?? null
 }

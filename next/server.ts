@@ -748,6 +748,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       session = await startSession({
         name: id,
         taskParentID: id,
+        toolJournal: store,
         cwd: loaded.cwd,
         input: new PassThrough(),
         output,
@@ -802,6 +803,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           store.persistBatch(messages)
           pendingMessages.push(...messages)
         },
+        onToolRecovery: (notice) => publish("session.tool_recovery", { sessionID: id, ...notice }),
         onReplace: (messages, reason) => {
           store.replace(messages, reason)
           if (reason === undefined) {

@@ -797,6 +797,9 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       const message = typeof properties.error === "string" ? properties.error : "알 수 없는 오류"
       emit(`(오류) ${message}`)
     }
+    if (type === "session.tool_recovery" && typeof properties.count === "number") {
+      emit(`(주의) 완료 결과가 저장되지 않은 이전 도구 호출 ${properties.count}건. 다시 실행하기 전에 실제 변경을 확인하세요.`)
+    }
   }
 
   async function connectEvents(): Promise<void> {

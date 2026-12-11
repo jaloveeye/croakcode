@@ -19,6 +19,9 @@ export interface Call {
   function: { name: string; arguments: string }
 }
 
+/** 도구 호출 단위의 로컬 식별자. 게이트에는 보내지 않는다. */
+export const toolAttemptID = Symbol("toolAttemptID")
+
 export type Message = {
   role: "system" | "user" | "assistant" | "tool"
   content: string | null
@@ -34,6 +37,8 @@ export type Message = {
   usage?: TokenUsage
   /** 이 응답의 USD 비용. 가격표를 아는 모델이면 채운다. */
   cost?: number
+  /** 도구 실행 시도 식별자. 로컬 진단용이며 게이트에는 보내지 않는다. */
+  [toolAttemptID]?: string
 }
 
 type WireContentPart =
@@ -48,6 +53,7 @@ export function toWireMessage(message: Message): Record<string, unknown> {
   delete rest.usage
   delete rest.cost
   delete rest.unrunReason
+  delete rest[toolAttemptID]
   if (message.role !== "user" || !images?.length) return rest
   const parts: WireContentPart[] = []
   if (typeof message.content === "string" && message.content.length > 0) {
@@ -165,6 +171,8 @@ export type ChatTurnOptions = {
   onCheckpoint?: (messages: Message[], repairedTool?: string) => void
   /** 라운드별 관측 이벤트. 설정했을 때만 호출한다. */
   onTrace?: (event: ChatTraceEvent) => void
+  /** 도구 실행 직전에 호출 단위 로컬 식별자를 만든다. 실패하면 실행하지 않는다. */
+  onToolBegin?: (tool: string) => string
 }
 
 /** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
@@ -1134,10 +1142,17 @@ export async function chatTurn(
     if (remainingCalls !== undefined) remainingCalls -= calls.length
     // 새 도구 배치가 시작되면 직전 배치의 미실행 힌트를 비운다.
     unrunHints = []
-    const appendResult = (call: Call, output: ToolExecutionResult) => {
+    const appendResult = (call: Call, result: { attemptId?: string; output: ToolExecutionResult }) => {
+      const output = result.output
       const content = typeof output === "string" ? output : UNRUN_RESULT
       const unrunReason = typeof output === "string" ? undefined : output.unrun
-      history.push({ role: "tool", content, tool_call_id: call.id, ...(unrunReason ? { unrunReason } : {}) })
+      history.push({
+        role: "tool",
+        content,
+        tool_call_id: call.id,
+        ...(unrunReason ? { unrunReason } : {}),
+        ...(result.attemptId ? { [toolAttemptID]: result.attemptId } : {}),
+      })
       if (typeof output !== "string" && output.code) {
         const tool = safeIdentifier(call.function.name)
         if (tool) {
@@ -1145,6 +1160,14 @@ export async function chatTurn(
           trace({ type: "tool_unrun", round: round + 1, tool, reason: output.code })
         }
       }
+    }
+    const executeCall = async (
+      call: Call,
+    ): Promise<{ attemptId?: string; output: ToolExecutionResult }> => {
+      const tool = safeIdentifier(call.function.name)
+      const attemptId = tool ? turnOptions?.onToolBegin?.(tool) : undefined
+      const output = await execute(call)
+      return { attemptId, output }
     }
     const hasResult = (id: string) =>
       history.some((message) => message.role === "tool" && message.tool_call_id === id)
@@ -1169,14 +1192,14 @@ export async function chatTurn(
       if (parallelCalls) {
         onPhase?.("tool", parallelCalls[0]?.function.name)
         // 위임처럼 서로 독립적인 도구 호출은 동시에 실행하되, 대화에 남는 tool 메시지 순서는 원래 호출 순서를 유지한다.
-        const contents = new Array<ToolExecutionResult | undefined>(parallelCalls.length)
+        const contents = new Array<Awaited<ReturnType<typeof executeCall>> | undefined>(parallelCalls.length)
         let next = 0
         const worker = async (): Promise<void> => {
           while (true) {
             const index = next++
             if (index >= parallelCalls.length) return
             throwIfAborted()
-            contents[index] = await execute(parallelCalls[index]!)
+            contents[index] = await executeCall(parallelCalls[index]!)
           }
         }
         try {
@@ -1185,8 +1208,8 @@ export async function chatTurn(
           )
         } catch (error) {
           for (const [index, call] of parallelCalls.entries()) {
-            const output = contents[index]
-            if (output !== undefined) appendResult(call, output)
+            const result = contents[index]
+            if (result !== undefined) appendResult(call, result)
           }
           markAbortedResults()
           notifyPartial()
@@ -1199,7 +1222,7 @@ export async function chatTurn(
         for (const call of calls) {
           throwIfAborted()
           onPhase?.("tool", call.function.name)
-          appendResult(call, await execute(call))
+          appendResult(call, await executeCall(call))
         }
       }
       for (const call of result.calls.slice(calls.length)) {

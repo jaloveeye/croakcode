@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import {
   evaluatePermission,
   isToolAlwaysDenied,
+  matchingPermission,
+  matchingPermissionValue,
   permissionPattern,
   permissionRules,
   wildcardMatch,
@@ -50,6 +52,25 @@ describe("permission rules", () => {
   test("설정이 없으면 null 로 기존 에이전트 규칙을 덮지 않는다", () => {
     expect(evaluatePermission([], "read", { filePath: "a.txt" })).toBeNull()
     expect(evaluatePermission(permissionRules(undefined), "write", {})).toBeNull()
+  })
+
+  test("일치한 규칙의 범위를 그대로 돌려준다", () => {
+    const global = { permission: "edit", pattern: "*.md", action: "allow" as const, scope: "global" }
+    const project = { permission: "edit", pattern: "docs/*", action: "allow" as const, scope: "project" }
+    const rules = [global, project]
+    expect(matchingPermission(rules, "write", { filePath: "docs/a.md" })).toBe(project)
+    expect(matchingPermission(rules, "write", { filePath: "readme.md" })).toBe(global)
+    expect(matchingPermission(rules, "write", { filePath: "src/a.ts" })).toBeUndefined()
+  })
+
+  test("shell 별칭과 정확한 permission 키를 구별한다", () => {
+    const bashRule = { permission: "bash", pattern: "git *", action: "allow" as const }
+    const shellRule = { permission: "shell", pattern: "git *", action: "deny" as const }
+    expect(matchingPermission([bashRule], "shell", { command: "git", args: ["status"] })).toBe(bashRule)
+    expect(matchingPermission([shellRule], "shell", { command: "git", args: ["status"] })).toBe(shellRule)
+    expect(matchingPermissionValue([bashRule, shellRule], "bash", "git status")).toBe(bashRule)
+    expect(matchingPermissionValue([bashRule, shellRule], "shell", "git status")).toBe(shellRule)
+    expect(matchingPermissionValue([bashRule, shellRule], "edit", "git status")).toBeUndefined()
   })
 })
 

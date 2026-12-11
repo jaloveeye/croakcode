@@ -10,6 +10,7 @@ import { completion, type Call, type Message } from "./chat"
 import type { TurnOutcome } from "./turn-timing"
 import { readFileBounded, SafeError, validateFilename } from "./fsafe"
 import {
+  acknowledgeToolAttempt,
   createHistoryStore,
   createStore,
   databasePath,
@@ -23,13 +24,14 @@ import {
   legacyMirrorFile,
   legacySessionFile,
   listHistory,
+  listToolAttempts,
   loadHistory,
   migrateDb,
   queryDb,
   statsHistory,
 } from "./store"
 import { startSession, SessionError } from "./session"
-import type { LoadedHistory } from "./store"
+import type { HistoryStore, LoadedHistory } from "./store"
 import { formatSize, planUninstall, removeUninstallTargets } from "./uninstall"
 import { check as checkUpdate, install as installUpdate } from "./update"
 import { AGENT_PERMISSIONS, AgentError, createAgentFile, listAgents, resolveAgent } from "./agents"
@@ -153,6 +155,8 @@ const USAGE = `사용법: croakcode-next [project] [options]
   session timeline [id] [--last] [--limit <n>] [--tree] [--format table|json]
                             저장된 세션의 메시지 타임라인을 조회한다 (기본: 최근 50개, 0=전체)
   session delete <id>       next/ DB의 세션을 지운다(기존 croakcode DB의 원본은 남긴다)
+  session recovery <id> [--ack <호출 id>]
+                            결과를 저장하지 못한 도구 호출을 조회하고 수동 확인을 기록한다
   resume                    저장된 세션을 이어간다(기본: --last)
     -l, --last               현재 프로젝트의 가장 최근 세션
     -s, --session <id>       지정한 세션
@@ -804,6 +808,7 @@ async function runAgent(
       thinking: options.thinking ? "show" : undefined,
       history: initialHistory,
       snapshotID: target?.id ?? store.id,
+      toolJournal: store,
       title: target?.title ?? options.title,
       modelTitle: !options.title,
       input: new PassThrough(),
@@ -819,6 +824,10 @@ async function runAgent(
       onCheckpoint: (messages) => {
         store.persistBatch(messages)
         appended.push(...messages)
+      },
+      onToolRecovery: (notice) => {
+        emitTrace("tool_recovery", notice)
+        process.stderr.write(`완료 결과가 저장되지 않은 이전 도구 호출 ${notice.count}건. 다시 실행하기 전에 실제 변경을 확인하세요.\n`)
       },
       onTurnActivity: (activity) => {
         if (activity.turnOutcome) {
@@ -849,6 +858,11 @@ async function runAgent(
                 ...data,
                 modelSource: options.model !== undefined ? "cli" : provenance.model ?? "default",
               })
+              return
+            }
+            if (event.type === "approval_choice" && options.approveShell && event.source === "prompt" &&
+                event.choice === "once") {
+              emitTrace(type, { ...data, source: "auto" })
               return
             }
             emitTrace(type, data)
@@ -948,6 +962,7 @@ async function commandSession(argv: string[]): Promise<void> {
   if (argv[0] === "list") return commandSessionList(argv.slice(1))
   if (argv[0] === "timeline") return commandSessionTimeline(argv.slice(1))
   if (argv[0] === "delete") return commandSessionDelete(argv.slice(1))
+  if (argv[0] === "recovery") return commandSessionRecovery(argv.slice(1))
   if (process.platform !== "linux") fail("platform_unsupported", "현재 Linux만 지원한다")
   let name = `session-${process.pid}`
   let agent: string | undefined
@@ -1010,6 +1025,7 @@ async function commandSession(argv: string[]): Promise<void> {
       model,
       cwd,
       snapshotID: store.id,
+      toolJournal: store,
       onAppend: (message) => store.persist(message),
       onCheckpoint: (messages) => store.persistBatch(messages),
       onTurnOutcome: store.setTurnOutcome,
@@ -1500,6 +1516,18 @@ function commandSessionDelete(argv: string[]): void {
   if (loaded.source === "legacy") fail("legacy_readonly", "기존 croakcode DB의 세션은 지울 수 없다")
   if (!deleteHistory(id)) fail("history_not_found", `세션을 찾을 수 없다: ${id}`)
   process.stdout.write(`삭제했다: ${id}\n`)
+}
+
+function commandSessionRecovery(argv: string[]): void {
+  const [id, flag, attempt] = argv
+  if (!id || id.startsWith("-") || (argv.length !== 1 && (argv.length !== 3 || flag !== "--ack" || !attempt))) {
+    fail("usage", "session recovery <세션 id> [--ack <호출 id>]")
+  }
+  const session = loadHistory(id)
+  if (!session) fail("history_not_found", `세션을 찾을 수 없다: ${id}`)
+  if (session.source === "legacy") fail("legacy_readonly", "기존 croakcode DB에는 도구 복구 기록이 없다")
+  if (attempt && !acknowledgeToolAttempt(session.id, attempt)) fail("attempt_not_found", "도구 호출을 찾을 수 없다")
+  process.stdout.write(JSON.stringify({ sessionID: session.id, attempts: listToolAttempts(session.id) }) + "\n")
 }
 
 function commandSessionTimeline(argv: string[]): void {
@@ -3700,6 +3728,7 @@ type LaunchOptions = {
   history?: Message[]
   /** 파일 스냅샷을 묶을 영속 세션 id(재개 시 기존 id). */
   snapshotID?: string
+  toolJournal?: HistoryStore
   onAppend?: (message: Message) => void
   onCheckpoint?: (messages: Message[]) => void
   onTurnOutcome?: (outcome: TurnOutcome) => void
@@ -3759,6 +3788,7 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
     cwd: options.cwd,
     history: options.history,
     snapshotID: options.snapshotID,
+    toolJournal: options.toolJournal,
     onAppend: options.onAppend,
     onCheckpoint: options.onCheckpoint,
     onTurnActivity: (turn: { turnOutcome?: TurnOutcome }) => {
@@ -3873,6 +3903,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
           cwd: fork.cwd,
           history: fork.messages,
           snapshotID: fork.id,
+          toolJournal: store,
           title: fork.title ?? undefined,
           onAppend: (message) => store.persist(message),
           onCheckpoint: (messages) => store.persistBatch(messages),
@@ -3908,6 +3939,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
           cwd,
           history: history.messages.filter((message) => message.role !== "system"),
           snapshotID: history.id,
+          toolJournal: store,
           onAppend: (message) => store.persist(message),
           onCheckpoint: (messages) => store.persistBatch(messages),
           onTurnOutcome: store.setTurnOutcome,
@@ -3936,6 +3968,7 @@ async function launchSession(options: LaunchOptions): Promise<void> {
         cwd: switched,
         history: undefined,
         snapshotID: store.id,
+        toolJournal: store,
         onAppend: (message) => store.persist(message),
         onCheckpoint: (messages) => store.persistBatch(messages),
         onTurnOutcome: store.setTurnOutcome,
@@ -4143,6 +4176,7 @@ async function commandResume(argv: string[]): Promise<void> {
       cwd,
       history,
       snapshotID: target.id,
+      toolJournal: store,
       onAppend: (message) => store.persist(message),
       onCheckpoint: (messages) => store.persistBatch(messages),
       onTurnOutcome: store.setTurnOutcome,

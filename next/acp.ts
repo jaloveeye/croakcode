@@ -10,6 +10,7 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Session,
+  type ToolRecoveryNotice,
 } from "./session"
 import {
   createHistoryStore,
@@ -43,6 +44,7 @@ type AcpSessionState = {
 type ActivePrompt = {
   cancelled: boolean
   outcome?: TurnOutcome
+  recovery?: ToolRecoveryNotice
 }
 
 type PendingClientRequest = {
@@ -448,12 +450,14 @@ export class AcpServer {
       state.store.setStatus("busy")
       await session.handleLine(text || "첨부한 이미지를 확인해 줘.")
       state.store.setStatus("idle")
+      const meta = active.recovery ? { croakToolRecovery: active.recovery } : {}
+      const errorData = active.recovery ? { _meta: meta } : undefined
       switch (active.outcome) {
-        case "tool_round_limit": return { stopReason: "max_turn_requests", _meta: {} }
-        case "cancelled": return { stopReason: "cancelled", _meta: {} }
-        case "timeout": throw new AcpError(-32603, "모델 응답 시간이 초과됐다")
-        case "error": throw new AcpError(-32603, "세션 실행 중 오류가 발생했다")
-        default: return { stopReason: active.cancelled ? "cancelled" : "end_turn", _meta: {} }
+        case "tool_round_limit": return { stopReason: "max_turn_requests", _meta: meta }
+        case "cancelled": return { stopReason: "cancelled", _meta: meta }
+        case "timeout": throw new AcpError(-32603, "모델 응답 시간이 초과됐다", errorData)
+        case "error": throw new AcpError(-32603, "세션 실행 중 오류가 발생했다", errorData)
+        default: return { stopReason: active.cancelled ? "cancelled" : "end_turn", _meta: meta }
       }
     } catch (error) {
       state?.store.setStatus("error")
@@ -561,6 +565,7 @@ export class AcpServer {
       approve: (request) => this.askApproval(state.id, request),
       tui: noopTui(),
       history,
+      toolJournal: state.store,
       title: loaded.title ?? undefined,
       modelTitle: true,
       agent: state.agent,
@@ -574,6 +579,10 @@ export class AcpServer {
         state.store.persistBatch(messages)
         representedCount += messages.length
         for (const message of messages) notifyAssistantText(message)
+      },
+      onToolRecovery: (notice) => {
+        const active = this.active.get(state.id)
+        if (active) active.recovery = notice
       },
       onTurnActivity: ({ turnOutcome }) => {
         if (!turnOutcome) return

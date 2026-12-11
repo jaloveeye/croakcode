@@ -1871,6 +1871,142 @@ exit 1
     }
   })
 
+  test("강제 종료한 도구 배치의 미확정 호출을 재개 때 보고한다", async () => {
+    let permitCalls = 0
+    let releasePermit: () => void = () => {}
+    const release = new Promise<void>((resolve) => { releasePermit = resolve })
+    let permitHeld: () => void = () => {}
+    const held = new Promise<void>((resolve) => { permitHeld = resolve })
+    let chatRequests = 0
+    let capturedMessages: unknown
+    const files = [
+      { filePath: "first.txt", content: "FIRST_EFFECT" },
+      { filePath: "second.txt", content: "SECOND_EFFECT" },
+    ]
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === "/v1/chat/completions" && req.method === "POST") {
+          const body = (await req.json()) as Record<string, unknown>
+          if (chatRequests++ === 0) {
+            const tool_calls = files.map((args, index) => ({
+              index, id: `call_${index}`, type: "function",
+              function: { name: "write", arguments: JSON.stringify(args) },
+            }))
+            return sse([
+              { choices: [{ index: 0, delta: { role: "assistant", tool_calls } }] },
+              { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+            ])
+          }
+          capturedMessages = body.messages
+          return sse(textEvents("재개 확인"))
+        }
+        if (url.pathname === "/v1/execution-permits" && req.method === "POST") {
+          permitCalls += 1
+          const body = (await req.json()) as Record<string, unknown>
+          if (permitCalls === 1) {
+            const now = Date.now()
+            const token = signPermit({
+              ...body,
+              aud: "croakcode",
+              nonce: randomUUID(),
+              iat: now,
+              exp: now + 30_000,
+              rev: 0,
+            })
+            return Response.json({ token })
+          }
+          permitHeld()
+          await release
+          return new Response("unavailable", { status: 503 })
+        }
+        return new Response("not found", { status: 404 })
+      },
+    })
+    baseUrl = `http://127.0.0.1:${server.port}`
+    const workspace = makeWorkspace()
+    let proc: ReturnType<typeof Bun.spawn> | undefined
+    try {
+      proc = Bun.spawn([binPath, "run", "--format", "trace-json", "--title", "test", "write twice"], {
+        cwd: workspace,
+        env: makeEnv(workspace),
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+      await Promise.race([
+        held,
+        proc.exited.then((code) => { throw new Error(`두 번째 permit 요청 전 종료: ${code}`) }),
+      ])
+      expect(existsSync(join(workspace, "first.txt"))).toBe(true)
+      expect(readFileSync(join(workspace, "first.txt"), "utf8")).toBe("FIRST_EFFECT")
+      expect(existsSync(join(workspace, "second.txt"))).toBe(false)
+      const db = openSessions(workspace)
+      let sessionID: string
+      try {
+        sessionID = (db.query("SELECT id FROM sessions").get() as { id: string }).id
+      } finally {
+        db.close()
+      }
+      proc.kill("SIGKILL")
+      await proc.exited
+      releasePermit()
+      const check = openSessions(workspace)
+      try {
+        const pending = check
+          .query("SELECT id, tool, started_at FROM pending_tool_calls WHERE session_id = ? ORDER BY rowid")
+          .all(sessionID) as { id: string; tool: string; started_at: number }[]
+        expect(pending.map((row) => row.tool)).toEqual(["write", "write"])
+        expect(new Set(pending.map((row) => row.id)).size).toBe(2)
+        const bodies = check
+          .query("SELECT body FROM messages WHERE session_id = ? ORDER BY seq")
+          .all(sessionID) as { body: string }[]
+        expect(bodies.some((row) => row.body.includes("FIRST_EFFECT") || row.body.includes("SECOND_EFFECT"))).toBe(false)
+      } finally {
+        check.close()
+      }
+      const resumed = await runCli(workspace, [
+        "run",
+        "--session",
+        sessionID,
+        "--format",
+        "trace-json",
+        "write twice",
+      ])
+      if (resumed.code !== 0) throw new Error(resumed.stderr)
+      expect(resumed.code).toBe(0)
+      const events = resumed.stdout.trim().split("\n").map((line) => JSON.parse(line))
+      const recovery = events.filter((event) => event.type === "tool_recovery")
+      expect(recovery).toHaveLength(1)
+      expect(recovery[0]).toMatchObject({ count: 2, tools: ["write"] })
+      expect(JSON.stringify(capturedMessages)).toContain("도구 복구 알림")
+      expect(resumed.stdout).not.toContain("FIRST_EFFECT")
+      expect(permitCalls).toBe(2)
+      expect(existsSync(join(workspace, "second.txt"))).toBe(false)
+
+      const listed = await runCli(workspace, ["session", "recovery", sessionID])
+      expect(listed.code).toBe(0)
+      const { attempts } = JSON.parse(listed.stdout) as { attempts: Array<{ id: string; reviewedAt: number | null }> }
+      expect(attempts.map((attempt) => attempt.reviewedAt)).toEqual([null, null])
+      const approved = await runCli(workspace, ["session", "recovery", sessionID, "--ack", attempts[0]!.id])
+      expect(approved.code).toBe(0)
+      expect(JSON.parse(approved.stdout).attempts).toMatchObject([
+        { id: attempts[0]!.id, reviewedAt: expect.any(Number) },
+        { id: attempts[1]!.id, reviewedAt: null },
+      ])
+      expect(permitCalls).toBe(2)
+    } finally {
+      releasePermit()
+      if (proc && proc.exitCode === null) {
+        proc.kill("SIGKILL")
+        await proc.exited
+      }
+      stopServer()
+    }
+  })
+
   test("trace-json 은 역할 예산과 요청 메타데이터만 출력한다", async () => {
     startServer("write")
     try {
@@ -2152,6 +2288,23 @@ exit 1
       expect(result.stdout).toContain(KOREAN_REPLY)
       expect(lastPermit.tool).toBe("shell")
       expect(lastPermit.argsHash).toBe(sha256Hex(canonicalJson({ command: "printf", args: ["approved"] })))
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("trace-json은 --yes 승인 출처를 셸 인자 없이 기록한다", async () => {
+    startServer("shellApprove")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "--format", "trace-json", "--yes", "--title", "trace", "명령 실행"])
+      expect(result.code).toBe(0)
+      const events = result.stdout.trim().split("\n").map((line) => JSON.parse(line))
+      expect(events.find((event) => event.type === "approval_choice")).toMatchObject({
+        tool: "shell", source: "auto", choice: "once", effective: "once",
+      })
+      expect(result.stdout).not.toContain("approved")
+      expect(lastPermit.calls).toBe(1)
     } finally {
       stopServer()
     }

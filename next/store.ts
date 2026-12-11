@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { dataDir, dbFile, legacyDbFiles } from "./paths"
 import { createLegacyWriter, legacyMirrorFile, legacySessionFile, type LegacyReplaceReason, type LegacyWriter } from "./legacy_write"
-import type { Call, Message } from "./chat"
+import { toolAttemptID, type Call, type Message } from "./chat"
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, type ImageAttachment } from "./image"
 import type { TurnOutcome } from "./turn-timing"
 
@@ -37,6 +37,11 @@ export function openDb(): Database {
     "CREATE TABLE IF NOT EXISTS messages (session_id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (session_id, seq))",
   )
   db.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL)")
+  // 완료한 도구 호출이 메시지로 남을 때까지 실행 시작 기록만 보관한다. 인자·permit·결과 본문은 저장하지 않는다.
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS pending_tool_calls (session_id TEXT NOT NULL, id TEXT NOT NULL, tool TEXT NOT NULL, started_at INTEGER NOT NULL, reviewed_at INTEGER, PRIMARY KEY (session_id, id))",
+  )
+  ensureColumn(db, "pending_tool_calls", "reviewed_at", "reviewed_at INTEGER")
   // 위임 태스크는 세션과 별도로 남긴다. 감사 테이블에는 프롬프트·도구 인자·출력을 넣지 않는다.
   db.exec(
     "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, parent_task_id TEXT, agent TEXT NOT NULL, description TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL, background INTEGER NOT NULL DEFAULT 0, depth INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT, messages TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER)",
@@ -363,6 +368,8 @@ export function createStore(cwd = process.cwd()): Store {
   }
 }
 
+export type ToolAttempt = { id: string; tool: string; startedAt: number; reviewedAt: number | null }
+
 export type HistoryStore = {
   id: string
   persist(body: Message): void
@@ -375,6 +382,10 @@ export type HistoryStore = {
   setStatus(status: SessionStatus, error?: string): void
   setTurnOutcome(outcome: TurnOutcome): void
   setAgent(agent: string): void
+  /** 도구 실행 시작을 기록하고 시도 id를 돌려준다. 완료 메시지가 저장되면 지워진다. */
+  beginToolAttempt(tool: string): string
+  /** 아직 완료 메시지가 남지 않은 도구 실행 기록을 오래된 순으로 돌려준다. */
+  pendingTools(): ToolAttempt[]
   close(): void
 }
 
@@ -446,6 +457,18 @@ export function createHistoryStore(
   }
   const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
   const clear = db.query("DELETE FROM messages WHERE session_id = ?")
+  const insertPending = db.query("INSERT INTO pending_tool_calls (session_id, id, tool, started_at) VALUES (?, ?, ?, ?)")
+  const clearPending = db.query("DELETE FROM pending_tool_calls WHERE session_id = ? AND id = ?")
+  const listPending = db.query(
+    `SELECT id, tool, started_at AS startedAt, reviewed_at AS reviewedAt
+       FROM pending_tool_calls WHERE session_id = ? AND reviewed_at IS NULL ORDER BY started_at, id`,
+  )
+  // 메시지 한 줄을 넣고, 완료된 도구 메시지면 같은 트랜잭션에서 시작 기록을 지운다.
+  const insertMessage = (body: Message, at: number) => {
+    insert.run(sessionId, at, JSON.stringify(body))
+    const attempt = body[toolAttemptID]
+    if (body.role === "tool" && attempt) clearPending.run(sessionId, attempt)
+  }
   const status = db.query("UPDATE sessions SET status = ?, error = ?, updated_at = ? WHERE id = ?")
   const lastTurn = db.query("UPDATE sessions SET last_turn_outcome = ?, updated_at = ? WHERE id = ?")
   const role = db.query("UPDATE sessions SET agent = ?, updated_at = ? WHERE id = ?")
@@ -457,7 +480,7 @@ export function createHistoryStore(
     let next = seq
     db.transaction(() => {
       for (const body of messages) {
-        insert.run(sessionId, next, JSON.stringify(body))
+        insertMessage(body, next)
         next += 1
       }
     })()
@@ -488,7 +511,7 @@ export function createHistoryStore(
     replace(messages, reason) {
       db.transaction(() => {
         clear.run(sessionId)
-        for (const [index, body] of messages.entries()) insert.run(sessionId, index, JSON.stringify(body))
+        for (const [index, body] of messages.entries()) insertMessage(body, index)
         status.run("running", null, Date.now(), sessionId)
       })()
       seq = messages.length
@@ -507,6 +530,14 @@ export function createHistoryStore(
     setAgent(next) {
       role.run(next, Date.now(), sessionId)
       writer?.setAgent(next)
+    },
+    beginToolAttempt(tool) {
+      const attempt = randomUUID()
+      insertPending.run(sessionId, attempt, tool, Date.now())
+      return attempt
+    },
+    pendingTools() {
+      return listPending.all(sessionId) as ToolAttempt[]
     },
     close() {
       try {
@@ -1402,9 +1433,33 @@ export function deleteHistory(id: string): boolean {
     if (!row) return false
     db.transaction(() => {
       db.query("DELETE FROM messages WHERE session_id = ?").run(id)
+      db.query("DELETE FROM pending_tool_calls WHERE session_id = ?").run(id)
       db.query("DELETE FROM sessions WHERE id = ?").run(id)
     })()
     return true
+  } finally {
+    db.close()
+  }
+}
+
+export function listToolAttempts(sessionID: string): ToolAttempt[] {
+  const db = openDb()
+  try {
+    return db.query(
+      `SELECT id, tool, started_at AS startedAt, reviewed_at AS reviewedAt
+         FROM pending_tool_calls WHERE session_id = ? ORDER BY started_at, id`,
+    ).all(sessionID) as ToolAttempt[]
+  } finally {
+    db.close()
+  }
+}
+
+export function acknowledgeToolAttempt(sessionID: string, attemptID: string): boolean {
+  const db = openDb()
+  try {
+    return db.query(
+      "UPDATE pending_tool_calls SET reviewed_at = COALESCE(reviewed_at, ?) WHERE session_id = ? AND id = ?",
+    ).run(Date.now(), sessionID, attemptID).changes === 1
   } finally {
     db.close()
   }
