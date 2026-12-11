@@ -7,6 +7,11 @@ import { nodeValue, parseJsonc } from "./jsonc-edit"
 
 const MAX_CONFIG_BYTES = 512 * 1024
 
+/** 설정 파일에서 model 이 어느 범위에서 왔는지 나타낸다. */
+export type ConfigProvenance = {
+  model?: "global" | "project"
+}
+
 export type PermissionAction = "allow" | "deny" | "ask"
 export type PermissionRule = PermissionAction | Record<string, PermissionAction>
 
@@ -17,6 +22,7 @@ export type ConfigAgent = {
   deny?: string[]
   ask?: string[]
   tools?: string[]
+  maxToolRounds?: number
 }
 
 /** 설정 파일의 `plugin` 항목. 상대 경로는 그 설정 파일 기준으로 절대화한다. */
@@ -116,7 +122,16 @@ function configAgent(value: unknown): ConfigAgent | null {
     deny: strings(record.deny),
     ask: strings(record.ask),
     tools: strings(record.tools),
+    maxToolRounds: parseAgentToolRounds(record.maxToolRounds),
   }
+}
+
+/** 에이전트 도구 라운드 상한(1~200 정수)을 읽는다. 숫자가 아니거나 범위를 벗어나면 undefined. */
+export function parseAgentToolRounds(value: unknown): number | undefined {
+  if (typeof value !== "number") return undefined
+  if (!Number.isSafeInteger(value)) return undefined
+  if (value < 1 || value > 200) return undefined
+  return value
 }
 
 function action(value: unknown): PermissionAction | null {
@@ -221,12 +236,21 @@ export function configPlugin(value: unknown, file: string, scope: "global" | "pr
   }
 }
 
-function merge(base: CroakConfig, file: string, scope: "global" | "project", sources?: string[]): CroakConfig {
+function merge(
+  base: CroakConfig,
+  file: string,
+  scope: "global" | "project",
+  sources?: string[],
+  provenance?: ConfigProvenance,
+): CroakConfig {
   const raw = readObject(file)
   if (!raw) return base
   if (Object.keys(raw).length > 0) sources?.push(file)
   const next: CroakConfig = { ...base }
-  if (typeof raw.model === "string" && raw.model.trim()) next.model = raw.model.trim()
+  if (typeof raw.model === "string" && raw.model.trim()) {
+    next.model = raw.model.trim()
+    if (provenance) provenance.model = scope
+  }
   const defaultAgent = raw.default_agent ?? raw.defaultAgent
   if (typeof defaultAgent === "string" && defaultAgent.trim()) next.agent = defaultAgent.trim()
   if (strings(raw.instructions)) next.instructions = strings(raw.instructions)
@@ -266,7 +290,12 @@ function merge(base: CroakConfig, file: string, scope: "global" | "project", sou
     for (const [name, value] of Object.entries(agents as Record<string, unknown>)) {
       if (!name.trim()) continue
       const parsed = configAgent(value)
-      if (parsed) next.agents[name] = parsed
+      if (!parsed) continue
+      const previous = next.agents[name]
+      if (previous?.maxToolRounds !== undefined && parsed.maxToolRounds === undefined) {
+        parsed.maxToolRounds = previous.maxToolRounds
+      }
+      next.agents[name] = parsed
     }
   }
   if (Array.isArray(raw.plugin)) {
@@ -318,17 +347,22 @@ export function legacyConfigDir(): string {
  * 프로젝트 설정은 cwd 부터 repo root(`.git`)까지 상위 디렉터리를 순서대로 읽어 워크스페이스 공통값을 상속한다.
  * 지원 파일: `croakcode.json`, `.croakcode/croakcode.json`, `.opencode/opencode.json` 등.
  */
-export function loadConfig(cwd: string = process.cwd(), sources?: string[]): CroakConfig {
+export function loadConfig(
+  cwd: string = process.cwd(),
+  sources?: string[],
+  provenance?: ConfigProvenance,
+): CroakConfig {
   const root = resolve(cwd)
   let config: CroakConfig = {}
+  if (provenance) delete provenance.model
   // 설치 스크립트가 쓰는 기존 전역 설정(`~/.croakcode`)을 먼저 읽고, next 데이터 디렉터리 설정이 덮는다.
   for (const dir of [legacyConfigDir(), dataDir()]) {
     for (const name of ["config.json", "croakcode.jsonc", "croakcode.json", "opencode.json"]) {
-      config = merge(config, resolve(dir, name), "global", sources)
+      config = merge(config, resolve(dir, name), "global", sources, provenance)
     }
   }
   for (const dir of ancestorDirs(root).reverse()) {
-    for (const name of CANDIDATES) config = merge(config, resolve(dir, name), "project", sources)
+    for (const name of CANDIDATES) config = merge(config, resolve(dir, name), "project", sources, provenance)
   }
   return config
 }

@@ -87,8 +87,10 @@ function loadConfig(): Record<string, string> {
   return merged
 }
 
-function loginNeeded(reason: string): Error {
-  return new Error(`croak login required: ${reason}`)
+export class GateLoginRequiredError extends Error {
+  constructor(reason: string) {
+    super(`croak login required: ${reason}`)
+  }
 }
 
 function parseOrigin(raw: string): URL {
@@ -96,31 +98,31 @@ function parseOrigin(raw: string): URL {
   try {
     url = new URL(raw)
   } catch {
-    throw loginNeeded("auth_url is not a valid URL")
+    throw new GateLoginRequiredError("auth_url is not a valid URL")
   }
-  if (url.username || url.password) throw loginNeeded("auth_url must not contain credentials")
-  if (url.search) throw loginNeeded("auth_url must not contain a query")
-  if (url.hash) throw loginNeeded("auth_url must not contain a fragment")
-  if (url.pathname !== "/" && url.pathname !== "") throw loginNeeded("auth_url must not contain a path")
+  if (url.username || url.password) throw new GateLoginRequiredError("auth_url must not contain credentials")
+  if (url.search) throw new GateLoginRequiredError("auth_url must not contain a query")
+  if (url.hash) throw new GateLoginRequiredError("auth_url must not contain a fragment")
+  if (url.pathname !== "/" && url.pathname !== "") throw new GateLoginRequiredError("auth_url must not contain a path")
   const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]"
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw loginNeeded("auth_url must use HTTPS (HTTP only for loopback)")
+    throw new GateLoginRequiredError("auth_url must use HTTPS (HTTP only for loopback)")
   }
   return url
 }
 
 function loadSession(): Session {
   const s = loadAuthSession() as Record<string, unknown> | null
-  if (!s) throw loginNeeded("session.json not found or malformed")
-  if (!isString(s.auth_url)) throw loginNeeded("auth_url missing")
-  if (!isString(s.session_expires_at)) throw loginNeeded("session_expires_at missing")
+  if (!s) throw new GateLoginRequiredError("session.json not found or malformed")
+  if (!isString(s.auth_url)) throw new GateLoginRequiredError("auth_url missing")
+  if (!isString(s.session_expires_at)) throw new GateLoginRequiredError("session_expires_at missing")
   const sessionExp = Date.parse(s.session_expires_at)
-  if (!Number.isFinite(sessionExp)) throw loginNeeded("session_expires_at is not a valid date")
-  if (sessionExp <= Date.now()) throw loginNeeded("session expired")
+  if (!Number.isFinite(sessionExp)) throw new GateLoginRequiredError("session_expires_at is not a valid date")
+  if (sessionExp <= Date.now()) throw new GateLoginRequiredError("session expired")
   // access token은 refresh token이 있으면 요청 시점에 자동 갱신한다.
   const accessExp = typeof s.access_expires_at === "string" ? Date.parse(s.access_expires_at) : Number.NaN
   if (!(Number.isFinite(accessExp) && accessExp > Date.now()) && !isString(s.refresh_token)) {
-    throw loginNeeded("access token expired")
+    throw new GateLoginRequiredError("access token expired")
   }
   return s as unknown as Session
 }
@@ -225,9 +227,9 @@ export function openGate(): Gate {
     try {
       token = await accessToken()
     } catch (error) {
-      throw loginNeeded((error as Error)?.message ?? "access token unavailable")
+      throw new GateLoginRequiredError((error as Error)?.message ?? "access token unavailable")
     }
-    if (!token) throw loginNeeded("session expired")
+    if (!token) throw new GateLoginRequiredError("session expired")
     return token
   }
 

@@ -5,12 +5,20 @@ export function isTurnPhase(value: unknown): value is TurnPhase {
   return typeof value === "string" && (TURN_PHASES as readonly string[]).includes(value)
 }
 
+export const TURN_OUTCOMES = ["completed", "tool_round_limit", "cancelled", "timeout", "error"] as const
+export type TurnOutcome = typeof TURN_OUTCOMES[number]
+
+export function isTurnOutcome(value: unknown): value is TurnOutcome {
+  return typeof value === "string" && (TURN_OUTCOMES as readonly string[]).includes(value)
+}
+
 export type TurnActivity = {
   activity: "idle" | "busy"
   phase?: TurnPhase
   phaseDetail?: string
   turnStartedAt?: number
   turnElapsedMs?: number
+  turnOutcome?: TurnOutcome
 }
 
 export function formatElapsed(ms: number): string {

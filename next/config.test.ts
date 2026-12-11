@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { loadConfig } from "./config"
+import { loadConfig, type ConfigProvenance } from "./config"
 
 let root = ""
 let savedData: string | undefined
@@ -47,7 +47,9 @@ describe("config", () => {
       provider: { croak: { timeout: 10 } },
       agent: { shared: { description: "프로젝트" }, extra: { mode: "subagent" } },
     })
-    const config = loadConfig(project)
+    const provenance: ConfigProvenance = {}
+    const config = loadConfig(project, undefined, provenance)
+    expect(provenance.model).toBe("project")
     expect(config.model).toBe("project-model")
     expect(config.agent).toBe("orchestrator")
     expect(config.instructions).toEqual(["PROJECT.md"])
@@ -62,7 +64,9 @@ describe("config", () => {
     const project = join(root, "project")
     write(legacy, { model: "legacy-model", instructions: ["LEGACY.md"] })
     write(next, { model: "next-model" })
-    const config = loadConfig(project)
+    const provenance: ConfigProvenance = {}
+    const config = loadConfig(project, undefined, provenance)
+    expect(provenance.model).toBe("global")
     expect(config.model).toBe("next-model")
     expect(config.instructions).toEqual(["LEGACY.md"])
   })

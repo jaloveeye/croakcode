@@ -40,7 +40,7 @@
 | 기존 croakcode | `next/` | 상태 |
 |---|---|---|
 | (기본 TUI 실행) | 인자 없이 TTY에서 실행하면 `session` TUI, 비TTY는 사용법. 명령이 아닌 첫 인자는 업스트림 `$0 [project]`처럼 기본 TUI의 프로젝트 경로/옵션으로 전달된다. `tui-thread [project] [--model] [--agent] [--prompt] [--continue\|--session] [--fork] [--dangerously-skip-permissions]`는 같은 TUI의 업스트림 호환 별칭이다. `session [--name] [--agent <역할>] [--model <별칭>] [--prompt] [--tui\|--no-tui]` (자체 TUI, 상태줄에 모델·수준) | ✅ 기본 진입 동등(무인자 TTY), `tui-thread`는 △(별도 Worker 스레드 없음), TUI 품질은 △ |
-| `run` | `run [--format default\|text\|json\|final-json] [--agent] [--model\|-m] [--variant] [--thinking] [--check] [--attach] [--file\|-f] [--continue\|-c] [--session\|-s] [--fork] [--title] [--dir] [--yes] <프롬프트>` — 세션 도구·이력, `json` 줄 단위 이벤트·`final-json` 최종 객체, 이어가기·포크·텍스트 파일 첨부. 기존 `run <filename> [prompt]`는 파일 요약 호환 모드 | △ 원격 attach·MCP/플러그인 옵션 차이 |
+| `run` | `run [--format default\|text\|json\|final-json\|trace-json] [--agent] [--model\|-m] [--variant] [--thinking] [--check] [--attach] [--file\|-f] [--continue\|-c] [--session\|-s] [--fork] [--title] [--dir] [--yes] <프롬프트>` — 세션 도구·이력, `json` 줄 단위 이벤트·`final-json` 최종 객체, 이어가기·포크·텍스트 파일 첨부. 기존 `run <filename> [prompt]`는 파일 요약 호환 모드 | △ 원격 attach·MCP/플러그인 옵션 차이 |
 | `resume`(`--last/--session/--list/--max-count/--fork/--model/--agent`) | `resume [--last\|-l\|--session\|-s <id>\|--list\|--fork] [--max-count\|-n <n>] [--format table\|json] [--project <경로>\|--all] [--fork [--at <n>]] [--agent <역할>] [--model\|-m <별칭>] [--prompt <문장>] [--dangerously-skip-permissions]` — 기본 `--last/--list`는 현재 프로젝트 범위, `--all`은 전체 (run·기존 croakcode DB 이력 포함) | △ |
 | `session list/delete/timeline` | `session list [--max-count] [--format table\|json]`, `session timeline [id\|--last] [--limit] [--tree] [--format]`, `session delete <id>` (legacy DB가 있으면 새 세션·메시지를 자동 mirror, `CROAKCODE_LEGACY_WRITE=0`이면 끔) | ✅ |
 | `serve` | `serve [--port <n>] [--hostname <주소>] [--cors <origin,...>]` — 헤드리스 HTTP API(health/path/config/agent/skill/models/session 목록·생성·조회·삭제·message·prompt_async(텍스트·이미지 file 파트)·abort·todo·fork·셸 권한 조회/응답, `CROAKCODE_SERVER_PASSWORD` Basic 인증) | △ |
@@ -491,11 +491,24 @@ REPL로 동작한다. `--session`으로 지정하거나 `--continue`로 최근 �
 | 컨텍스트와 메모리 | 이전판은 진행 중 문맥 초과 감지, 오래된 도구 출력 제거와 요약 재검증을 지원한다. `next`는 성공 턴 뒤 마지막 요청 사용량과 설정 비율로 자동 압축 여부를 결정한다. 최근 두 턴을 보존하므로 첫 장기 턴은 압축 대상이 되지 않고, 오래된 이력은 최근 12,000자만 요약기에 전달한다. [이전 압축](../upstream/packages/opencode/src/session/compaction.ts) · [이전 처리기](../upstream/packages/opencode/src/session/processor.ts) · [현재 압축](session.ts) | 첫 턴 과부하 복구, 압축 후 파일·검증 근거·미완료 작업 보존, 재개 때 재탐색 비용 |
 | 모델 요청과 스트리밍 | 이전 요청은 공급자·모델·에이전트·variant 옵션을 병합하고 모델별 출력 상한과 메시지 변환을 적용한다. `next`는 게이트 OpenAI 호환 요청과 `reasoning_effort`를 사용하며, 파싱한 추론은 표시·계측에 쓰고 다음 모델 요청에는 포함하지 않는다. 이전판에는 공급자 메타데이터로 설정하는 interleaved reasoning 재전송이 있다. 이번 OpenCode 모델 등록에는 해당 기능이 명시되지 않아 이 사례 기여 여부는 미확인이다. [이전 요청](../upstream/packages/opencode/src/session/llm/request.ts) · [이전 변환](../upstream/packages/opencode/src/provider/transform.ts) · [현재 요청](chat.ts) | 실제 게이트 요청의 모델 별칭·옵션, finish reason·도구 결과·재시도·토큰의 동일 입력 비교 |
 | 설정·역할·도구 노출 | `next`는 `~/.croakcode`, 자체 데이터 경로, 프로젝트 설정을 합친다. 관측 OpenCode는 `~/.config/opencode`의 `dev-main`과 별도 지시문 구성을 사용했다. 이전 croakcode의 `deferred_tools`·`stable_prompt_prefix`는 `next`에서 파싱만 한다. 에이전트별 모델·variant·steps도 이전판과 동일하게 해석하지 않는다. [이전 에이전트](../upstream/packages/opencode/src/agent/agent.ts) · [현재 설정](config.ts) · [현재 역할](agents.ts) · [지시문](instructions.ts) | 실제 선택값과 출처 확인, 모델에 노출되는 도구·지시문·권한 목록을 같은 조건에서 대조 |
-| 저장·중단·재개 | `next`는 정상 종료와 처리한 중단·예외에서 메시지를 저장한다. 스트리밍 도중 프로세스가 강제 종료되면 해당 턴의 아직 저장하지 않은 텍스트와 완료 도구 기록이 유실될 수 있다. 이전판은 part별 상태를 진행 중 영속화한다. `next`의 파일 되돌리기는 내장 편집 도구로 추적한 파일을 대상으로 한다. [이전 처리기](../upstream/packages/opencode/src/session/processor.ts) · [현재 턴](session.ts) · [저장](store.ts) · [파일 스냅샷](snapshot.ts) | 결과 표시 직후 강제 종료, 재실행 없이 파일·완료 도구·남은 작업 복원, 중단 도구 결과 짝 유지 |
+| 저장·중단·재개 | `next`는 완료 도구 라운드와 처리한 중단·예외에서 메시지를 저장한다. 강제 종료 직전의 미완료 라운드와 스트리밍 텍스트는 유실될 수 있다. 이전판은 진행 중 part 상태도 저장한다. [이전 처리기](../upstream/packages/opencode/src/session/processor.ts) · [현재 턴](session.ts) · [저장](store.ts) | 완료 라운드의 강제 종료·재개를 확인했다. 실행 중인 호출의 상태와 결과 미상인 외부 효과를 추적하는 작업이 남았다 |
 | 계획·위임·산출물 검증 | `next`에는 todo·권한이 제한된 영속 위임·취소·감사가 있다. 이번 두 세션은 위임 없이 진행됐다. 지금은 도구 호출이나 모델 답변으로 진행을 보여 주고, 요청한 파일·서버·테스트를 자동으로 확인하는 일반적인 완료 판정은 없다. 자동화에서 `run --format json`의 이벤트 형식과 모델 답변의 JSON 스키마 강제는 별개이며, 이전판은 후자를 지원한다. [현재 위임과 턴](session.ts) · [태스크 상태](tasks.ts) · [이전 구조화 출력](../upstream/packages/opencode/src/session/prompt.ts) | 결과를 파일·실행 결과로 판정, 위임 시 검증 증거를 부모가 이어받는지 확인 |
 | 계측과 릴리스 판정 | `next`는 화면에 프리필·추론·응답·도구·승인 시간을 표시하고 이력에 모델과 토큰을 저장한다. 역할 및 요청 별칭의 설정 출처, 실패 사유, 결과물 존재 여부를 묶은 실행 간 비교나 릴리스 기준은 아직 없다. [타이밍](turn-timing.ts) · [요청·사용량](chat.ts) · [세션 기록](store.ts) | 동일 저장소 스냅샷·프롬프트·모델 옵션·도구 허용 범위로 반복 실행해 완료율, 첫 파일 생성까지의 라운드, 재시도율, 시간과 토큰을 비교 |
 
 로컬 웹 리포트의 완료 조건은 리포트 파일 생성, 로컬 HTTP 응답, 주요 내용 렌더링과 확인한 검증 결과다. 종료 요약과 테스트 셸 실행은 각각 진척 증거로 기록한다. 대표 회귀 사례는 로컬 웹 리포트, 여러 파일 수정과 테스트, 권한 거부 뒤 대체 경로, 긴 단일 턴의 맥락 초과, 강제 종료 뒤 재개로 선정한다.
+
+### drs-vision 원본 체크아웃 실사용 기록
+
+2026-12-10의 `drs-vision` 원본 체크아웃에서 같은 리포트 요청을 처리한 별도 세션을 2026-12-11에 확인했다. 근거는 로컬 `~/.local/share/croakcode-next/sessions.db`의 `ses_9676310e-2911-46c1-8832-afe817406f3b`와 남아 있는 `reports/drs-vision-report.html`이다. 세션에는 역할 `orchestrator`와 모델 별칭 `croak`가 기록돼 있다. 실행 바이너리 버전과 실제 추론 수준은 해당 이력에서 확인할 수 없다.
+
+| 검증 항목 | 저장된 근거 |
+|---|---|
+| 프로젝트 테스트 | 도구 결과 `seq=36`에서 `pytest` 종료 코드 0, 65개 통과(0.72초) |
+| 리포트 생성 | 두 번의 쓰기 미실행 뒤 에이전트가 셸로 상위 디렉터리를 만들고 `reports/drs-vision-report.html`을 썼다(`seq=78–80`). 남아 있는 24,127바이트 파일은 저장된 `write` 인자와 바이트 단위로 일치한다 |
+| 서버 기동과 HTTP 검증 | 에이전트가 루프백에 정적 서버를 기동해 살아 있는 프로세스를 확인했다(`seq=83`). `curl`의 도구 결과는 종료 코드 0, `200 24127`이다(`seq=85`). 이 세션에는 브라우저 렌더링 검증 기록이 없다 |
+| 턴 종료와 답변 저장 | 문체 검사 지적을 고치려던 `edit` 네 건이 당시 크기 상한에 걸렸다(`seq=88–91`). 32라운드 한도에서 남은 일을 명시한 정리 답변이 저장됐다(`seq=92`). DB의 `closed`는 세션 수명주기 상태다 |
+
+이 기록은 에이전트가 직접 테스트·파일 생성·서버 기동·HTTP 검증까지 진행한 사례다. 브라우저 렌더링은 아래 격리 재현의 별도 Chromium 검사에 근거한다. 짧은 파일 쓰기·읽기 작업의 정상 턴 종료와 답변 복원도 아래 보조 검사에서 확인했다. 같은 버전·설정에서 리포트 작업 전체가 정상 종료하는지는 반복 평가로 남아 있다.
 
 ### WSL 리포트 재현 절차
 
@@ -592,6 +605,39 @@ croakcode의 첫 두 `write`는 `report/index.html`을 대상으로 호출했으
 - snapshot undo 보관 상한은 64 KiB로 분리 유지. `applyPatch`·`edit`의 파일 로드는 `readFileForEdit` 사용 (`next/patch.ts`, `next/session.ts`, `next/snapshot.ts`)
 
 검증: `bun test ./next` **939 pass / 0 fail**, 빌드 통과. >50 KiB 파일 write→edit 왕복(단위·세션 테스트), 50 KiB 페이지 분할, 2 MiB 초과 거부, 편집 상한 초과 메시지 테스트를 추가·갱신했다. **실제 모델 리포트 재실행은 게이트 접근 토큰 만료(`croak login required: access token expired`)로 막혀 미완료**다 — 재로그인 후 재측정이 필요하다.
+
+### 턴 종료 사유와 정리 답변
+
+턴 종료 사유는 `completed`, `tool_round_limit`, `cancelled`, `timeout`, `error`다. `completed`는 런타임에서 일반 응답을 마쳤다는 뜻이다. 생성 파일, 테스트 통과, HTTP 응답과 렌더링은 리포트 평가에서 각각 확인한다. [턴 루프](chat.ts) · [세션](session.ts)
+
+- 일반 `run`은 도구 한도에서 정리 답변을 저장하고 출력한 뒤 종료 코드 1로 끝난다. JSON 이벤트의 `done`과 `final-json`에 `tool_round_limit`을 넣는다. 비대화형 결과와 대화형 세션 모두 마지막 종료 사유를 저장하며, `session list --format json`에서 `lastTurnOutcome`을 읽는다. 기존 이력에 종료 사유가 없으면 값은 `null`이다. [CLI](cli.ts) · [세션 저장소](store.ts)
+- TUI는 완료·도구 한도·취소·시간 초과·오류를 표시한다. HTTP의 `/session/status`와 SSE `session.status`는 `turnOutcome`을 제공하며, ACP에서는 도구 한도를 `max_turn_requests`로 반환한다. [TUI](tui.ts) · [서버](server.ts) · [ACP](acp.ts)
+- 위임 에이전트가 한도에 닿으면 태스크는 실패 상태와 `tool_round_limit` 사유를 기록한다. 정리 답변과 도구 이력을 보존해 같은 태스크를 이어갈 수 있다. [위임 실행](session.ts)
+
+2026-12-11에는 모의 게이트로 한도 뒤 파일·정리 답변·DB 종료 사유 보존, CLI 종료 코드 1, HTTP/SSE 정상 완료와 취소, ACP `max_turn_requests`, 위임 이력 보존, 시간 초과와 TUI 상태 표시를 검증했다. 로컬 소켓을 허용한 회귀 실행에서 940개가 통과했고 새로 컴파일한 바이너리로 Linux PTY E2E도 통과했다. `127.0.0.1:1`을 쓰는 기존 인증 갱신과 MCP 연결 테스트 각각 1개는 앞선 전체 실행에서 시간 초과돼 이 실행에서 제외했다. 실제 모델 리포트 반복 평가는 남아 있다.
+
+### P0 로컬 판정과 체크포인트
+
+`croakcode run --format trace-json`은 역할과 예산, 라운드·시도 번호, 실제 요청의 모델·추론 수준·노출 도구, 토큰, 재시도·종료 사유를 NDJSON으로 내보낸다. 프롬프트·답변·도구 인자·도구 출력을 확인할 때는 사용자 소유의 세션 이력을 사용한다. [실행 루프](chat.ts) · [CLI](cli.ts)
+
+`turn_config.modelSource`는 `--model` 지정, 프로젝트 설정, 전역 설정, 기본값을 각각 `cli`, `project`, `global`, `default`로 기록한다. 설정 로더가 모델 값을 덮어쓰는 시점에 적용 범위를 기록하므로 나중에 읽은 파일에 모델이 없으면 기존 출처를 유지한다. 추적에는 파일 경로가 들어가지 않는다. [설정 병합](config.ts) · [우선순위 회귀](config.test.ts) · [CLI 회귀](cli.test.ts)
+
+`python3 scripts/evaluate-next-report.py --artifact <HTML 파일> --events <NDJSON 파일>`은 정적 HTML 구조, 답변 존재, 턴 종료 상태를 독립적으로 판정한다. `--http-url`에 루프백 주소를 지정하면 HTTP 200과 파일·응답 본문 일치도 확인한다. 브라우저 렌더링은 별도 Chromium 검사로 판정한다. 12월 10일 원본 리포트와 그 세션의 종료 기록을 넣으면 HTML과 답변은 확인되고 턴은 `tool_round_limit`으로 판정된다.
+
+- 역할 Markdown 및 JSON 설정의 `maxToolRounds`는 1~200 정수다. 환경의 `CROAKCODE_MAX_TOOL_ROUNDS`는 주 작업에서 설정된 역할 예산의 상한으로 적용된다. 위임 작업은 역할별 값 또는 기본 16라운드를 쓴다. [역할 로더](agents.ts) · [실행 경로](session.ts)
+- 프로젝트 설정에서 전면 거부한 도구의 내장·플러그인 정의를 모델 요청에서 제외한다. 인자별 예외가 있으면 노출하고 기존 권한 검사에서 최종 판정한다. [권한 판정](permissions.ts) · [도구 목록](session.ts)
+- CLI·TUI·HTTP·ACP는 완료한 도구 라운드의 메시지를 다음 모델 요청 전에 한 SQLite 트랜잭션에 저장한다. HTTP 회귀는 다음 모델 요청을 대기시키고 메시지 API에서 쓰기 결과의 완료 상태와 본문을 조회한다. ACP 회귀는 같은 시점에 SQLite의 호출 ID와 결과를 대조한다. HTTP는 턴이 끝날 때 정규화된 메시지를 SSE로 발행한다. 미완료 라운드의 외부 효과는 재개 시 확인할 방법이 남아 있다. [체크포인트](chat.ts) · [영속화](store.ts) · [HTTP 회귀](server.test.ts) · [ACP 회귀](acp.test.ts)
+- 모의 게이트로 파일을 쓰고 다음 모델 요청을 대기시킨 뒤 프로세스를 `SIGKILL`했다. 재개 프로세스가 읽은 SQLite 이력에 사용자·도구 호출·도구 결과가 각각 한 건씩 남았고 파일도 일치했다. 모델에는 저장된 쓰기 결과가 전달됐고 추가 쓰기 호출은 없었다. CLI 회귀는 게이트 permit 복구 뒤의 정규화된 도구 결과가 NDJSON에 한 번 나오는지도 확인한다. [세션 체크포인트](session.test.ts) · [CLI 회귀](cli.test.ts)
+- 게이트 표식은 `UNRUN_RESULT`를 사용한다. 잘못된 셸 인자, 승인 거부, 정책 거부, permit 실패의 코드는 다음 요청의 안내와 `tool_unrun` 추적 이벤트에서 확인한다. 회귀는 미실행 결과 13건이 같은 표식을 쓰고, 안내에 원래 인자와 대상 경로가 들어가지 않으며, 거부된 작업이 실행되지 않는지 확인한다. [분류와 직렬화](session.ts) · [모델 안내와 추적](chat.ts) · [셸 회귀](session.test.ts)
+- 쓰기 또는 편집 도구가 노출된 일반 턴에서 탐색 도구만 4라운드 연속 호출하면 다음 요청에 안내를 한 번 붙인다. 스크립트 게이트에서 최초 4회 요청과 이후 요청에는 안내가 없고 5회째에만 나온다. 쓰기 도구를 제거한 경우에는 모든 요청에서 안내가 없다. 임계값을 400으로 바꾼 임시 복사본에서 해당 테스트가 실패하는 것도 확인했다. [루프](chat.ts) · [탐색 회귀](chat.test.ts)
+
+2026-12-11 후보의 Next 회귀 955개가 제외 없이 통과했다. 바이너리 컴파일과 Linux PTY E2E 42개 검사도 통과했다. 고정 포트 `127.0.0.1:1`을 사용하던 인증 갱신과 MCP 회귀는 처음에 5초 시간 초과했다. 인증은 기본 요청 상한이 15초이고 두 번 기다려 30초 후 통과했다. MCP는 35초에도 타임아웃했다. 인증 시험은 연결을 끊는 TCP 서버로, MCP 시험은 HTTP 500을 반환하는 로컬 서버로 옮겼다. 각각 5.52ms와 1.39초에 통과했고, 기존 만료 전후 토큰 동작과 프로젝트 신뢰·서버 상태 판정을 유지했다. 직전 작업에서는 HTTP 본문 일치·불일치·리디렉션 판정과 추적·체크포인트 회귀 각 3회도 검증했다. [인증 시험](auth.test.ts) · [MCP CLI 시험](cli.test.ts)
+
+### 실제 모델 사전 점검
+
+2026-12-11 독립 세션 데이터 디렉터리를 사용해 도구 없는 짧은 응답을 요청했다. OpenCode `0.0.0-dev-202611060546`을 `litellm-head/default`와 `high`로 실행했다. 종료 코드는 0이었다. NDJSON은 `step_start`까지만 출력했으나 세션 SQLite에서 `BASELINE_OK` 본문과 `finish: stop`을 확인했다.
+
+Croak 후보는 `croak`과 `high`로 실행했다. 게이트가 첫 채팅 요청에 사용할 토큰을 얻지 못했다. 게이트 오류를 분류하도록 수정한 뒤 같은 점검에서 `model_error.reason=login_required`, `turnOutcome=error`, 종료 코드 1과 `/login` 안내를 확인했다. 실제 모델의 리포트 비교는 재인증 뒤 진행할 수 있다. [게이트 인증](gate.ts) · [안전한 오류 추적](chat.ts) · [인증 오류 회귀](chat.test.ts)
 
 ## 로컬 상태 확인 경로의 이전판 비교 (2026-12-09 기준)
 

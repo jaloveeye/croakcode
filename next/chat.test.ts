@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto"
 import { describe, expect, test } from "bun:test"
-import { chatTurn, contextTokens, gateModelID, toWireMessage, type Message } from "./chat"
+import { chatTurn, contextTokens, gateModelID, toWireMessage, type ChatTraceEvent, type Message } from "./chat"
+import { GateLoginRequiredError } from "./gate"
 
 describe("toWireMessage", () => {
   test("모델·사용량·비용 메타데이터는 서버 요청에서 뺀다", () => {
@@ -176,7 +177,7 @@ test("게이트가 허가 없는 도구 결과를 거부하면 미실행 표식�
   expect(retried?.content).toBe("[croak] 이 도구 호출은 실행되지 않았다.")
 })
 
-function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: string; usage?: unknown }>): Response {
+function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: string; usage?: unknown; filePath?: string }>): Response {
   const encoder = new TextEncoder()
   const body = events
     .map((event) => {
@@ -184,9 +185,9 @@ function sseResponse(events: Array<{ content?: string; tool?: boolean; finish?: 
         ? {
             tool_calls: [{
               index: 0,
-              id: "call_loop",
+              id: event.filePath ? `call_${event.filePath}` : "call_loop",
               type: "function",
-              function: { name: "read", arguments: "{\"filePath\":\"a\"}" },
+              function: { name: "read", arguments: JSON.stringify({ filePath: event.filePath ?? "a" }) },
             }],
           }
         : event.content
@@ -347,9 +348,56 @@ test("한도 뒤 정리 요청에서 모델이 도구를 보내도 실행하지 
 
   expect(choices).toEqual([undefined, "none"])
   expect(executed).toBe(1)
+  expect(turn.outcome).toBe("tool_round_limit")
   expect(turn.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "assistant"])
   expect(turn.messages.at(-1)?.content).toBe(turn.text)
   expect(turn.text).toContain("모델이 진행 상황을 정리하지 못했습니다")
+})
+
+test("갱신할 수 없는 게이트 세션은 인증 오류 코드와 로그인 안내를 남긴다", async () => {
+  const trace: ChatTraceEvent[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() { throw new GateLoginRequiredError("PRIVATE_AUTH_DETAIL") },
+  }
+  await expect(chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "hi" }], [], async () => "", 1,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { onTrace: (event) => trace.push(event) },
+  )).rejects.toThrow("croak login required: CroakCode에서 /login을 실행하세요.")
+  expect(trace.filter((event) => event.type === "model_error")).toEqual([
+    { type: "model_error", round: 1, attempt: 1, reason: "login_required" },
+  ])
+})
+
+test("연속 탐색 안내는 쓰기 도구가 있는 일반 턴의 다섯 번째 요청에 한 번 붙는다", async () => {
+  const run = async (names: string[]) => {
+    const notices: boolean[] = []
+    const gate = {
+      publicKey: generateKeyPairSync("ed25519").publicKey,
+      async post(_route: string, raw: unknown) {
+        const body = raw as { messages: Message[] }
+        notices.push(body.messages.some((message) =>
+          message.role === "user" && typeof message.content === "string" &&
+          message.content.includes("[croakcode 탐색 안내]"),
+        ))
+        if (notices.length <= 6) {
+          return sseResponse([{ tool: true, filePath: `file-${notices.length}` }, { finish: "tool_calls" }])
+        }
+        return sseResponse([{ content: "끝", finish: "stop" }])
+      },
+    }
+    const turn = await chatTurn(
+      gate, { sid: "s", rid: "r" }, [{ role: "user", content: "파일을 읽어" }],
+      names.map((name) => ({ type: "function", function: { name } })),
+      async () => "파일 내용", 20,
+    )
+    expect(turn.outcome).toBe("completed")
+    return notices
+  }
+
+  expect(await run(["read", "write"])).toEqual([false, false, false, false, true, false, false])
+  expect(await run(["read"])).toEqual([false, false, false, false, false, false, false])
 })
 
 test("doom loop를 허용하면 같은 호출을 계속하고 한 번만 묻는다", async () => {

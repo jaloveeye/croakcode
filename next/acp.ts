@@ -20,6 +20,7 @@ import {
   type HistoryStore,
 } from "./store"
 import type { Status, Tui } from "./tui"
+import type { TurnOutcome } from "./turn-timing"
 
 const PROTOCOL_VERSION = 1
 const PAGE_SIZE = 100
@@ -41,6 +42,7 @@ type AcpSessionState = {
 
 type ActivePrompt = {
   cancelled: boolean
+  outcome?: TurnOutcome
 }
 
 type PendingClientRequest = {
@@ -446,7 +448,13 @@ export class AcpServer {
       state.store.setStatus("busy")
       await session.handleLine(text || "첨부한 이미지를 확인해 줘.")
       state.store.setStatus("idle")
-      return { stopReason: active.cancelled ? "cancelled" : "end_turn", _meta: {} }
+      switch (active.outcome) {
+        case "tool_round_limit": return { stopReason: "max_turn_requests", _meta: {} }
+        case "cancelled": return { stopReason: "cancelled", _meta: {} }
+        case "timeout": throw new AcpError(-32603, "모델 응답 시간이 초과됐다")
+        case "error": throw new AcpError(-32603, "세션 실행 중 오류가 발생했다")
+        default: return { stopReason: active.cancelled ? "cancelled" : "end_turn", _meta: {} }
+      }
     } catch (error) {
       state?.store.setStatus("error")
       if (error instanceof AcpError) throw error
@@ -526,6 +534,18 @@ export class AcpServer {
     const loaded = loadHistory(state.id)
     if (!loaded) throw sessionNotFound(state.id)
     const history = loaded.messages.filter((message) => message.role !== "system")
+    let representedCount = history.length
+    const notifyAssistantText = (message: Message) => {
+      if (message.role === "assistant" && typeof message.content === "string" && message.content.trim()) {
+        this.notify("session/update", {
+          sessionId: state.id,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: message.content },
+          },
+        })
+      }
+    }
     const sink = new Writable({
       write(_chunk, _encoding, callback) {
         callback()
@@ -546,27 +566,27 @@ export class AcpServer {
       agent: state.agent,
       model: state.model,
       onAppend: (message) => {
-        try {
-          state.store.persist(message)
-        } catch {
-          // 이력 저장 실패가 대화를 막지 않는다.
-        }
-        if (message.role === "assistant" && typeof message.content === "string" && message.content.trim()) {
-          this.notify("session/update", {
-            sessionId: state.id,
-            update: {
-              sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: message.content },
-            },
-          })
-        }
+        state.store.persist(message)
+        representedCount += 1
+        notifyAssistantText(message)
+      },
+      onCheckpoint: (messages) => {
+        state.store.persistBatch(messages)
+        representedCount += messages.length
+        for (const message of messages) notifyAssistantText(message)
+      },
+      onTurnActivity: ({ turnOutcome }) => {
+        if (!turnOutcome) return
+        const active = this.active.get(state.id)
+        if (active) active.outcome = turnOutcome
+        state.store.setTurnOutcome(turnOutcome)
       },
       onReplace: (messages, reason) => {
-        try {
-          state.store.replace(messages, reason)
-        } catch {
-          // 이력 저장 실패가 대화를 막지 않는다.
+        state.store.replace(messages, reason)
+        if (reason === undefined) {
+          for (const message of messages.slice(representedCount)) notifyAssistantText(message)
         }
+        representedCount = messages.length
       },
       onAgent: (name) => {
         state.agent = name

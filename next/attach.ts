@@ -1,4 +1,4 @@
-import { isTurnPhase, type TurnActivity } from "./turn-timing"
+import { isTurnOutcome, isTurnPhase, type TurnActivity } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import { MAX_ATTACHMENTS, describeImage, imageDataUrl, type ImageAttachment } from "./image"
 import { openInbox, resolvePeer, sendMessage, type Inbox, type InboundMessage } from "./peers"
@@ -207,6 +207,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
       phaseDetail: typeof remote?.phaseDetail === "string" ? remote.phaseDetail : undefined,
       turnStartedAt: typeof remote?.turnStartedAt === "number" && Number.isFinite(remote.turnStartedAt) ? remote.turnStartedAt : undefined,
       turnElapsedMs: typeof remote?.turnElapsedMs === "number" && Number.isFinite(remote.turnElapsedMs) ? remote.turnElapsedMs : undefined,
+      turnOutcome: isTurnOutcome(remote?.turnOutcome) ? remote.turnOutcome : undefined,
       remoteConnected: eventsConnected,
       peers: 0,
       sessionId: info?.id,
@@ -403,6 +404,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
     if (activeAgent) emit(`agent: ${activeAgent}`)
     if (activeModel) emit(`model: ${activeModel}`)
     emit(`상태: ${busy ? "busy" : (current?.type ?? "unknown")}${current?.error ? ` (${current.error})` : ""}`)
+    if (isTurnOutcome(current?.turnOutcome)) emit(`마지막 턴: ${current.turnOutcome}`)
     notifyStatus()
   }
 
@@ -785,6 +787,7 @@ export async function createRemoteSession(options: AttachOptions): Promise<Remot
           phaseDetail: typeof status.phaseDetail === "string" ? status.phaseDetail : undefined,
           turnStartedAt: typeof status.turnStartedAt === "number" ? status.turnStartedAt : undefined,
           turnElapsedMs: typeof status.turnElapsedMs === "number" ? status.turnElapsedMs : undefined,
+          turnOutcome: isTurnOutcome(status.turnOutcome) ? status.turnOutcome : undefined,
         },
       }
       notifyStatus()

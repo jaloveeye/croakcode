@@ -11,6 +11,7 @@ import { MAX_READ_BYTES } from "./fsafe"
 import { argsHash, markPermitsRequired, resetPermitsRequiredForTests, type Gate } from "./gate"
 import { ABORTED_RESULT, UNRUN_RESULT, type Message } from "./chat"
 import type { PluginEvent } from "./plugins"
+import type { TurnActivity } from "./turn-timing"
 import type { Ask, QuestionRequest } from "./question"
 import { loadTodos } from "./todo"
 import { loadSettings } from "./settings"
@@ -20,6 +21,7 @@ import {
   addGlobalApprovalRule,
   createHistoryStore,
   listApprovalRules,
+  loadHistory,
   openDb,
   listGlobalApprovalRules,
   listWorkspaceApprovalRules,
@@ -1382,6 +1384,33 @@ describe("write", () => {
       .toContain("파일을 썼다: web/public/report/index.html")
   })
 
+  test("체크포인트가 다음 요청 전에 저장되어 재시작해도 도구 결과가 남는다", async () => {
+    const bodies: CapturedBody[] = []
+    const store = createHistoryStore(root)
+    let rolesBeforeReply: string[] | undefined
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("write", { filePath: "report.html", content: "<h1>리포트</h1>" })
+      rolesBeforeReply = loadHistory(store.id)?.messages.map((message) => message.role)
+      return textEvents("완료")
+    })
+    try {
+      const session = await openWith("write-checkpoint-durable", [], {
+        gate,
+        onCheckpoint: store.persistBatch,
+        onAppend: store.persist,
+      })
+
+      await session.handleLine("리포트를 만들어")
+
+      expect(rolesBeforeReply).toEqual(["user", "assistant", "tool"])
+      expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>리포트</h1>")
+      expect(loadHistory(store.id)?.messages.map((message) => message.role))
+        .toEqual(["user", "assistant", "tool", "assistant"])
+    } finally {
+      store.close()
+    }
+  })
+
   test("read 표시 한도를 넘는 큰 파일도 쓴 뒤 편집 도구로 부분 수정한다", async () => {
     const bodies: CapturedBody[] = []
     const big = "a".repeat(MAX_READ_BYTES + 4000) + "\n끝 줄\n"
@@ -1499,6 +1528,7 @@ describe("local check", () => {
     const bodies: CapturedBody[] = []
     const out: string[] = []
     const appended: Message[] = []
+    const activity: TurnActivity[] = []
     let summary: { timeout: number; maxTokens?: number } | undefined
     writeFileSync(join(root, "status.txt"), "상태")
     const scripted = permitScriptGate(bodies, () => tool("read", { filePath: "status.txt" }))
@@ -1515,12 +1545,14 @@ describe("local check", () => {
     const session = await openWith("check-summary-timeout", out, {
       gate,
       onAppend: (message) => appended.push(message),
+      onTurnActivity: (turn) => activity.push(turn),
     })
     await session.handleLine("/check 상태 확인")
 
     expect(summary).toEqual({ timeout: 8_000, maxTokens: 384 })
     expect(appended.at(-1)).toMatchObject({ role: "assistant", content: expect.stringContaining("결과를 요약하지 못했습니다") })
     expect(appended.filter((message) => message.role === "tool")).toHaveLength(3)
+    expect(activity.at(-1)).toMatchObject({ activity: "idle", turnOutcome: "timeout" })
   })
 })
 
@@ -2283,6 +2315,7 @@ async function openWith(
     history?: Message[]
     snapshotID?: string
     onAppend?: (message: Message) => void
+    onTurnActivity?: (turn: TurnActivity) => void
     onReplace?: (messages: Message[]) => void
     onTitle?: (title: string) => void
     title?: string
@@ -2293,6 +2326,7 @@ async function openWith(
     onSwitchProject?: (cwd: string) => void
     onFork?: (fork: LoadedHistory) => void
     onOpenSession?: (history: LoadedHistory) => void
+    onCheckpoint?: () => void
     tui?: unknown
     interactive?: boolean
   },
@@ -2308,6 +2342,7 @@ async function openWith(
     history: options.history,
     snapshotID: options.snapshotID,
     onAppend: options.onAppend,
+    onTurnActivity: options.onTurnActivity,
     onReplace: options.onReplace,
     onAgent: options.onAgent,
     onTitle: options.onTitle,
@@ -2318,6 +2353,7 @@ async function openWith(
     onSwitchProject: options.onSwitchProject,
     onFork: options.onFork,
     onOpenSession: options.onOpenSession,
+    onCheckpoint: options.onCheckpoint,
     tui: options.tui as never,
     interactive: options.interactive,
   })
@@ -2689,6 +2725,7 @@ describe("shell approval", () => {
     }))
     const calls = [
       ...denied,
+      { name: "shell", args: { command: "mkdir", args: "PRIVATE_ARGV_MARKER" }, id: "call_bad_argv" },
       { name: "shell", args: { command: "mkdir", args: ["ask-first"] }, id: "call_ask" },
       { name: "write", args: { filePath: ".git/report.html", content: "vcs" }, id: "call_missing" },
       { name: "shell", args: { command: "mkdir", args: ["gate-rejected"] }, id: "call_gate" },
@@ -2727,9 +2764,16 @@ describe("shell approval", () => {
       expect(bodies).toHaveLength(2)
       expect(permitTools).toEqual(["shell", "write"])
       const wireResults = bodies[1]?.messages.filter((m) => m.role === "tool") ?? []
-      expect(wireResults.slice(0, -1)).toHaveLength(12)
+      expect(wireResults.slice(0, -1)).toHaveLength(13)
       expect(wireResults.slice(0, -1).every((m) => m.content === UNRUN_RESULT && !("unrunReason" in m))).toBe(true)
       expect(wireResults.at(-1)?.content).toContain("파일을 썼다: report.html")
+      const instruction = bodies[1]?.messages.findLast((m) => m.role === "user")?.content ?? ""
+      expect(instruction).toContain("shell: invalid_arguments")
+      expect(instruction).toContain("shell: approval_denied")
+      expect(instruction).toContain("shell: policy_denied")
+      expect(instruction).toContain("shell: permit_unavailable")
+      expect(instruction).not.toContain("PRIVATE_ARGV_MARKER")
+      expect(instruction).not.toContain("gate-rejected")
       expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>Report</h1>")
       expect(["blocked-0", "ask-first", "gate-rejected", ".git/report.html"].some((path) => existsSync(join(root, path)))).toBe(false)
       expect(saved.find((m) => m.tool_call_id === "call_gate")?.unrunReason).toContain("허가 실패")
@@ -2869,7 +2913,7 @@ describe("shell approval", () => {
 
 describe("config permission", () => {
   test("permission deny 는 승인을 묻지 않고 도구를 막는다", async () => {
-    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: "deny" } }))
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: { "blocked.txt": "deny" } } }))
     const bodies: CapturedBody[] = []
     const out: string[] = []
     const prompts: string[] = []
@@ -3615,7 +3659,7 @@ describe("config permission", () => {
 
   test("저장된 승인 allow 도 설정의 명시적 deny 를 덮지 않는다", async () => {
     addApprovalRule(root, "write", "blocked-project.txt")
-    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: "deny" } }))
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({ permission: { write: { "blocked-project.txt": "deny" } } }))
     const bodies: CapturedBody[] = []
     const prompts: string[] = []
     const gate = permitScriptGate(bodies, (_body, index) =>
@@ -4109,6 +4153,27 @@ describe("task delegation", () => {
     await session.handleLine("/tasks")
     expect(out.join("")).toContain(tasks[0]!.id)
     expect(out.join("")).toContain("completed")
+  })
+
+  test("위임 라운드 한도는 실패 상태로 요약과 재개 이력을 보존한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("task", { description: "긴 조사", prompt: "계속 조사", subagent_type: "explorer" })
+      if (index <= 16) return tool("glob", { pattern: `source-${index}*` })
+      if (index === 17) return textEvents("조사 중간 결과")
+      return textEvents("상위 결과")
+    })
+    const session = await openWith("delegate-limited", [], { gate })
+
+    await session.handleLine("조사를 맡겨")
+
+    expect(bodies[17]?.tool_choice).toBe("none")
+    const task = session.tasks()[0]!
+    expect(task).toMatchObject({ status: "failed", error: "tool_round_limit" })
+    expect(getTask(task.id)?.messages?.at(-1)?.content).toContain("조사 중간 결과")
+    const result = bodies[18]?.messages.findLast((message) => message.role === "tool")
+    expect(result?.content).toContain(`state="failed" id="${task.id}"`)
+    expect(result?.content).toContain("조사 중간 결과")
   })
 
   test("task_id 로 같은 하위 세션의 대화를 이어간다", async () => {

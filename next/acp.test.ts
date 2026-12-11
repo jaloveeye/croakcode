@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -13,15 +13,19 @@ function sse(events: unknown[]): Response {
   return new Response(body, { headers: { "content-type": "text/event-stream" } })
 }
 
+function textEvents(reply: string): unknown[] {
+  return [
+    { choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+  ]
+}
+
 function textGate(reply: string): Gate {
   return {
     publicKey: null as unknown as Gate["publicKey"],
     async post(route) {
       if (route !== "/v1/chat/completions") throw new Error(`unexpected route: ${route}`)
-      return sse([
-        { choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
-        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-      ])
+      return sse(textEvents(reply))
     },
   }
 }
@@ -157,6 +161,58 @@ describe("acp", () => {
     expect(saved?.messages.some((message) => message.role === "assistant" && message.content === "ACP 응답입니다.")).toBe(true)
   })
 
+  test("다음 모델 요청이 대기하는 동안 ACP 도구 결과가 저장된다", async () => {
+    const scripted = permitScriptGate((index) =>
+      index === 0
+        ? tool("write", { filePath: "checkpoint.txt", content: "checkpoint" })
+        : textEvents("체크포인트를 썼다"),
+    )
+    let enteredResolve: () => void = () => {}
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve })
+    let releaseResolve: () => void = () => {}
+    const releasePromise = new Promise<void>((resolve) => { releaseResolve = resolve })
+    const gate: Gate = {
+      ...scripted,
+      async post(...args) {
+        if (args[0] === "/v1/chat/completions" && scripted.bodies.length === 1) {
+          enteredResolve()
+          await releasePromise
+        }
+        return scripted.post(...args)
+      },
+    }
+    const acp = new AcpServer({ cwd: root, gate, version: "test" })
+    try {
+      await acp.request("initialize", { protocolVersion: 1 })
+      const created = (await acp.request("session/new", { cwd: root, mcpServers: [] })) as Json
+      const sessionId = created.sessionId as string
+      const pending = acp.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "체크포인트를 써라" }],
+      })
+      await entered
+      try {
+        const held = loadHistory(sessionId)
+        expect(held?.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"])
+        const call = held?.messages[1]?.tool_calls?.[0]
+        expect(call?.function.name).toBe("write")
+        expect(held?.messages[2]).toMatchObject({
+          tool_call_id: call?.id,
+          content: expect.stringContaining("checkpoint.txt"),
+        })
+      } finally {
+        releaseResolve()
+      }
+      const result = (await pending) as Json
+      expect(result.stopReason).toBe("end_turn")
+      const saved = loadHistory(sessionId)
+      expect(saved?.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "assistant"])
+      expect(saved?.messages.at(-1)?.content).toBe("체크포인트를 썼다")
+    } finally {
+      await acp.close()
+    }
+  })
+
   test("이미지 프롬프트를 첨부로 바꾸고 resource 텍스트를 포함한다", async () => {
     const created = (await server.request("session/new", { cwd: root, mcpServers: [] })) as Json
     const sessionId = created.sessionId as string
@@ -177,6 +233,25 @@ describe("acp", () => {
     const user = saved?.messages.find((message) => message.role === "user")
     expect(user?.content).toContain("내장 문맥")
     expect(user?.images?.length).toBe(1)
+  })
+
+  test("도구 라운드 한도에 닿으면 ACP 응답에 max_turn_requests를 보낸다", async () => {
+    writeFileSync(join(root, "report.txt"), "근거\n".repeat(32))
+    const gate = permitScriptGate((index) => index < 32
+      ? tool("read", { filePath: "report.txt", offset: index + 1, limit: 1 })
+      : textEvents("현재까지의 결과"))
+    const limited = new AcpServer({ cwd: root, version: "test", output, gate })
+    try {
+      const { sessionId } = (await limited.request("session/new", { cwd: root, mcpServers: [] })) as { sessionId: string }
+      const result = (await limited.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "근거 확인" }],
+      })) as Json
+      expect(result.stopReason).toBe("max_turn_requests")
+      expect(loadHistory(sessionId)?.messages.at(-1)?.content).toContain("현재까지의 결과")
+    } finally {
+      await limited.close()
+    }
   })
 
   test("이미지만 있는 프롬프트에도 사용자 턴을 만든다", async () => {
@@ -304,13 +379,8 @@ describe("acp", () => {
   })
 
   test("ACP 승인은 프로젝트/전역 범위 선택지를 제공하고 저장한다", async () => {
-    const reply = (text: string) =>
-      sse([
-        { choices: [{ index: 0, delta: { role: "assistant", content: text } }] },
-        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-      ])
     const args = { command: "bun", args: ["-e", "console.log('acp-scope')"] }
-    const gate = permitScriptGate((index) => (index === 0 ? tool("shell", args) : reply("범위 승인 완료")))
+    const gate = permitScriptGate((index) => (index === 0 ? tool("shell", args) : textEvents("범위 승인 완료")))
     const first = new AcpServer({ cwd: root, version: "test", output, gate })
     try {
       const created = (await first.request("session/new", { cwd: root, mcpServers: [] })) as Json
@@ -344,7 +414,7 @@ describe("acp", () => {
     }
 
     output.messages.length = 0
-    const secondGate = permitScriptGate((index) => (index === 0 ? tool("shell", args) : reply("저장된 승인")))
+    const secondGate = permitScriptGate((index) => (index === 0 ? tool("shell", args) : textEvents("저장된 승인")))
     const second = new AcpServer({ cwd: root, version: "test", output, gate: secondGate })
     try {
       const created = (await second.request("session/new", { cwd: root, mcpServers: [] })) as Json
@@ -354,7 +424,7 @@ describe("acp", () => {
       })) as Json
       expect(result.stopReason).toBe("end_turn")
       expect(output.messages.some((message) => message.method === "session/request_permission")).toBe(false)
-      expect(secondGate.bodies.at(-1)?.messages.findLast((message) => message.role === "tool")?.content).toContain(
+      expect(secondGate.bodies[1]?.messages.findLast((message) => message.role === "tool")?.content).toContain(
         "acp-scope",
       )
     } finally {

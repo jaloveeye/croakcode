@@ -118,6 +118,28 @@ export function permissionPattern(tool: string, args: Record<string, unknown>): 
 }
 
 /**
+ * 설정된 규칙만 보고 도구가 항상 거부되는지 보수적으로 판정한다.
+ * 별칭 이름의 규칙을 뒤에서부터 훑어 무조건 패턴 `*` 만 인정한다.
+ * 그 와일드카드를 만나기 전에 deny 가 아닌 일치 규칙이 있으면 예외 가능성으로 false.
+ * 처음 만난 와일드카드가 deny 면 true, 없으면 false.
+ */
+export function isToolAlwaysDenied(rules: PermissionEntry[], tool: string): boolean {
+  const names = new Set(permissionNames(tool))
+  let wildcard: PermissionAction | null = null
+  for (let index = rules.length - 1; index >= 0; index -= 1) {
+    const rule = rules[index]
+    if (!rule) continue
+    if (!names.has(rule.permission)) continue
+    if (rule.pattern === "*") {
+      wildcard = rule.action
+      break
+    }
+    if (rule.action !== "deny") return false
+  }
+  return wildcard === "deny"
+}
+
+/**
  * 도구 실행 권한을 판정한다. 설정이 없으면 null, 있으면 마지막으로 일치한 규칙의 행동.
  * 기본값은 ask 가 아니라 null 로 두어 기존 허용목록/에이전트 설정을 그대로 존중한다.
  */

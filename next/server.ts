@@ -5,6 +5,7 @@ import { readdirSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { listAgents, resolveAgent } from "./agents"
+import type { Message } from "./chat"
 import { authUrl, clear as clearAuthSession, load as loadAuthSession, sessionFile } from "./auth"
 import {
   hasProviderAuth,
@@ -741,6 +742,8 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       title: loaded.title ?? undefined,
     })
     let session: Session | null = null
+    const priorHistoryLength = loaded.messages.filter((message) => message.role !== "system").length
+    let pendingMessages: Message[] = []
     try {
       session = await startSession({
         name: id,
@@ -781,7 +784,11 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           })
         },
         onTurnActivity: (activity) => {
-          currentTurns.set(id, activity)
+          if (activity.turnOutcome) store.setTurnOutcome(activity.turnOutcome)
+          currentTurns.set(id, {
+            ...activity,
+            turnOutcome: activity.turnOutcome ?? currentTurns.get(id)?.turnOutcome,
+          })
           if (activity.activity === "busy") {
             const { activity: type, ...details } = activity
             publish("session.status", { sessionID: id, status: { type, ...details } })
@@ -789,10 +796,18 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
         },
         onAppend: (message) => {
           store.persist(message)
-          publish("message.updated", { sessionID: id, info: message })
+          pendingMessages.push(message)
+        },
+        onCheckpoint: (messages) => {
+          store.persistBatch(messages)
+          pendingMessages.push(...messages)
         },
         onReplace: (messages, reason) => {
           store.replace(messages, reason)
+          if (reason === undefined) {
+            pendingMessages = messages.slice(priorHistoryLength)
+            return
+          }
           publish("session.updated", { info: historyInfo(id) })
         },
         onAgent: (name) => {
@@ -809,12 +824,14 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       if (cancelRequested.delete(id)) session.abort()
       if (input.images.length > 0) session.attach(input.images)
       await session.handleLine(input.text)
+      for (const message of pendingMessages) {
+        publish("message.updated", { sessionID: id, info: message })
+      }
       store.setStatus("idle")
       publishSession(id)
     } catch (error) {
       store.setStatus("error")
       publishSession(id)
-      publish("session.status", { sessionID: id, status: { type: "idle" } })
       publish("session.error", {
         sessionID: id,
         error: error instanceof Error ? error.message : String(error),
@@ -850,11 +867,16 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
       .finally(() => {
         active.delete(id)
         const error = lastErrors.get(id)
-        const turnElapsedMs = currentTurns.get(id)?.turnElapsedMs
+        const turn = currentTurns.get(id)
         currentTurns.delete(id)
         publish("session.status", {
           sessionID: id,
-          status: { type: error ? "error" : "idle", turnElapsedMs, ...(error ? { error } : {}) },
+          status: {
+            type: error ? "error" : "idle",
+            turnElapsedMs: turn?.turnElapsedMs,
+            turnOutcome: error ? "error" : turn?.turnOutcome,
+            ...(error ? { error } : {}),
+          },
         })
       })
     return promise
@@ -1646,6 +1668,7 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
               phase: turn?.phase,
               phaseDetail: turn?.phaseDetail,
               turnStartedAt: turn?.turnStartedAt,
+              turnOutcome: active.has(row.id) ? undefined : row.lastTurnOutcome ?? undefined,
               ...(lastErrors.has(row.id) ? { error: lastErrors.get(row.id) } : {}),
             }
           }
@@ -1875,7 +1898,6 @@ export async function startServer(options: ServeOptions): Promise<ServeHandle> {
           const stop = aborters.get(id)
           if (stop) stop()
           else if (active.has(id)) cancelRequested.add(id)
-          publish("session.status", { sessionID: id, status: { type: "idle" } })
           return respond(true)
         }
 

@@ -202,6 +202,31 @@ describe("custom agents", () => {
     }
   })
 
+  test("maxToolRounds 는 markdown·JSON 에서 읽고 상위 우선순위의 잘못된 값은 무시한다", () => {
+    const dir = join(root, ".croakcode", "agent")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "rounds.md"), "---\ndescription: 라운드\nmaxToolRounds: 4\n---\nROUNDS PROMPT\n")
+    expect(resolveAgent("rounds", root).maxToolRounds).toBe(4)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { rounds: { description: "설정", maxToolRounds: "8" } } }),
+    )
+    expect(resolveAgent("rounds", root).maxToolRounds).toBe(4)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { rounds: { description: "설정", maxToolRounds: 200 } } }),
+    )
+    expect(resolveAgent("rounds", root).maxToolRounds).toBe(200)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { rounds: { description: "설정", maxToolRounds: 201 } } }),
+    )
+    expect(resolveAgent("rounds", root).maxToolRounds).toBe(4)
+  })
+
   test("croakcode.json agent 정의도 역할로 읽고 파일 정의보다 우선한다", () => {
     const dir = join(root, ".croakcode", "agent")
     mkdirSync(dir, { recursive: true })

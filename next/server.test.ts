@@ -271,10 +271,57 @@ describe("serve API", () => {
     expect((history[1]?.info as Json).role).toBe("assistant")
 
     const status = (await (await request(server, "/session/status")).json()) as Json
-    expect(status[id]).toMatchObject({ type: "idle" })
+    expect(status[id]).toMatchObject({ type: "idle", turnOutcome: "completed" })
 
     const single = await request(server, `/session/${id}/message/${(reply.info as Json).id as string}`)
     expect(single.status).toBe(200)
+  })
+
+  test("다음 모델 요청이 대기하는 동안 HTTP에서 완료 도구 결과를 읽는다", async () => {
+    const scripted = permitScriptGate((index) =>
+      index === 0
+        ? tool("write", { filePath: "checkpoint.txt", content: "checkpoint" })
+        : textEvents("체크포인트를 썼다"),
+    )
+    let enteredResolve: () => void = () => {}
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve })
+    let releaseResolve: () => void = () => {}
+    const releasePromise = new Promise<void>((resolve) => { releaseResolve = resolve })
+    const gate: Gate = {
+      ...scripted,
+      async post(...args) {
+        if (args[0] === "/v1/chat/completions" && scripted.bodies.length === 1) {
+          enteredResolve()
+          await releasePromise
+        }
+        return scripted.post(...args)
+      },
+    }
+    const server = await serve({ gate })
+    const created = await createSession(server, { title: "체크포인트" })
+    const id = created.id as string
+
+    const pending = request(server, `/session/${id}/message`, "POST", {
+      parts: [{ type: "text", text: "체크포인트를 써라" }],
+    })
+    await entered
+    try {
+      const held = await messages(server, id)
+      const heldText = JSON.stringify(held)
+      const part = held.flatMap((entry) => entry.parts as Json[]).find((entry) => entry.type === "tool")
+      expect(part).toMatchObject({ tool: "write", state: {
+        status: "completed",
+        input: { filePath: "checkpoint.txt" },
+      } })
+      expect((part?.state as Json | undefined)?.output).toEqual(expect.stringContaining("checkpoint.txt"))
+      expect(heldText).not.toContain("체크포인트를 썼다")
+    } finally {
+      releaseResolve()
+    }
+    const response = await pending
+    expect(response.status).toBe(200)
+    const reply = (await response.json()) as Json
+    expect(JSON.stringify(reply.parts)).toContain("체크포인트를 썼다")
   })
 
   test("file 파트의 data URL 이미지를 첨부로 저장한다", async () => {
@@ -358,7 +405,7 @@ describe("serve API", () => {
       if ((status[id] as Json | undefined)?.type === "idle") break
       await sleep(25)
     }
-    expect(status[id]).toMatchObject({ type: "idle" })
+    expect(status[id]).toMatchObject({ type: "idle", turnOutcome: "cancelled" })
   })
 
   test("태스크 목록·상세를 조회하고 실행 중이 아닌 세션의 취소를 거부한다", async () => {
@@ -957,7 +1004,7 @@ describe("serve API 동등 표면", () => {
   })
 
   test("SSE는 연결과 세션 갱신 이벤트를 보낸다", async () => {
-    const server = await serve()
+    const server = await serve({ gate: textGate("서버 응답") })
     const controller = new AbortController()
     const response = await fetch(server.url + "/event", { signal: controller.signal })
     expect(response.status).toBe(200)
@@ -978,6 +1025,10 @@ describe("serve API 동등 표면", () => {
     const created = await createSession(server, { title: "SSE" })
     const seen = await next("session.updated")
     expect(seen).toContain(created.id as string)
+    await request(server, `/session/${created.id as string}/message`, "POST", {
+      parts: [{ type: "text", text: "안녕" }],
+    })
+    await next('"turnOutcome":"completed"')
     controller.abort()
   })
 

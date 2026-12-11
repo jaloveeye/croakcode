@@ -1,6 +1,6 @@
-import type { TurnPhase } from "./turn-timing"
+import type { TurnOutcome, TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
-import { canonicalJson, type openGate } from "./gate"
+import { canonicalJson, GateLoginRequiredError, type openGate } from "./gate"
 import { imageDataUrl, type ImageAttachment } from "./image"
 import {
   runChatHeaders,
@@ -71,6 +71,8 @@ const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
 const TOOL_ROUND_WARNING = 8
+const DISCOVERY_ROUND_THRESHOLD = 4
+const DISCOVERY_TOOLS = new Set(["read", "glob", "grep", "repo_overview", "lsp"])
 const CHECK_SUMMARY_TIMEOUT_MS = 8_000
 const CHECK_SUMMARY_MAX_TOKENS = 384
 const MAX_REQUEST_RETRIES = 3
@@ -111,6 +113,37 @@ export function compactionIdleTimeoutMs(): number {
   return envMs("CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS", 0)
 }
 
+export type ChatTraceEvent =
+  | {
+      type: "model_request"
+      round: number
+      attempt: number
+      model?: string
+      reasoningEffort?: string
+      tools: string[]
+      summaryOnly: boolean
+    }
+  | {
+      type: "model_result"
+      round: number
+      attempt: number
+      finishReason?: string
+      usage: TokenUsage
+    }
+  | {
+      type: "model_error"
+      round: number
+      attempt: number
+      reason: "permit_repair" | "retry" | "empty_retry" | "cancelled" | "timeout" | "login_required" | "error"
+      httpStatus?: number
+    }
+  | {
+      type: "tool_unrun"
+      round: number
+      tool: string
+      reason: ToolUnrunCode
+    }
+
 export type ChatTurnOptions = {
   /** 요청 전체 상한(ms). 0이면 상한 없음. */
   timeoutMs?: number
@@ -128,12 +161,24 @@ export type ChatTurnOptions = {
   toolBudget?: number
   /** 중단·오류로 끝날 때 지금까지의 이력을 저장할 수 있게 알린다. */
   onPartial?: (messages: Message[], repairedTool?: string) => void
+  /** 도구 배치가 성공한 직후, 다음 모델 요청 전에 지금까지의 이력을 알린다. */
+  onCheckpoint?: (messages: Message[], repairedTool?: string) => void
+  /** 라운드별 관측 이벤트. 설정했을 때만 호출한다. */
+  onTrace?: (event: ChatTraceEvent) => void
 }
 
 /** 실행 허가를 받지 못한 도구 결과 대신 보내는 고정 문자열(게이트 계약). */
 export const UNRUN_RESULT = "[croak] 이 도구 호출은 실행되지 않았다."
 
-export type ToolExecutionResult = string | { unrun: string }
+/** 도구가 실행되지 않은 사유 코드. */
+export type ToolUnrunCode =
+  | "invalid_arguments"
+  | "approval_denied"
+  | "approval_unavailable"
+  | "policy_denied"
+  | "permit_unavailable"
+
+export type ToolExecutionResult = string | { unrun: string; code?: ToolUnrunCode }
 
 /** 중단·오류로 끝난 도구 호출의 결과 자리에 남기는 문자열. 다음 재개 요청의 짝을 맞춘다. */
 export const ABORTED_RESULT = "[croak] 도구 실행이 중단되었다."
@@ -152,6 +197,8 @@ export class ChatHttpError extends Error {
     this.retryAfterMs = retryAfterMs
   }
 }
+
+export class ChatTimeoutError extends Error {}
 
 const TOOLS = [
   {
@@ -469,7 +516,7 @@ async function readStream(
       armIdle()
       const { value, done: eof } = await reader.read()
       clearIdle()
-      if (idleTimedOut) throw new Error(idleMessage)
+      if (idleTimedOut) throw new ChatTimeoutError(idleMessage)
       if (eof) break
       if (!value) continue
 
@@ -504,9 +551,9 @@ async function readStream(
       }
     }
   } catch (error) {
-    if (idleTimedOut) throw new Error(idleMessage)
+    if (idleTimedOut) throw new ChatTimeoutError(idleMessage)
     if ((error as { name?: string })?.name === "TimeoutError") {
-      throw new Error("모델 응답 스트림이 전체 요청 제한 시간을 넘었습니다.")
+      throw new ChatTimeoutError("모델 응답 스트림이 전체 요청 제한 시간을 넘었습니다.")
     }
     throw error
   } finally {
@@ -561,6 +608,8 @@ export async function completion(
     timeoutMs?: number
     /** 스트림 idle 상한(ms). 0이면 끈다. */
     idleTimeoutMs?: number
+    /** 플러그인 변환과 도구 구성이 끝난 실제 요청 본문을 관측한다. */
+    onRequest?: (body: Record<string, unknown>) => void
   },
 ): Promise<{ text: string; reasoning: string; calls: Call[]; finishReason: string | null; usage: TokenUsage }> {
   const tools = options?.tools ?? TOOLS
@@ -622,15 +671,24 @@ export async function completion(
     body.tools = requestTools
   }
 
+  try {
+    options?.onRequest?.(body)
+  } catch {
+    // 관측 콜백 오류는 요청을 막지 않는다.
+  }
+
   const totalTimeoutMs = options?.timeoutMs ?? 30 * 60_000
   let response: Response
   try {
     response = await gate.post("/v1/chat/completions", body, ids, totalTimeoutMs, pluginHeaders, options?.signal)
   } catch (error) {
+    if (error instanceof GateLoginRequiredError) {
+      throw new GateLoginRequiredError("CroakCode에서 /login을 실행하세요.")
+    }
     const status = (error as { status?: unknown }).status
     if (typeof status === "number") throw httpError(status)
     if ((error as { name?: string })?.name === "TimeoutError" && totalTimeoutMs > 0) {
-      throw new Error(`모델 응답 대기 시간이 ${Math.round(totalTimeoutMs / 1000)}초를 넘었습니다.`)
+      throw new ChatTimeoutError(`모델 응답 대기 시간이 ${Math.round(totalTimeoutMs / 1000)}초를 넘었습니다.`)
     }
     throw new Error("chat request failed")
   }
@@ -655,7 +713,7 @@ export async function completion(
     result = await readStream(response, options?.onFirst, options?.onProgress, options?.idleTimeoutMs ?? 0)
   } catch (error) {
     if ((error as { name?: string })?.name === "TimeoutError" && totalTimeoutMs > 0) {
-      throw new Error(`모델 응답이 ${Math.round(totalTimeoutMs / 1000)}초 안에 끝나지 않았습니다.`)
+      throw new ChatTimeoutError(`모델 응답이 ${Math.round(totalTimeoutMs / 1000)}초 안에 끝나지 않았습니다.`)
     }
     throw error
   }
@@ -709,7 +767,14 @@ export async function chatTurn(
   onPreview?: (preview: { text: string; reasoning: string }) => void,
   onRecover?: (tool: string) => void,
   turnOptions?: ChatTurnOptions,
-): Promise<{ text: string; reasoning: string; messages: Message[]; usage: TokenUsage | null; repairedTool?: string }> {
+): Promise<{
+  text: string
+  reasoning: string
+  messages: Message[]
+  usage: TokenUsage | null
+  repairedTool?: string
+  outcome: Exclude<TurnOutcome, "cancelled">
+}> {
   const history = [...messages]
   let reasoningText = ""
   let repairedTool: string | undefined
@@ -721,6 +786,17 @@ export async function chatTurn(
       // 부분 이력 저장 실패가 원래 오류를 가리지 않는다.
     }
   }
+  const safeIdentifier = (value: unknown): string | undefined => {
+    if (typeof value !== "string") return undefined
+    return /^[A-Za-z0-9_.:/-]{1,100}$/.test(value) ? value : undefined
+  }
+  const trace = (event: ChatTraceEvent): void => {
+    try {
+      turnOptions?.onTrace?.(event)
+    } catch {
+      // 관측 콜백 오류는 대화를 막지 않는다.
+    }
+  }
   const totalTimeoutMs =
     turnOptions?.timeoutMs ?? (turnOptions?.compaction ? compactionTimeoutMs() : chatTimeoutMs())
   const idleTimeoutMs = turnOptions?.compaction
@@ -730,6 +806,8 @@ export async function chatTurn(
       : (turnOptions?.idleTimeoutMs ?? streamIdleTimeoutMs())
   const recentCalls: string[] = []
   const approvedDoomLoops = new Set<string>()
+  // 직전 도구 배치에서 실행되지 않은 호출의 사유. 다음 모델 요청에만 덧붙인다.
+  let unrunHints: { tool: string; code: ToolUnrunCode }[] = []
   const callSignature = (call: Call): string => {
     let args = call.function.arguments
     try {
@@ -796,6 +874,15 @@ export async function chatTurn(
   let remainingCalls = turnOptions?.toolBudget
   let permitRepairs = 0
   let requestRetries = 0
+  // 발견 도구만으로 끝난 연속 라운드 수. 일반 턴에서만 센다.
+  let discoveryRounds = 0
+  let discoveryNoticeSent = false
+  const discoveryTurn =
+    turnOptions?.toolBudget === undefined &&
+    tools.some((tool) => {
+      const name = (tool as { function?: { name?: unknown } } | null)?.function?.name
+      return name === "write" || name === "edit" || name === "apply_patch"
+    })
   const emit = async (event: PluginEvent) => {
     try {
       await plugin?.onEvent?.(event)
@@ -832,12 +919,23 @@ export async function chatTurn(
     const finalCheck = remainingCalls !== undefined && (remainingCalls === 0 || round === maxRounds - 1)
     const finalAtLimit = round >= maxRounds
     const finalizing = finalCheck || finalAtLimit
+    const limitReached = finalAtLimit && !finalCheck
     const remainingRounds = maxRounds - round
     let requestInstruction: string | undefined
     if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
     else if (finalAtLimit) requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
     else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
       requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
+    }
+    if (discoveryTurn && !finalizing && !discoveryNoticeSent && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD) {
+      const notice = "[croakcode 탐색 안내] 변경이나 산출물을 요청받았다면 지금까지 확보한 근거로 구현과 핵심 검증을 시작한다. 탐색 자체가 요청이라면 확인한 근거를 정리한다."
+      requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
+      discoveryNoticeSent = true
+    }
+    if (unrunHints.length > 0) {
+      const listed = unrunHints.map((hint) => `${hint.tool}: ${hint.code}`).join(", ")
+      const hint = `[croakcode 도구 미실행 사유] ${listed}. 입력 오류는 인자를 고치고, 권한이나 승인이 거부된 호출은 다시 시도하지 않는다.`
+      requestInstruction = requestInstruction ? `${requestInstruction}\n\n${hint}` : hint
     }
     const summaryUnavailable = finalCheck ? CHECK_SUMMARY_UNAVAILABLE : `${limitNotice}\n\n${TOOL_LIMIT_SUMMARY_UNAVAILABLE}`
     const requestTimeoutMs = finalCheck && (totalTimeoutMs === 0 || totalTimeoutMs > CHECK_SUMMARY_TIMEOUT_MS)
@@ -873,7 +971,9 @@ export async function chatTurn(
       })
     }
     let result: Awaited<ReturnType<typeof completion>> | undefined
+    let attempt = 0
     for (;;) {
+      attempt += 1
       try {
         result = await completion(gate, ids, history, round === 0, {
           tools,
@@ -894,10 +994,38 @@ export async function chatTurn(
           timeoutMs: requestTimeoutMs,
           idleTimeoutMs,
           maxTokens: finalCheck ? CHECK_SUMMARY_MAX_TOKENS : undefined,
+          onRequest: turnOptions?.onTrace
+            ? (body) => {
+                const exposed = finalizing
+                  ? []
+                  : Array.isArray(body.tools)
+                    ? (body.tools as Array<{ function?: { name?: unknown } }>)
+                        .map((tool) => safeIdentifier(tool.function?.name))
+                        .filter((name): name is string => name !== undefined)
+                    : []
+                trace({
+                  type: "model_request",
+                  round: round + 1,
+                  attempt,
+                  model: safeIdentifier(body.model),
+                  reasoningEffort: safeIdentifier(body.reasoning_effort),
+                  tools: exposed,
+                  summaryOnly: finalizing,
+                })
+              }
+            : undefined,
         })
+        if (!finalizing && !emptyRetried && result.calls.length === 0 && !result.text.trim()) {
+          throwIfAborted(signal)
+          emptyRetried = true
+          requestRetries = 0
+          trace({ type: "model_error", round: round + 1, attempt, reason: "empty_retry" })
+          continue
+        }
         break
       } catch (error) {
         if (signal?.aborted) {
+          trace({ type: "model_error", round: round + 1, attempt, reason: "cancelled" })
           notifyPartial()
           throw error
         }
@@ -909,33 +1037,48 @@ export async function chatTurn(
           onRecover?.(tool)
           if (permitRepairs < 8) {
             permitRepairs += 1
+            trace({ type: "model_error", round: round + 1, attempt, reason: "permit_repair", httpStatus: 403 })
             continue
           }
         }
         if (error instanceof ChatHttpError && retryableStatus(error.status) && requestRetries < MAX_REQUEST_RETRIES) {
           await sleep(retryDelayMs(requestRetries, error))
           requestRetries += 1
+          trace({ type: "model_error", round: round + 1, attempt, reason: "retry", httpStatus: error.status })
           continue
         }
         if (!finalizing && !emptyRetried && (error as Error).message.includes("empty response text")) {
           emptyRetried = true
+          trace({ type: "model_error", round: round + 1, attempt, reason: "empty_retry" })
           continue
         }
+        const reason = error instanceof ChatTimeoutError ? "timeout"
+          : error instanceof GateLoginRequiredError ? "login_required"
+            : "error"
+        trace({
+          type: "model_error",
+          round: round + 1,
+          attempt,
+          reason,
+          ...(error instanceof ChatHttpError ? { httpStatus: error.status } : {}),
+        })
         if (!finalizing) {
           notifyPartial()
           throw error
         }
         history.push({ role: "assistant", content: summaryUnavailable, model: modelID })
-        return { text: summaryUnavailable, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
+        const outcome = limitReached ? "tool_round_limit" : error instanceof ChatTimeoutError ? "timeout" : "error"
+        return { text: summaryUnavailable, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool, outcome }
       }
     }
     if (!result) throw new Error("chat request failed")
-    // 일반 턴의 빈 응답은 이전 croakcode처럼 한 번만 다시 요청한다.
-    if (!finalizing && !emptyRetried && result.calls.length === 0 && !result.text.trim()) {
-      emptyRetried = true
-      round -= 1
-      continue
-    }
+    trace({
+      type: "model_result",
+      round: round + 1,
+      attempt,
+      finishReason: safeIdentifier(result.finishReason),
+      usage: result.usage,
+    })
     if (result.reasoning.trim()) {
       reasoningText += (reasoningText ? "\n\n" : "") + result.reasoning
     }
@@ -984,14 +1127,24 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) {
-      return { text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool }
+      const outcome = limitReached ? "tool_round_limit" : result.text.trim() ? "completed" : "error"
+      return { text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool, outcome }
     }
     const calls = remainingCalls === undefined ? result.calls : result.calls.slice(0, remainingCalls)
     if (remainingCalls !== undefined) remainingCalls -= calls.length
+    // 새 도구 배치가 시작되면 직전 배치의 미실행 힌트를 비운다.
+    unrunHints = []
     const appendResult = (call: Call, output: ToolExecutionResult) => {
       const content = typeof output === "string" ? output : UNRUN_RESULT
       const unrunReason = typeof output === "string" ? undefined : output.unrun
       history.push({ role: "tool", content, tool_call_id: call.id, ...(unrunReason ? { unrunReason } : {}) })
+      if (typeof output !== "string" && output.code) {
+        const tool = safeIdentifier(call.function.name)
+        if (tool) {
+          unrunHints.push({ tool, code: output.code })
+          trace({ type: "tool_unrun", round: round + 1, tool, reason: output.code })
+        }
+      }
     }
     const hasResult = (id: string) =>
       history.some((message) => message.role === "tool" && message.tool_call_id === id)
@@ -1051,6 +1204,19 @@ export async function chatTurn(
       }
       for (const call of result.calls.slice(calls.length)) {
         history.push({ role: "tool", content: UNRUN_RESULT, tool_call_id: call.id })
+      }
+      if (discoveryTurn && calls.length > 0 && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))) {
+        discoveryRounds += 1
+      } else {
+        discoveryRounds = 0
+      }
+      // 도구 배치가 끝난 뒤 다음 모델 요청 전에 이력을 알린다. 관찰자 오류는 턴을 막지 않는다.
+      if (turnOptions?.onCheckpoint) {
+        try {
+          turnOptions.onCheckpoint(history, repairedTool)
+        } catch {
+          // 체크포인트 관찰자 오류가 모델 루프를 막지 않는다.
+        }
       }
     } catch (error) {
       markAbortedResults()

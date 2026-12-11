@@ -1038,35 +1038,45 @@ describe("croakcode-next cli", () => {
       command: ["node", "next.mjs"],
     })
 
-    const project = await runCli(
-      workspace,
-      ["mcp", "add", "remote", "--url", "http://127.0.0.1:1/mcp", "--oauth", "--timeout", "1000", "--json"],
-      { env: { HOME: home } },
-    )
-    expect(project.code).toBe(0)
-    expect((JSON.parse(project.stdout) as { file: string }).file).toBe(join(workspace, ".croakcode", "mcp.json"))
-
-    const untrusted = await runCli(workspace, ["mcp", "list", "--format", "json"], { env: { HOME: home } })
-    const untrustedJson = JSON.parse(untrusted.stdout) as {
-      skipped: Array<{ file: string; reason: string }>
-      servers: Array<{ name: string }>
-    }
-    expect(untrustedJson.skipped).toContainEqual({ file: join(workspace, ".croakcode", "mcp.json"), reason: "untrusted" })
-    expect(untrustedJson.servers.some((item) => item.name === "remote")).toBe(false)
-
-    const trusted = await runCli(workspace, ["mcp", "list", "--format", "json"], {
-      env: { CROAKCODE_TRUST_PROJECT_MCP: "1", HOME: home },
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response("fixture unavailable", { status: 500 }),
     })
-    expect(trusted.code).toBe(0)
-    const trustedJson = JSON.parse(trusted.stdout) as {
-      servers: Array<{ name: string; type: string; state: string; auth: string; url?: string }>
+    try {
+      const url = `http://127.0.0.1:${server.port}/mcp`
+      const project = await runCli(
+        workspace,
+        ["mcp", "add", "remote", "--url", url, "--oauth", "--timeout", "1000", "--json"],
+        { env: { HOME: home } },
+      )
+      expect(project.code).toBe(0)
+      expect((JSON.parse(project.stdout) as { file: string }).file).toBe(join(workspace, ".croakcode", "mcp.json"))
+
+      const untrusted = await runCli(workspace, ["mcp", "list", "--format", "json"], { env: { HOME: home } })
+      const untrustedJson = JSON.parse(untrusted.stdout) as {
+        skipped: Array<{ file: string; reason: string }>
+        servers: Array<{ name: string }>
+      }
+      expect(untrustedJson.skipped).toContainEqual({ file: join(workspace, ".croakcode", "mcp.json"), reason: "untrusted" })
+      expect(untrustedJson.servers.some((item) => item.name === "remote")).toBe(false)
+
+      const trusted = await runCli(workspace, ["mcp", "list", "--format", "json"], {
+        env: { CROAKCODE_TRUST_PROJECT_MCP: "1", HOME: home },
+      })
+      expect(trusted.code).toBe(0)
+      const trustedJson = JSON.parse(trusted.stdout) as {
+        servers: Array<{ name: string; type: string; state: string; auth: string; url?: string }>
+      }
+      expect(trustedJson.servers.find((item) => item.name === "remote")).toMatchObject({
+        type: "remote",
+        state: "failed",
+        auth: "not_authenticated",
+        url,
+      })
+    } finally {
+      server.stop(true)
     }
-    expect(trustedJson.servers.find((item) => item.name === "remote")).toMatchObject({
-      type: "remote",
-      state: "failed",
-      auth: "not_authenticated",
-      url: "http://127.0.0.1:1/mcp",
-    })
   })
 
   test("mcp add 는 전송 방식과 맞지 않는 옵션을 거부한다", async () => {
@@ -1827,6 +1837,100 @@ exit 1
       expect(data.status).toBe("completed")
       expect(data.text).toContain(KOREAN_REPLY)
       expect(data.messages.some((message) => message.role === "tool")).toBe(true)
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("run 라운드 한도는 정리 답변을 남기고 정상 완료와 다른 상태로 종료한다", async () => {
+    startServer("write")
+    try {
+      const workspace = makeWorkspace()
+      const result = await runCli(workspace, ["run", "--title", "한도 검사", "--format", "json", "파일 생성"], {
+        env: { CROAKCODE_MAX_TOOL_ROUNDS: "1" },
+      })
+      expect(result.code).toBe(1)
+      const events = result.stdout.trim().split("\n").map((line) => JSON.parse(line))
+      const done = events.find((event) => event.type === "done")
+      expect(done).toMatchObject({ status: "tool_round_limit", turnOutcome: "tool_round_limit" })
+      expect(done?.text).toContain(KOREAN_REPLY)
+      expect(events.find((event) => event.type === "phase" && event.activity === "idle"))
+        .toMatchObject({ turnOutcome: "tool_round_limit" })
+      expect(readFileSync(join(workspace, "OUT.md"), "utf8")).toBe("written by tool\n")
+      const db = openSessions(workspace)
+      try {
+        expect(db.query("SELECT status, last_turn_outcome FROM sessions WHERE id = ?").get(done?.sessionID))
+          .toEqual({ status: "tool_round_limit", last_turn_outcome: "tool_round_limit" })
+        expect(db.query("SELECT body FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1").get(done?.sessionID))
+          .toMatchObject({ body: expect.stringContaining(KOREAN_REPLY) })
+      } finally {
+        db.close()
+      }
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("trace-json 은 역할 예산과 요청 메타데이터만 출력한다", async () => {
+    startServer("write")
+    try {
+      const workspace = makeWorkspace()
+      writeFileSync(
+        join(workspace, "croakcode.json"),
+        JSON.stringify({
+          model: "litellm-head/croak",
+          agents: { "local-check": { maxToolRounds: 1 } },
+          permission: { bash: "deny" },
+        }),
+      )
+      const result = await runCli(workspace, [
+        "run",
+        "--agent",
+        "local-check",
+        "--title",
+        "TRACE_PRIVATE_TITLE",
+        "--format",
+        "trace-json",
+        "--thinking",
+        "TRACE_PRIVATE_PROMPT",
+      ])
+      expect(result.code).toBe(1)
+      expect(readFileSync(join(workspace, "OUT.md"), "utf8")).toBe("written by tool\n")
+      expect(result.stdout).not.toContain("TRACE_PRIVATE_TITLE")
+      expect(result.stdout).not.toContain("TRACE_PRIVATE_PROMPT")
+      expect(result.stdout).not.toContain(KOREAN_REPLY)
+      expect(result.stdout).not.toContain("written by tool")
+      const events = result.stdout.trim().split("\n").map((line) => JSON.parse(line))
+      const turnConfig = events.find((event) => event.type === "turn_config")
+      expect(turnConfig).toMatchObject({
+        maxToolRounds: 1,
+        agent: "local-check",
+        budgetSource: "role",
+        modelSource: "project",
+      })
+      const requests = events.filter((event) => event.type === "model_request")
+      const first = requests.find((event) => event.round === 1 && event.attempt === 1)
+      expect(first?.model).toBe("croak")
+      expect(first?.tools).toContain("write")
+      expect(first?.tools).not.toContain("shell")
+      const second = requests.find((event) => event.round === 2)
+      expect(second).toMatchObject({ summaryOnly: true, tools: [] })
+      const done = events.find((event) => event.type === "done")
+      expect(done).toMatchObject({ status: "tool_round_limit", answerPresent: true })
+      const db = openSessions(workspace)
+      try {
+        const rows = db
+          .query("SELECT body FROM messages WHERE session_id = ? ORDER BY seq")
+          .all(done?.sessionID) as Array<{ body: string }>
+        expect(rows.map((row) => JSON.parse(row.body).role)).toEqual([
+          "user",
+          "assistant",
+          "tool",
+          "assistant",
+        ])
+      } finally {
+        db.close()
+      }
     } finally {
       stopServer()
     }

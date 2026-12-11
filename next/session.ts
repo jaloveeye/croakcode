@@ -1,4 +1,4 @@
-import { formatElapsed, type TurnActivity, type TurnPhase } from "./turn-timing"
+import { formatElapsed, type TurnActivity, type TurnOutcome, type TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url"
 import { authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage } from "./chat"
+import { ChatTimeoutError, chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage, type ToolUnrunCode } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -180,7 +180,7 @@ import {
 } from "./agents"
 import { loadConfig, parseCompactRatio, parseContextLimit } from "./config"
 import { instructionPrompt } from "./instructions"
-import { evaluatePermission, evaluatePermissionValues, permissionPatterns, permissionRules } from "./permissions"
+import { evaluatePermission, evaluatePermissionValues, isToolAlwaysDenied, permissionPatterns, permissionRules } from "./permissions"
 import { providerAuthGet } from "./provider-auth"
 import {
   answerCroakQuestion,
@@ -207,9 +207,11 @@ const CHECK_MAX_ROUNDS = 4
 const CHECK_MAX_TOOL_CALLS = 8
 const CHECK_TOOLS = new Set(["read", "glob", "grep", "repo_overview"])
 /** 한 턴에서 도구 실행을 허용하는 라운드 수. 한도 뒤에는 답변만 요청한다. */
-const MAIN_MAX_ROUNDS = (() => {
+const DEFAULT_MAIN_MAX_ROUNDS = 32
+/** 환경 변수로 지정한 라운드 상한. 없거나 범위를 벗어나면 undefined. */
+const ENV_MAX_ROUNDS = (() => {
   const raw = Number(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
-  return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : 32
+  return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : undefined
 })()
 const MCP_LIST_LINES = 50
 
@@ -346,6 +348,8 @@ export type SessionOptions = {
   snapshotID?: string
   /** 새로 생성된 메시지를 받는다(이력 영속용). */
   onAppend?: (message: Message) => void
+  /** 도구 배치가 끝난 뒤 다음 모델 요청 전에 지금까지의 이력을 받는다(체크포인트 영속용). */
+  onCheckpoint?: (messages: Message[]) => void
   onTurnActivity?: (activity: TurnActivity) => void
   /** /undo·/redo·/compact 로 이력 전체가 바뀔 때 호출된다(이력 영속용). */
   onReplace?: (messages: Message[], reason?: "undo" | "redo" | "compact") => void
@@ -367,6 +371,18 @@ export type SessionOptions = {
   modelTitle?: boolean
   /** 지정하면 라인 REPL 대신 전체화면 TUI로 출력/입력을 처리한다. */
   tui?: Tui
+  /** 메인 턴의 추적 이벤트를 받는다(제목·위임·압축 턴은 제외). */
+  onChatTrace?: (
+    event:
+      | ChatTraceEvent
+      | {
+          type: "turn_config"
+          agent: string
+          maxToolRounds: number
+          reasoningSource: "explicit" | "session" | "default"
+          budgetSource: "role" | "environment" | "default" | "check"
+        },
+  ) => void
   /** TUI/REPL처럼 사용자에게 물어볼 수 있는 세션인지. run/서버/ACP는 false다. */
   interactive?: boolean
   /** 테스트용: question 도구의 사용자 입력을 주입할 수 있다. */
@@ -1603,9 +1619,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   /** 내장 도구에 플러그인·MCP 도구를 더한다. 역할이 금지한 이름은 넣지 않는다. */
   const agentTools = (agent: AgentDefinition, depth = 0, includeSessionTools = true): unknown[] => {
-    const list = toolsForAgent(agent, depth, includeSessionTools)
+    const list = toolsForAgent(agent, depth, includeSessionTools).filter((item) => {
+      const name = toolName(item)
+      return name === "plan" || name === "question" || !isToolAlwaysDenied(configuredPermissions, name)
+    })
     for (const [name, tool] of Object.entries(plugins.tools)) {
-      if (!agentAllows(agent, name)) continue
+      if (!agentAllows(agent, name) || isToolAlwaysDenied(configuredPermissions, name)) continue
       if (list.some((item) => toolName(item) === name)) continue
       list.push(pluginToolSchema(name, tool))
     }
@@ -2079,6 +2098,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const executeTool = async (
     call: Call, agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, onPermit?: () => void,
+    onUnrun?: (code: ToolUnrunCode) => void,
   ): Promise<string> => {
     const name = call.function.name
     const recordPermit = (permit: PermitPayload) => {
@@ -2097,7 +2117,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     try {
       args = JSON.parse(call.function.arguments) as Record<string, unknown>
     } catch {
+      onUnrun?.("invalid_arguments")
       return "오류: 도구 인자가 JSON이 아니다"
+    }
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      onUnrun?.("invalid_arguments")
+      return "오류: 도구 인자가 객체가 아니다"
     }
     const mcpTool = mcp.tools.find((tool) => tool.exposedName === name)
     if (mcpTool) {
@@ -2340,6 +2365,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         callID: call.id,
         taskId,
         onPermit: recordPermit,
+        onUnrun,
         modelArgs: args,
         signal,
       })
@@ -2369,8 +2395,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const requiresPermits = permitsRequired()
     const permitInExecutor = PERMIT_SECURED_TOOLS.has(name) && !pluginTool
     let permitVerified = false
-    const resultForGate = (output: string): ToolExecutionResult =>
-      requiresPermits && !permitVerified ? { unrun: output } : output
+    let unrunCode: ToolUnrunCode | undefined
+    const resultForGate = (output: string, code: ToolUnrunCode | undefined = unrunCode): ToolExecutionResult =>
+      requiresPermits && !permitVerified ? { unrun: output, code } : output
     let authorityArgs: Record<string, unknown> = {}
     try {
       const parsed = JSON.parse(call.function.arguments) as unknown
@@ -2395,7 +2422,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         if (taskId) auditChildPermit(taskId, agent.name, name, permit)
       } catch {
         auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permit")
-        return { unrun: "오류: 게이트 실행 허가를 받지 못했다" }
+        return { unrun: "오류: 게이트 실행 허가를 받지 못했다", code: "permit_unavailable" }
       }
     }
     if (taskId) {
@@ -2404,7 +2431,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const decision = taskAuthorityDecision(taskId, name, { patterns, paths })
       if (decision.action === "deny") {
         auditChildTool(taskId, agent.name, "tool.denied", name, "deny", decision.reason)
-        return resultForGate(`오류: 위임 권한이 ${name} 도구를 허용하지 않는다 (${decision.reason})`)
+        return resultForGate(`오류: 위임 권한이 ${name} 도구를 허용하지 않는다 (${decision.reason})`, "policy_denied")
       }
       if (decision.action === "ask") {
         auditChildTool(taskId, agent.name, "tool.asked", name, "ask")
@@ -2419,13 +2446,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         })
         if (approval === "deny") {
           auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "user_rejected")
-          return resultForGate(`오류: 사용자가 ${name} 도구 실행을 거부했다`)
+          return resultForGate(`오류: 사용자가 ${name} 도구 실행을 거부했다`, "approval_denied")
         }
       }
     }
     if (!agentAllows(agent, name)) {
       auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "agent_denied")
-      return resultForGate(`오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`)
+      return resultForGate(`오류: '${agent.name}' 역할은 ${name} 도구를 쓸 수 없다`, "policy_denied")
     }
     if (pluginTool) {
       if (hasPolicyDeny(inbox.info.id, name)) {
@@ -2541,7 +2568,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         call = { ...call, function: { ...call.function, arguments: JSON.stringify(hookArgs) } }
       }
     }
-    const result = await executeTool(call, agent, depth, signal, taskId, () => { permitVerified = true })
+    const result = await executeTool(call, agent, depth, signal, taskId, () => { permitVerified = true }, (code) => { unrunCode = code })
     const output = await runToolAfter(
       plugins,
       { tool: name, sessionID: inbox.info.id, callID: call.id, args: hookArgs ?? {} },
@@ -2920,28 +2947,32 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     rawCommand: unknown,
     rawArgs: unknown,
     agent: AgentDefinition,
-    { callID, taskId, onPermit, modelArgs, signal }: {
+    { callID, taskId, onPermit, onUnrun, modelArgs, signal }: {
       callID?: string
       taskId?: string
       onPermit?: (permit: PermitPayload) => void
+      onUnrun?: (code: ToolUnrunCode) => void
       modelArgs?: Record<string, unknown>
       signal?: AbortSignal
     },
   ): Promise<string> => {
     if (hasPolicyDeny(inbox.info.id, "shell")) {
       auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "policy")
+      onUnrun?.("policy_denied")
       return "오류: 로컬 정책이 shell 도구를 금지한다"
     }
     let request: ReturnType<typeof validateShellRequest>
     try {
       request = validateShellRequest(rawCommand, rawArgs)
     } catch (error) {
+      onUnrun?.("invalid_arguments")
       return `오류: ${(error as Error).message}`
     }
     const [command, ...args] = request.argv
     const decision = permissionFor("shell", { command, args })
     if (decision === "deny") {
       auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "permission")
+      onUnrun?.("policy_denied")
       return "오류: 설정 권한이 shell 도구를 금지한다"
     }
     // allow 는 허용목록 밖 명령도 승인 없이 실행한다. ask/에이전트 ask 는 허용목록도 다시 묻는다.
@@ -2964,10 +2995,12 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           prompt: ["shell 승인 필요", `명령: ${commandLine}`, "이 명령을 실행할까? [y/N]"].join("\n"),
         })
       } catch {
+        onUnrun?.("approval_unavailable")
         return "오류: shell 승인 응답을 받지 못했다"
       }
       if (approval === "deny") {
         auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "user_rejected")
+        onUnrun?.("approval_denied")
         return "오류: shell 실행이 승인되지 않았다"
       }
     }
@@ -2979,6 +3012,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", modelArgs ?? { command, args }, claimNonce)
       onPermit?.(permit)
     } catch (error) {
+      onUnrun?.("permit_unavailable")
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
@@ -3188,7 +3222,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     childTools: unknown[],
     depth: number,
     parentSignal: AbortSignal | undefined,
-  ): Promise<{ state: "completed"; text: string } | { state: "failed" | "cancelled"; reason: string }> => {
+  ): Promise<{ state: "completed"; text: string } | { state: "failed" | "cancelled"; reason: string; text?: string }> => {
     const controller = new AbortController()
     taskControllers.set(task.id, controller)
     const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal
@@ -3208,7 +3242,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         [{ role: "system", content: childSystem }, ...prior, { role: "user", content: task.prompt }],
         childTools,
         runTool(child, depth + 1, signal, task.id),
-        CHILD_MAX_ROUNDS,
+        child.maxToolRounds ?? CHILD_MAX_ROUNDS,
         undefined,
         undefined,
         pluginContext(child),
@@ -3233,8 +3267,13 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         })
         return { state: "failed", reason: "not_deliverable" }
       }
+      const failed = result.outcome !== "completed"
       try {
-        finishTask(task.id, "completed", { result: text, messages: result.messages })
+        finishTask(task.id, failed ? "failed" : "completed", {
+          result: text,
+          messages: result.messages,
+          ...(failed ? { error: result.outcome } : {}),
+        })
       } catch {
         // 결과 저장 실패가 이미 끝난 실행을 되돌리지는 않는다
       }
@@ -3244,7 +3283,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         parentSessionId: taskParentID,
         agent: child.name,
         principal: child.name,
+        ...(failed ? { errorCode: result.outcome } : {}),
       })
+      if (failed) return { state: "failed", reason: result.outcome, text }
       return { state: "completed", text }
     } catch (error) {
       const aborted = controller.signal.aborted || signal.aborted || (error as Error)?.name === "AbortError"
@@ -3388,6 +3429,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         return `오류: 하위 에이전트(${child.name}) 작업이 취소되었다: ${result.reason}`
       }
       emit(`(위임 실패) ${child.name}: ${result.reason}`)
+      if (result.text) return taskOutput(task.id, child.name, "failed", result.text)
       return `오류: 하위 에이전트(${child.name}) 실행 실패: ${result.reason}`
     }
 
@@ -3396,7 +3438,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const result = await runDelegatedTask(task, child, childSystem, childTools, depth, undefined)
       const latest = getTask(task.id) ?? task
       if (result.state === "completed") notifyBackgroundTask(latest, "completed", result.text)
-      else notifyBackgroundTask(latest, result.state, result.reason)
+      else notifyBackgroundTask(latest, result.state, result.text ?? result.reason)
       syncStatus()
     })()
     backgroundTasks.add(running)
@@ -3410,7 +3452,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
 
   const chatNow = async (text: string, model?: string, images: ImageAttachment[] = [], check = false): Promise<boolean> => {
     // 새 대화를 시작하면 되돌리기 이력은 더 이상 유효하지 않다.
-    let succeeded = false
+    let outcome: TurnOutcome = "error"
     redoStack.length = 0
     syncRedo()
     const turnIndex = history.filter((message) => message.role === "user").length
@@ -3466,34 +3508,53 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const taskNotice =
         notices.length > 0 ? `\n\n[백그라운드 태스크 알림]\n${notices.join("\n")}` : ""
       const conversation = history.filter((message) => message.role !== "system")
-      const before = conversation.length
       const system = activeAgent.prompt + skillPrompt() + projectInstructions + taskNotice
       const tools = check
-        ? toolsForAgent(activeAgent, 0).filter((tool) => CHECK_TOOLS.has(toolName(tool)))
+        ? toolsForAgent(activeAgent, 0).filter((tool) => CHECK_TOOLS.has(toolName(tool)) && !isToolAlwaysDenied(configuredPermissions, toolName(tool)))
         : agentTools(activeAgent, 0)
       const turnPrompt = check
         ? "\n\n로컬 상태 확인 요청이다. 관련 근거를 읽기 전용 도구로 신속하게 확인한다. 관련 호출은 한 라운드에 묶고 같은 자료를 반복해서 찾지 않는다. 로컬에서 확인할 수 없는 부분은 답변에 밝힌다."
         : "\n\n변경이나 산출물을 요청받으면 구현에 필요한 근거부터 확인하고, 구현과 핵심 검증을 일찍 시작한다. 독립적인 조회는 한 라운드에 묶고, 이미 확인한 자료나 같은 조건에서 실패한 조회는 반복하지 않는다."
-      // 중단·오류로 턴이 끝나도 이미 만든 assistant/tool 메시지는 저장한다.
-      const persistPartial = (messages: Message[], repaired?: string) => {
-        // 다음 프롬프트의 요청 본문에도 중단 전까지의 대화를 포함한다.
-        history = messages.slice(1)
+      // 체크포인트·중단·완료 저장을 한 경로로 모은다. 실패한 저장은 다음 저장에서 다시 시도한다.
+      let committed: Message[] = conversation
+      const saveProgress = (messages: Message[], repaired: string | undefined, kind: "checkpoint" | "partial" | "complete") => {
+        const nextHistory = messages.slice(1)
+        if (kind !== "checkpoint") history = nextHistory
         if (repaired && options.onReplace) {
+          const changed = committed.some((message, index) => message !== nextHistory[index])
+          if (changed) {
+            try {
+              options.onReplace(nextHistory)
+              committed = nextHistory
+            } catch {
+              // 이력 저장 실패가 원래 오류를 가리지 않는다.
+            }
+            return
+          }
+        }
+        if (kind === "checkpoint") {
+          if (!options.onCheckpoint) return
           try {
-            options.onReplace(messages.slice(1))
+            options.onCheckpoint(nextHistory.slice(committed.length))
+            committed = nextHistory
           } catch {
             // 이력 저장 실패가 원래 오류를 가리지 않는다.
           }
           return
         }
         if (!options.onAppend) return
-        for (const message of messages.slice(1 + before)) {
+        for (const message of nextHistory.slice(committed.length)) {
           try {
             options.onAppend(message)
+            committed = nextHistory.slice(0, committed.length + 1)
           } catch {
             // 이력 저장 실패가 원래 오류를 가리지 않는다.
+            break
           }
         }
+      }
+      const persistPartial = (messages: Message[], repaired?: string) => {
+        saveProgress(messages, repaired, "partial")
       }
       const doomLoop = async (call: Call): Promise<"continue" | "stop"> => {
         const action = permissionFor("doom_loop", {})
@@ -3512,13 +3573,41 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         )
         return answer.trim() === "계속" || /^(y|yes|예|continue)$/i.test(answer.trim()) ? "continue" : "stop"
       }
+      const roleRounds = activeAgent.maxToolRounds
+      const mainRounds = Math.min(roleRounds ?? DEFAULT_MAIN_MAX_ROUNDS, ENV_MAX_ROUNDS ?? Infinity)
+      const effectiveRounds = check ? Math.min(mainRounds, CHECK_MAX_ROUNDS) : mainRounds
+      const budgetSource: "role" | "environment" | "default" | "check" = check && CHECK_MAX_ROUNDS < mainRounds
+        ? "check"
+        : roleRounds !== undefined && roleRounds <= (ENV_MAX_ROUNDS ?? Infinity)
+          ? "role"
+          : ENV_MAX_ROUNDS !== undefined
+            ? "environment"
+            : "default"
+      const reasoningSource: "explicit" | "session" | "default" = reasoning === undefined
+        ? "default"
+        : options.reasoning !== undefined
+          ? "explicit"
+          : "session"
+      if (options.onChatTrace) {
+        try {
+          options.onChatTrace({
+            type: "turn_config",
+            agent: activeAgent.name,
+            maxToolRounds: effectiveRounds,
+            reasoningSource,
+            budgetSource,
+          })
+        } catch {
+          // 추적 관찰자 오류가 턴을 막지 않는다.
+        }
+      }
       const result = await chatTurn(
         getGate(),
         { sid: inbox.info.id, rid: `run_${randomUUID()}` },
         [{ role: "system", content: system + turnPrompt }, ...conversation, user],
         tools,
         runTool(activeAgent, 0, controller.signal, undefined, check),
-        check ? Math.min(MAIN_MAX_ROUNDS, CHECK_MAX_ROUNDS) : MAIN_MAX_ROUNDS,
+        effectiveRounds,
         useModel,
         reasoning,
         pluginContext(activeAgent),
@@ -3543,30 +3632,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           compactionPending: !check && autoCompactNeeded(),
           toolBudget: check ? CHECK_MAX_TOOL_CALLS : undefined,
           onPartial: persistPartial,
+          onCheckpoint: options.onCheckpoint
+            ? (messages, repaired) => saveProgress(messages, repaired, "checkpoint")
+            : undefined,
+          onTrace: options.onChatTrace,
         },
       )
       if (result.usage) {
         lastUsage = result.usage
         sessionCost += estimateCost(result.usage, modelCost(useModel))
       }
-      const produced = result.messages.slice(1 + before)
-      history = result.messages.slice(1)
-      if (result.repairedTool && options.onReplace) {
-        // 허가 없는 도구 결과를 고친 이력은 기존 저장본까지 통째로 바꿔 다음 재개에 남지 않게 한다.
-        try {
-          options.onReplace(history)
-        } catch {
-          // 이력 저장 실패가 대화를 막지 않는다
-        }
-      } else if (options.onAppend) {
-        for (const message of produced) {
-          try {
-            options.onAppend(message)
-          } catch {
-            // 이력 저장 실패가 대화를 막지 않는다
-          }
-        }
-      }
+      saveProgress(result.messages, result.repairedTool, "complete")
       const finishedAt = new Date()
       const elapsed = finishedAt.getTime() - workStartedAt
       recordPhase(finishedAt.getTime())
@@ -3577,9 +3653,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       previewText = ""
       options.tui?.setSuggestion?.(suggestFollowUp(result.text))
       options.tui?.writeTurnTiming?.(elapsed, durations)
-      succeeded = true
+      outcome = result.outcome
       displayedTurnComplete = true
-      publishTurn({ activity: "idle", turnElapsedMs: elapsed })
+      publishTurn({ activity: "idle", turnElapsedMs: elapsed, turnOutcome: outcome })
       // 첫 사용자 턴이 끝나면 제목이 없을 때 첫 요청에서 한 줄 제목을 만든다.
       if (!sessionTitle && history.filter((message) => message.role === "user").length === 1) {
         const first = history.find((message) => message.role === "user")
@@ -3605,6 +3681,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       options.tui?.setSuggestion?.(null)
       // 타임아웃·오류가 나도 이미 스트리밍된 부분 답변은 대화창에 남긴다.
       if (previewText) emit(`(나) ${previewText}`)
+      if (!displayedTurnComplete) outcome = controller.signal.aborted ? "cancelled" : error instanceof ChatTimeoutError ? "timeout" : "error"
       if (controller.signal.aborted) {
         emit("(중단됨)")
       } else {
@@ -3633,17 +3710,17 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (activeAbort === controller) activeAbort = null
       setTurnPhase = undefined
       activeTool = undefined
+      if (!displayedTurnComplete) publishTurn({ activity: "idle", turnElapsedMs: Date.now() - workStartedAt, turnOutcome: outcome })
       displayedTurnComplete = false
-      if (!succeeded) publishTurn({ activity: "idle", turnElapsedMs: Date.now() - workStartedAt })
       inbox.setStatus("idle")
       syncStatus("idle")
       await announceIdle()
       const idleEvent: PluginEvent = { type: "session.idle", properties: { sessionID: inbox.info.id } }
       await runEvent(plugins, idleEvent)
       notifyPluginEvent(idleEvent)
-      if (succeeded && !check) await maybeAutoCompact()
+      if ((outcome === "completed" || outcome === "tool_round_limit") && !check) await maybeAutoCompact()
     }
-    return succeeded
+    return outcome === "completed"
   }
 
   type QueuedTurn = { text: string; model?: string; images: ImageAttachment[]; check: boolean }

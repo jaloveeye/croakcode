@@ -195,6 +195,7 @@ C 컴파일러가 없으면 `upstream`의 `bun install`이 `tree-sitter-powershe
 
 ## 문서
 
+- [CroakCode Next 독립 하네스 목표](next/GOAL.md)와 [설계·작업 기록](next/HARNESS.md)
 - 설계: [`docs/superpowers/specs/2026-11-07-croakcode-agent-core-design.md`](docs/superpowers/specs/2026-11-07-croakcode-agent-core-design.md)
 - Phase별 동등성 매트릭스: `docs/superpowers/phase0/`
 - ADR: `docs/superpowers/adr/`

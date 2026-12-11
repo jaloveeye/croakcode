@@ -6,13 +6,14 @@ import { dataDir, dbFile, legacyDbFiles } from "./paths"
 import { createLegacyWriter, legacyMirrorFile, legacySessionFile, type LegacyReplaceReason, type LegacyWriter } from "./legacy_write"
 import type { Call, Message } from "./chat"
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, type ImageAttachment } from "./image"
+import type { TurnOutcome } from "./turn-timing"
 
 export { legacyMirrorFile, legacySessionFile }
 
 const BUSY_TIMEOUT_MS = 5_000
 const LEGACY_TABLES = ["session", "message", "part"] as const
 
-export type SessionStatus = "running" | "busy" | "idle" | "completed" | "error" | "closed"
+export type SessionStatus = "running" | "busy" | "idle" | "closed" | TurnOutcome
 
 function ensureColumn(db: Database, table: string, column: string, ddl: string): void {
   const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
@@ -89,6 +90,7 @@ export function openDb(): Database {
   ensureColumn(db, "sessions", "parent_id", "parent_id TEXT")
   ensureColumn(db, "sessions", "agent", "agent TEXT")
   ensureColumn(db, "sessions", "title", "title TEXT")
+  ensureColumn(db, "sessions", "last_turn_outcome", "last_turn_outcome TEXT")
   // 사용자가 승인 대화상자에서 "프로젝트에서 항상 허용"을 고른 규칙. 프로젝트(cwd)별로만 적용한다.
   db.exec(
     "CREATE TABLE IF NOT EXISTS approval_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, cwd TEXT NOT NULL, permission TEXT NOT NULL, pattern TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(cwd, permission, pattern))",
@@ -364,11 +366,14 @@ export function createStore(cwd = process.cwd()): Store {
 export type HistoryStore = {
   id: string
   persist(body: Message): void
+  /** 여러 메시지를 하나의 트랜잭션으로 저장한다. 커밋 뒤에만 legacy 기록과 seq를 진행한다. */
+  persistBatch(messages: Message[]): void
   /** 자동/수동 세션 제목을 저장한다. */
   setTitle(title: string): void
   /** 이력 전체를 주어진 메시지로 교체한다(/undo·/redo·/compact). */
   replace(messages: Message[], reason?: LegacyReplaceReason): void
-  setStatus(status: SessionStatus): void
+  setStatus(status: SessionStatus, error?: string): void
+  setTurnOutcome(outcome: TurnOutcome): void
   setAgent(agent: string): void
   close(): void
 }
@@ -441,22 +446,36 @@ export function createHistoryStore(
   }
   const insert = db.query("INSERT INTO messages (session_id, seq, body) VALUES (?, ?, ?)")
   const clear = db.query("DELETE FROM messages WHERE session_id = ?")
-  const status = db.query("UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?")
+  const status = db.query("UPDATE sessions SET status = ?, error = ?, updated_at = ? WHERE id = ?")
+  const lastTurn = db.query("UPDATE sessions SET last_turn_outcome = ?, updated_at = ? WHERE id = ?")
   const role = db.query("UPDATE sessions SET agent = ?, updated_at = ? WHERE id = ?")
   const titleUpdate = db.query("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
   const initialTitle = options.title ? cleanTitle(options.title) : ""
   if (initialTitle) titleUpdate.run(initialTitle, now, sessionId)
-  return {
-    id: sessionId,
-    persist(body: Message) {
-      insert.run(sessionId, seq, JSON.stringify(body))
-      seq += 1
+  const persistBatch = (messages: Message[]) => {
+    if (messages.length === 0) return
+    let next = seq
+    db.transaction(() => {
+      for (const body of messages) {
+        insert.run(sessionId, next, JSON.stringify(body))
+        next += 1
+      }
+    })()
+    seq = next
+    for (const body of messages) {
       try {
         writer?.persist(body)
       } catch {
         // legacy 기록 실패가 대화를 막지 않는다.
       }
+    }
+  }
+  return {
+    id: sessionId,
+    persist(body: Message) {
+      persistBatch([body])
     },
+    persistBatch,
     setTitle(title) {
       const next = cleanTitle(title)
       titleUpdate.run(next, Date.now(), sessionId)
@@ -470,7 +489,7 @@ export function createHistoryStore(
       db.transaction(() => {
         clear.run(sessionId)
         for (const [index, body] of messages.entries()) insert.run(sessionId, index, JSON.stringify(body))
-        status.run("running", Date.now(), sessionId)
+        status.run("running", null, Date.now(), sessionId)
       })()
       seq = messages.length
       try {
@@ -479,8 +498,11 @@ export function createHistoryStore(
         // legacy 기록 실패가 대화를 막지 않는다.
       }
     },
-    setStatus(next) {
-      status.run(next, Date.now(), sessionId)
+    setStatus(next, error) {
+      status.run(next, error ?? null, Date.now(), sessionId)
+    },
+    setTurnOutcome(outcome) {
+      lastTurn.run(outcome, Date.now(), sessionId)
     },
     setAgent(next) {
       role.run(next, Date.now(), sessionId)
@@ -515,6 +537,7 @@ export type HistoryMeta = {
   parentId: string | null
   agent: string | null
   source: HistorySource
+  lastTurnOutcome?: TurnOutcome | null
 }
 
 export type LoadedHistory = {
@@ -536,7 +559,7 @@ function listNextHistory(limit: number): HistoryMeta[] {
       .query(
         `SELECT s.id, s.title, s.status, COALESCE(s.cwd, '') AS cwd, s.created_at AS createdAt, s.updated_at AS updatedAt,
                 (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS messages,
-                s.kind AS kind, s.parent_id AS parentId, s.agent AS agent
+                s.kind AS kind, s.parent_id AS parentId, s.agent AS agent, s.last_turn_outcome AS lastTurnOutcome
            FROM sessions s
           WHERE s.kind IN ('session', 'run')
           ORDER BY s.updated_at DESC, s.rowid DESC

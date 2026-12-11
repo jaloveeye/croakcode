@@ -7,6 +7,7 @@ import { PassThrough, Writable } from "node:stream"
 import { dirname, join, resolve } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
 import { completion, type Call, type Message } from "./chat"
+import type { TurnOutcome } from "./turn-timing"
 import { readFileBounded, SafeError, validateFilename } from "./fsafe"
 import {
   createHistoryStore,
@@ -32,7 +33,7 @@ import type { LoadedHistory } from "./store"
 import { formatSize, planUninstall, removeUninstallTargets } from "./uninstall"
 import { check as checkUpdate, install as installUpdate } from "./update"
 import { AGENT_PERMISSIONS, AgentError, createAgentFile, listAgents, resolveAgent } from "./agents"
-import { loadConfig } from "./config"
+import { loadConfig, type ConfigProvenance } from "./config"
 import { DEFAULT_MODEL, listModels, normalizeLevel } from "./models"
 import { createTui, type Status } from "./tui"
 import { loadTuiConfig } from "./tui-config"
@@ -120,12 +121,12 @@ import {
 const USAGE = `사용법: croakcode-next [project] [options]
        croakcode-next <command> [args]
 
-  run [--format text|json] [--agent <역할>] [--model <별칭>] [--variant <수준>]
+  run [--format text|json|final-json|trace-json] [--agent <역할>] [--model <별칭>] [--variant <수준>]
       [--thinking] [--check] [--attach <이미지>] [--file <경로>] [--continue|--session <id>]
       [--fork] [--title <제목>] [--dir <경로>] [--yes] <프롬프트...>
                             비대화형 에이전트를 한 번 실행하거나 세션을 이어간다
     <filename> [prompt]      파일이 실제로 있으면 기존 단일 파일 요약 모드
-    --format text|json       출력 형식 (기본: text)
+    --format <형식>          text(기본)·json(이벤트)·final-json(최종 객체)·trace-json(추적)
     --attach <이미지>        이미지 첨부(여러 번 사용 가능)
     --file <경로>            텍스트·이미지 파일 첨부(여러 번 사용 가능)
     --continue, -c           현재 프로젝트의 마지막 세션 이어가기
@@ -500,8 +501,8 @@ async function commandRun(argv: string[]): Promise<void> {
         "사용법: croakcode-next run [옵션] <프롬프트...>",
         "",
         "  <filename> [prompt]        기존 단일 파일 요약 모드(파일이 실제로 있을 때)",
-        "  --format default|text|json|final-json",
-        "                            출력 형식 (기본: text, json=이벤트, final-json=최종 객체)",
+        "  --format default|text|json|final-json|trace-json",
+        "                            출력 형식 (기본: text, json=이벤트, final-json=최종 객체, trace-json=추적 NDJSON)",
         "  --agent <역할>             에이전트 역할",
         "  --model, -m <별칭>         게이트 모델 별칭",
         "  --variant <수준>           추론 수준 (예: low, high)",
@@ -515,12 +516,14 @@ async function commandRun(argv: string[]): Promise<void> {
         "  --title <제목>             새 세션 제목",
         "  --dir <경로>               실행 디렉터리",
         "  --yes, --allow-shell      허용목록 밖 shell 명령을 비대화형으로 승인",
+        "",
+        "  도구 라운드 한도에 도달하면 정리 답변을 저장하고 종료 코드 1을 반환한다.",
       ].join("\n") + "\n",
     )
     return
   }
 
-  let format: "default" | "text" | "json" | "final-json" = "text"
+  let format: "default" | "text" | "json" | "final-json" | "trace-json" = "text"
   let agent: string | undefined
   let model: string | undefined
   let variant: string | undefined
@@ -544,8 +547,8 @@ async function commandRun(argv: string[]): Promise<void> {
     }
     if (arg === "--format") {
       const value = next("--format")
-      if (value !== "default" && value !== "text" && value !== "json" && value !== "final-json") {
-        fail("usage", "--format 은 default, text, json, final-json 중 하나여야 한다")
+      if (value !== "default" && value !== "text" && value !== "json" && value !== "final-json" && value !== "trace-json") {
+        fail("usage", "--format 은 default, text, json, final-json, trace-json 중 하나여야 한다")
       }
       format = value
     } else if (arg === "--agent") {
@@ -685,7 +688,7 @@ function readRunFiles(attachments: string[], files: string[], cwd: string): {
 async function runAgent(
   prompt: string,
   options: {
-    format: "default" | "text" | "json" | "final-json"
+    format: "default" | "text" | "json" | "final-json" | "trace-json"
     agent?: string
     model?: string
     variant?: string
@@ -729,7 +732,8 @@ async function runAgent(
     : loaded?.cwd && existsSync(loaded.cwd)
       ? loaded.cwd
       : requestedCwd
-  const config = loadConfig(cwd)
+  const provenance: ConfigProvenance = {}
+  const config = loadConfig(cwd, undefined, provenance)
   const agent = resolveAgent(options.agent ?? config.agent, cwd).name
   const model = options.model ?? config.model
   const { images, blocks } = readRunFiles(options.attachments, options.files, cwd)
@@ -747,12 +751,18 @@ async function runAgent(
     agent,
     target ? { title: target.title ?? options.title } : { title: options.title },
   )
-  const emitJson = (type: string, data: Record<string, unknown> = {}): void => {
-    if (options.format !== "json") return
+  const writeJson = (type: string, data: Record<string, unknown> = {}): void => {
     process.stdout.write(`${JSON.stringify({ type, timestamp: Date.now(), sessionID: store.id, ...data })}\n`)
   }
+  const emitJson = (type: string, data: Record<string, unknown> = {}): void => {
+    if (options.format !== "json") return
+    writeJson(type, data)
+  }
+  const emitTrace = (type: string, data: Record<string, unknown> = {}): void => {
+    if (options.format !== "trace-json") return
+    writeJson(type, data)
+  }
   const reportMessage = (message: Message): void => {
-    appended.push(message)
     emitJson("message", { message })
     if (message.role === "assistant") {
       if (typeof message.content === "string" && message.content.trim()) {
@@ -782,6 +792,7 @@ async function runAgent(
     title: target?.title ?? options.title ?? null,
   })
   let lastActivity = ""
+  const runState: { outcome?: TurnOutcome } = {}
   let session: Awaited<ReturnType<typeof startSession>>
   try {
     session = await startSession({
@@ -802,11 +813,19 @@ async function runAgent(
         try {
           store.persist(message)
         } finally {
-          reportMessage(message)
+          appended.push(message)
         }
       },
+      onCheckpoint: (messages) => {
+        store.persistBatch(messages)
+        appended.push(...messages)
+      },
       onTurnActivity: (activity) => {
-        const key = `${activity.activity}:${activity.phase ?? ""}:${activity.phaseDetail ?? ""}`
+        if (activity.turnOutcome) {
+          runState.outcome = activity.turnOutcome
+          store.setTurnOutcome(activity.turnOutcome)
+        }
+        const key = `${activity.activity}:${activity.phase ?? ""}:${activity.phaseDetail ?? ""}:${activity.turnOutcome ?? ""}`
         if (key === lastActivity) return
         lastActivity = key
         emitJson("phase", {
@@ -814,12 +833,31 @@ async function runAgent(
           phase: activity.phase,
           detail: activity.phaseDetail,
           elapsedMs: activity.turnElapsedMs,
+          turnOutcome: activity.turnOutcome,
+        })
+        emitTrace("phase", {
+          phase: activity.phase,
+          elapsedMs: activity.turnElapsedMs,
+          turnOutcome: activity.turnOutcome,
         })
       },
+      onChatTrace: options.format === "trace-json"
+        ? (event) => {
+            const { type, ...data } = event
+            if (type === "turn_config") {
+              emitTrace(type, {
+                ...data,
+                modelSource: options.model !== undefined ? "cli" : provenance.model ?? "default",
+              })
+              return
+            }
+            emitTrace(type, data)
+          }
+        : undefined,
       onReplace: (messages, reason) => {
         store.replace(messages, reason)
         if (reason === undefined) {
-          for (const message of messages.slice(initialHistory.length + appended.length)) reportMessage(message)
+          appended.splice(0, appended.length, ...messages.slice(initialHistory.length))
         }
       },
       onAgent: (name) => store.setAgent(name),
@@ -830,6 +868,7 @@ async function runAgent(
     })
   } catch (error) {
     emitJson("error", { error: (error as Error).message })
+    emitTrace("error", { turnOutcome: runState.outcome ?? "error" })
     store.setStatus("error", (error as Error).message)
     store.close()
     throw error
@@ -839,6 +878,7 @@ async function runAgent(
     await session.handleLine(options.check ? `/check ${finalPrompt}` : finalPrompt)
   } catch (error) {
     emitJson("error", { error: (error as Error).message })
+    emitTrace("error", { turnOutcome: runState.outcome ?? "error" })
     store.setStatus("error", (error as Error).message)
     store.close()
     throw error
@@ -846,22 +886,29 @@ async function runAgent(
     await session.interrupt()
   }
 
+  for (const message of appended) reportMessage(message)
+
   const final =
     [...appended]
       .reverse()
       .find((message) => message.role === "assistant" && typeof message.content === "string" && message.content.trim())
       ?.content ?? ""
-  const failure = !final && captured.join("").includes("오류:") ? captured.join("").trim() : !final ? "run_failed" : ""
-  store.setStatus(failure ? "error" : "completed", failure || null)
+  const outcome = runState.outcome === "completed" && !final ? "error" : runState.outcome ?? "error"
+  const failure = !final
+    ? captured.join("").split("\n").findLast((line) => /^(\(오류\)|오류:)/.test(line)) ?? outcome
+    : undefined
+  store.setStatus(outcome, failure)
   const result = loadHistory(store.id)
   const messages = result?.messages ?? appended
   store.close()
   if (failure) {
-    emitJson("error", { error: failure })
+    emitJson("error", { error: failure, turnOutcome: outcome })
+    emitTrace("error", { turnOutcome: outcome })
     fail("run_failed", failure)
   }
+  if (outcome !== "completed") process.exitCode = 1
 
-  if (options.thinking) {
+  if (options.thinking && options.format !== "trace-json") {
     const thinking = captured
       .join("")
       .split("\n")
@@ -877,13 +924,16 @@ async function runAgent(
   }
 
   const usage = messages.findLast((message) => message.usage !== undefined)?.usage ?? null
-  emitJson("done", { status: result?.status ?? "completed", text: final, usage })
+  emitJson("done", { status: outcome, turnOutcome: outcome, text: final, usage })
+  emitTrace("done", { status: outcome, turnOutcome: outcome, answerPresent: Boolean(final.trim()), usage })
 
+  if (options.format === "trace-json") return
   if (options.format === "final-json") {
     process.stdout.write(
       JSON.stringify({
         sessionID: store.id,
-        status: result?.status ?? "completed",
+        status: outcome,
+        turnOutcome: outcome,
         text: final,
         messages,
       }) + "\n",
@@ -961,6 +1011,8 @@ async function commandSession(argv: string[]): Promise<void> {
       cwd,
       snapshotID: store.id,
       onAppend: (message) => store.persist(message),
+      onCheckpoint: (messages) => store.persistBatch(messages),
+      onTurnOutcome: store.setTurnOutcome,
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
       onTitle: (title) => store.setTitle(title),
@@ -1420,6 +1472,7 @@ function commandSessionList(argv: string[]): void {
           id: row.id,
           title: row.title,
           status: row.status,
+          lastTurnOutcome: row.lastTurnOutcome ?? null,
           updated: row.updatedAt,
           created: row.createdAt,
           messages: row.messages,
@@ -3648,6 +3701,8 @@ type LaunchOptions = {
   /** 파일 스냅샷을 묶을 영속 세션 id(재개 시 기존 id). */
   snapshotID?: string
   onAppend?: (message: Message) => void
+  onCheckpoint?: (messages: Message[]) => void
+  onTurnOutcome?: (outcome: TurnOutcome) => void
   onReplace?: (messages: Message[]) => void
   onAgent?: (name: string) => void
   onTitle?: (title: string) => void
@@ -3705,6 +3760,10 @@ async function launchSessionOnce(options: LaunchOptions): Promise<LaunchOutcome 
     history: options.history,
     snapshotID: options.snapshotID,
     onAppend: options.onAppend,
+    onCheckpoint: options.onCheckpoint,
+    onTurnActivity: (turn: { turnOutcome?: TurnOutcome }) => {
+      if (turn.turnOutcome) options.onTurnOutcome?.(turn.turnOutcome)
+    },
     onReplace: options.onReplace,
     onAgent: options.onAgent,
     onTitle: options.onTitle,
@@ -3816,6 +3875,8 @@ async function launchSession(options: LaunchOptions): Promise<void> {
           snapshotID: fork.id,
           title: fork.title ?? undefined,
           onAppend: (message) => store.persist(message),
+          onCheckpoint: (messages) => store.persistBatch(messages),
+          onTurnOutcome: store.setTurnOutcome,
           onReplace: (messages) => store.replace(messages),
           onAgent: (next) => store.setAgent(next),
           onTitle: (title) => store.setTitle(title),
@@ -3848,6 +3909,8 @@ async function launchSession(options: LaunchOptions): Promise<void> {
           history: history.messages.filter((message) => message.role !== "system"),
           snapshotID: history.id,
           onAppend: (message) => store.persist(message),
+          onCheckpoint: (messages) => store.persistBatch(messages),
+          onTurnOutcome: store.setTurnOutcome,
           onReplace: (messages) => store.replace(messages),
           onAgent: (next) => store.setAgent(next),
           onTitle: (title) => store.setTitle(title),
@@ -3874,6 +3937,8 @@ async function launchSession(options: LaunchOptions): Promise<void> {
         history: undefined,
         snapshotID: store.id,
         onAppend: (message) => store.persist(message),
+        onCheckpoint: (messages) => store.persistBatch(messages),
+        onTurnOutcome: store.setTurnOutcome,
         onReplace: (messages) => store.replace(messages),
         onAgent: (next) => store.setAgent(next),
         onTitle: (title) => store.setTitle(title),
@@ -4079,6 +4144,8 @@ async function commandResume(argv: string[]): Promise<void> {
       history,
       snapshotID: target.id,
       onAppend: (message) => store.persist(message),
+      onCheckpoint: (messages) => store.persistBatch(messages),
+      onTurnOutcome: store.setTurnOutcome,
       onReplace: (messages) => store.replace(messages),
       onAgent: (next) => store.setAgent(next),
       onTitle: (title) => store.setTitle(title),

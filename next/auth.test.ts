@@ -179,12 +179,26 @@ describe("auth session", () => {
   })
 
   test("unreachable refresh keeps a still-valid access token, then gives up at expiry", async () => {
-    start(() => json({}))
-    process.env.CROAK_AUTH_URL = "http://127.0.0.1:1"
-    writeSession({ access_token: "access-1", access_expires_at: iso(5 * 60 * 1000) })
-    expect(await auth.accessToken()).toBe("access-1")
-    writeSession({ access_token: "access-1", access_expires_at: iso(-1000) })
-    expect(await auth.accessToken()).toBeNull()
+    const listener = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.terminate()
+        },
+        data() {},
+      },
+    })
+    try {
+      baseUrl = `http://127.0.0.1:${listener.port}`
+      process.env.CROAK_AUTH_URL = baseUrl
+      writeSession({ access_token: "access-1", access_expires_at: iso(5 * 60 * 1000) })
+      expect(await auth.accessToken()).toBe("access-1")
+      writeSession({ access_token: "access-1", access_expires_at: iso(-1000) })
+      expect(await auth.accessToken()).toBeNull()
+    } finally {
+      listener.stop(true)
+    }
   })
 
   test("logout clears locally and tells the server", async () => {

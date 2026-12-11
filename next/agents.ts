@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { basename, extname, join, resolve } from "node:path"
-import { legacyConfigDir, loadConfig } from "./config"
+import { legacyConfigDir, loadConfig, parseAgentToolRounds } from "./config"
 import { dataDir } from "./paths"
 
 export type AgentMode = "primary" | "all" | "subagent"
@@ -24,6 +24,8 @@ export type AgentDefinition = {
   /** 사용자 승인이 필요한 도구. `next/`에서는 게이트 permit이 승인 역할을 한다. */
   ask: string[]
   prompt: string
+  /** 도구 라운드 상한(1~200). 생략하면 실행 경로의 기본값을 쓴다. */
+  maxToolRounds?: number
 }
 
 export const MAX_DELEGATION_DEPTH = 3
@@ -347,6 +349,10 @@ function parseAgentFile(path: string): AgentDefinition | null {
     for (const tool of expanded.deny) deny.add(tool)
     const ask = new Set(listValue(meta.ask) ?? [])
     for (const tool of expanded.ask) ask.add(tool)
+    const rounds = meta.maxToolRounds
+    const maxToolRounds = rounds !== undefined && /^\d+$/.test(rounds.trim())
+      ? parseAgentToolRounds(Number(rounds.trim()))
+      : undefined
     return {
       name,
       description,
@@ -354,6 +360,7 @@ function parseAgentFile(path: string): AgentDefinition | null {
       deny: [...deny],
       ask: [...ask],
       prompt: prompt || description,
+      ...(maxToolRounds !== undefined ? { maxToolRounds } : {}),
     }
   } catch {
     return null
@@ -385,7 +392,12 @@ export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefiniti
       for (const file of markdownFiles(join(root, dir))) {
         if (found.size >= MAX_CUSTOM_AGENTS) return [...found.values()]
         const agent = parseAgentFile(file)
-        if (agent) found.set(agent.name, agent)
+        if (!agent) continue
+        const previous = found.get(agent.name)
+        if (previous?.maxToolRounds !== undefined && agent.maxToolRounds === undefined) {
+          agent.maxToolRounds = previous.maxToolRounds
+        }
+        found.set(agent.name, agent)
       }
     }
   }
@@ -397,6 +409,8 @@ export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefiniti
     const mode: AgentMode =
       modeValue === "primary" || modeValue === "subagent" || modeValue === "all" ? modeValue : "all"
     const description = (spec.description ?? "").trim() || `${name} 에이전트`
+    const previous = found.get(name)
+    const maxToolRounds = spec.maxToolRounds ?? previous?.maxToolRounds
     found.set(name, {
       name,
       description,
@@ -404,6 +418,7 @@ export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefiniti
       deny: tools ? KNOWN_AGENT_TOOLS.filter((tool) => !tools.includes(tool)) : (spec.deny ?? []),
       ask: spec.ask ?? [],
       prompt: (spec.prompt ?? "").trim() || description,
+      ...(maxToolRounds !== undefined ? { maxToolRounds } : {}),
     })
   }
   return [...found.values()]

@@ -2716,6 +2716,16 @@ describe("tui P0 orientation", () => {
     await sleep(30)
     expect(open.frame()).toContain("0:01.800s · ○ 완료")
     expect(open.frame()).not.toContain("도구 실행 중")
+
+    for (const [turnOutcome, label] of [
+      ["tool_round_limit", "도구 한도"], ["cancelled", "취소됨"], ["timeout", "시간 초과"], ["error", "오류"],
+    ] as const) {
+      open.tui.setStatus({ activity: "busy", phase: "requesting", turnStartedAt: Date.now() })
+      open.tui.setStatus({ activity: "idle", turnElapsedMs: 1800, turnOutcome })
+      await sleep(30)
+      expect(open.frame()).toContain(`0:01.800s · ○ ${label}`)
+      expect(open.frame()).not.toContain("○ 완료")
+    }
   })
 
   test("홈에서 휠과 Page Up을 반복해도 새 메시지나 스크롤 위치를 표시하지 않는다", async () => {

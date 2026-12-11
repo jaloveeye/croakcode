@@ -1,6 +1,8 @@
 // next/ 서버의 HTTP API를 OpenAPI 3.1 문서로 만든다.
 // 업스트림 `generate` 명령처럼 SDK 생성기가 읽을 수 있는 최소 계약을 제공한다.
 
+import { TURN_OUTCOMES } from "./turn-timing"
+
 export type OpenApiDocument = {
   openapi: string
   info: { title: string; version: string; description?: string }
@@ -116,7 +118,17 @@ const SCHEMAS: Record<string, unknown> = {
   SessionList: { type: "array", items: { $ref: "#/components/schemas/Session" } },
   SessionCreate: { type: "object", properties: { title: { type: "string" }, agent: { type: "string" }, directory: { type: "string" } }, additionalProperties: true },
   SessionFork: { type: "object", properties: { messageID: { type: "string" } }, additionalProperties: true },
-  SessionStatus: { type: "object", additionalProperties: { type: "object", properties: { type: { type: "string", enum: ["idle", "busy", "error"] }, error: { type: "string" } } } },
+  SessionStatus: {
+    type: "object",
+    additionalProperties: {
+      type: "object",
+      properties: {
+        type: { type: "string", enum: ["idle", "busy", "error"] },
+        turnOutcome: { type: "string", enum: TURN_OUTCOMES },
+        error: { type: "string" },
+      },
+    },
+  },
   Message: { type: "object", properties: { info: { type: "object", additionalProperties: true }, parts: { type: "array", items: { type: "object", additionalProperties: true } } }, additionalProperties: true },
   MessageList: { type: "array", items: { $ref: "#/components/schemas/Message" } },
   Prompt: { type: "object", properties: { prompt: { oneOf: [{ type: "string" }, { type: "object", additionalProperties: true }] }, agent: { type: "string" }, model: { type: "string" } }, additionalProperties: true },

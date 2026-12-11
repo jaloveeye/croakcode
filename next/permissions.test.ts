@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   evaluatePermission,
+  isToolAlwaysDenied,
   permissionPattern,
   permissionRules,
   wildcardMatch,
@@ -49,5 +50,39 @@ describe("permission rules", () => {
   test("설정이 없으면 null 로 기존 에이전트 규칙을 덮지 않는다", () => {
     expect(evaluatePermission([], "read", { filePath: "a.txt" })).toBeNull()
     expect(evaluatePermission(permissionRules(undefined), "write", {})).toBeNull()
+  })
+})
+
+describe("isToolAlwaysDenied", () => {
+  test("shell 은 bash 별칭 규칙도 본다", () => {
+    expect(isToolAlwaysDenied(permissionRules({ bash: "deny" }), "shell")).toBe(true)
+    expect(isToolAlwaysDenied(permissionRules({ shell: "deny" }), "shell")).toBe(true)
+    expect(isToolAlwaysDenied(permissionRules({ bash: "ask" }), "shell")).toBe(false)
+  })
+
+  test("apply_patch 는 edit 별칭 규칙도 본다", () => {
+    expect(isToolAlwaysDenied(permissionRules({ edit: "deny" }), "apply_patch")).toBe(true)
+    expect(isToolAlwaysDenied(permissionRules({ apply_patch: "deny" }), "apply_patch")).toBe(true)
+    expect(isToolAlwaysDenied(permissionRules({ edit: "allow" }), "apply_patch")).toBe(false)
+  })
+
+  test("뒤에 나온 와일드카드가 이긴다", () => {
+    const rules = permissionRules({ edit: { "*.md": "allow", "*": "deny" } })
+    expect(isToolAlwaysDenied(rules, "edit")).toBe(true)
+  })
+
+  test("와일드카드 뒤의 allow 는 예외 가능성으로 false", () => {
+    const rules = permissionRules({ edit: { "*": "deny", "*.md": "allow" } })
+    expect(isToolAlwaysDenied(rules, "edit")).toBe(false)
+  })
+
+  test("좁은 deny 는 전체 거부를 숨기지 않는다", () => {
+    const rules = permissionRules({ edit: { "secret/*": "deny" } })
+    expect(isToolAlwaysDenied(rules, "edit")).toBe(false)
+  })
+
+  test("무조건 패턴이 아닌 deny 는 와일드카드로 보지 않는다", () => {
+    const rules = permissionRules({ edit: { "**": "deny" } })
+    expect(isToolAlwaysDenied(rules, "edit")).toBe(false)
   })
 })

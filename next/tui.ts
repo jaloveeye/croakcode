@@ -1,4 +1,4 @@
-import { formatElapsed, type TurnPhase } from "./turn-timing"
+import { formatElapsed, type TurnOutcome, type TurnPhase } from "./turn-timing"
 import { spawn, spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -124,6 +124,7 @@ export type Status = {
   phaseDetail?: string
   turnStartedAt?: number
   turnElapsedMs?: number
+  turnOutcome?: TurnOutcome
   peers: number
   todos?: { done: number; total: number }
   todoItems?: Array<{ status: string; content: string }>
@@ -900,6 +901,13 @@ export function createTui(
   const activityText = (compact = false) => {
     const s = state.status
     if (s.activity !== "busy") {
+      switch (s.turnOutcome) {
+        case "tool_round_limit": return L("○ 도구 한도", "○ tool limit")
+        case "cancelled": return L("○ 취소됨", "○ cancelled")
+        case "timeout": return L("○ 시간 초과", "○ timed out")
+        case "error": return L("○ 오류", "○ error")
+        case "completed": return L("○ 완료", "○ done")
+      }
       return state.lastTurnMs === null ? L("○ 대기", "○ idle") : L("○ 완료", "○ done")
     }
     const phase = s.phase ?? "requesting"
@@ -3473,6 +3481,7 @@ export function createTui(
         state.lastTurnMs = null
         state.busyStartedAt = 0
         state.preview = null
+        state.status.turnOutcome = undefined
       }
       const keys = (Object.keys(patch) as Array<keyof Status>).filter((key) => state.status[key] !== patch[key])
       if (keys.length === 0) return
@@ -3482,7 +3491,10 @@ export function createTui(
       }
       Object.assign(state.status, patch)
       if (patch.turnElapsedMs !== undefined) state.lastTurnMs = patch.turnElapsedMs
-      if (patch.activity === "busy" && patch.turnStartedAt !== undefined) state.busyStartedAt = patch.turnStartedAt
+      if (patch.activity === "busy" && patch.turnStartedAt !== undefined) {
+        state.busyStartedAt = patch.turnStartedAt
+        if (patch.phase === "requesting") state.status.turnOutcome = undefined
+      }
       if (patch.activity === "busy" && !wasBusy) {
         state.busyStartedAt = patch.turnStartedAt ?? Date.now()
         state.home = false
@@ -3494,7 +3506,7 @@ export function createTui(
         state.preview = null
       }
       // 단계나 시간만 바뀌면 메타와 진행 줄을 갱신한다. 활동 전환이나 사이드바 변경은 레이아웃을 갱신한다.
-      const footerKeys = new Set(["name", "activity", "phase", "phaseDetail", "turnStartedAt", "turnElapsedMs", "peers", "inbound", "todos", "cwd", "model", "reasoning", "defaultReasoning"])
+      const footerKeys = new Set(["name", "activity", "phase", "phaseDetail", "turnStartedAt", "turnElapsedMs", "turnOutcome", "peers", "inbound", "todos", "cwd", "model", "reasoning", "defaultReasoning"])
       schedule({ statusOnly: !sessionChanged && wasBusy === (state.status.activity === "busy") && keys.length > 0 && keys.every((key) => footerKeys.has(key)) })
     },
     setTurnPreview(preview) {
