@@ -85,8 +85,8 @@ def project_config(experiment=None):
     return json.dumps(config)
 
 
-def setup(project, experiment=None):
-    for name, content in SOURCE.items():
+def setup(project, experiment=None, source=SOURCE):
+    for name, content in source.items():
         (project / name).write_text(content)
     (project / "opencode.json").write_text(project_config(experiment))
     agent = project / ".opencode" / "agent" / "repeat-eval.md"
@@ -117,7 +117,8 @@ def run_pair(args, kind, number, provider, experiment=None):
     out = args.output / label
     project = out / "project"
     project.mkdir(parents=True)
-    setup(project, experiment)
+    source = getattr(args, "source", SOURCE)
+    setup(project, experiment, source)
     env = os.environ.copy()
     for name in ("data", "run", "state", "config", "cache"):
         (out / name).mkdir(mode=0o700)
@@ -156,7 +157,7 @@ def run_pair(args, kind, number, provider, experiment=None):
         proc = subprocess.Popen(tool, cwd=project, env=env, stdout=stdout, stderr=stderr, start_new_session=True)
         while proc.poll() is None:
             elapsed = time.monotonic() - start
-            for name, content in SOURCE.items():
+            for name, content in source.items():
                 if first_change is None and (not (project / name).is_file() or (project / name).read_text(errors="replace") != content):
                     first_change = {"seconds": round(elapsed, 2), "file": name}
             if elapsed >= deadline:

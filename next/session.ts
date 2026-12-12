@@ -3699,6 +3699,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         },
         {
           doomLoop,
+          phaseHints: !check && process.env.CROAKCODE_PHASE_HINTS === "1",
+          progressBudgetMs: check ? undefined : Number(process.env.CROAKCODE_TURN_BUDGET_MS),
           compactionPending: !check && autoCompactNeeded(),
           allowContextSummary: autoCompact,
           deferToolDefinitions: !check && config.experimental?.deferredTools === true,

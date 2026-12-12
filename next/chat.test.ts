@@ -936,3 +936,162 @@ test.each([
   expect(turn.messages.filter((m) => m.role === "tool")).toHaveLength(paths.length)
   expect(JSON.stringify(turn.messages)).not.toContain("[croakcode 반복 탐색 안내]")
 })
+
+test.each(["length", "stop"])("빈 응답 뒤 재시도는 출력 한도일 때만 분할을 안내한다: %s", async (reason) => {
+  const bodies: string[] = []
+  let reads = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, body: unknown) {
+      bodies.push(JSON.stringify(body))
+      if (bodies.length === 1) return sseResponse([{ tool: true, filePath: "a" }, { finish: "tool_calls" }])
+      if (bodies.length === 2) return sseResponse([{ finish: reason }])
+      if (bodies.length === 3) return sseResponse([{ tool: true, filePath: "b" }, { finish: "tool_calls" }])
+      return sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "inspect" }],
+    [{ type: "function", function: { name: "read" } }], async () => { reads++; return reads === 1 ? "prior evidence" + "x".repeat(6000) : "y".repeat(6000) }, 8)
+  expect(bodies).toHaveLength(4)
+  expect(bodies[3]!.includes("x".repeat(6000))).toBe(reason !== "length")
+  expect(bodies[3]).toContain("y".repeat(6000))
+  expect(bodies[2]).toContain("prior evidence")
+  expect(bodies[1]).toContain("x".repeat(6000))
+  expect(bodies[2]!.includes("x".repeat(6000))).toBe(reason !== "length")
+  expect(JSON.stringify(result.messages)).toContain("x".repeat(6000))
+  expect(bodies[2]!.includes("[croakcode 출력 한도 안내]")).toBe(reason === "length")
+  expect(JSON.stringify(result.messages)).not.toContain("[croakcode 출력 한도 안내]")
+  expect(reads).toBe(2)
+})
+
+test("출력 한도로 빈 응답이 반복되면 한 번만 재시도하고 오류로 끝낸다", async () => {
+  let requests = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      requests++
+      return sseResponse([{ finish: "length" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "test" }], [], async () => "", 8)
+  expect(requests).toBe(2)
+  expect(result.outcome).toBe("error")
+})
+
+function batchResponse(names: string[], paths?: string[]) {
+  const tool_calls = names.map((name, index) => ({
+    index, id: "batch_" + index, type: "function",
+    function: { name, arguments: JSON.stringify({ index, filePath: paths?.[index] }) },
+  }))
+  const packet = { choices: [{ index: 0, delta: { tool_calls }, finish_reason: "tool_calls" }] }
+  return new Response("data: " + JSON.stringify(packet) + "\n\ndata: [DONE]\n\n", {
+    headers: { "content-type": "text/event-stream" },
+  })
+}
+
+test.each([
+  { names: ["read", "read", "read", "read"], output: "file", hint: "탐색 안내" },
+  { names: ["edit", "shell"], output: "exit=0\nOK", hint: "검증 안내" },
+  { names: ["write", "shell"], output: "exit=1\nfailed", hint: "" },
+  { names: ["shell", "edit"], output: "exit=0\nOK", hint: "" },
+])("한 배치 진행 신호: $names / $output", async ({ names, output, hint }) => {
+  const requests: string[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      requests.push(JSON.stringify(raw))
+      return requests.length === 1 ? batchResponse(names) : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
+    ["read", "write", "edit", "shell"].map(name => ({ type: "function", function: { name } })),
+    async call => call.function.name === "shell" ? output : "file", 20)
+  expect(requests[1]?.includes("[croakcode 탐색 안내]")).toBe(hint === "탐색 안내")
+  expect(requests[1]?.includes("[croakcode 검증 안내]")).toBe(hint === "검증 안내")
+  if (hint === "탐색 안내") expect(requests[1]).toContain("작은 수정")
+  if (hint === "검증 안내") expect(requests[1]).toContain("검증되지 않은")
+  expect(JSON.stringify(result.messages)).not.toContain("[croakcode")
+  expect(result.outcome).toBe("completed")
+})
+
+test("시간 예산 소진 뒤 추가 호출 없이 마지막 도구 결과와 미완료 상태를 보존한다", async () => {
+  const requests: unknown[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      requests.push(raw)
+      return requests.length === 1 ? batchResponse(["read"]) : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "inspect" }],
+    [{ type: "function", function: { name: "read" } }], async () => { await Bun.sleep(10); return "evidence" },
+    20, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { progressBudgetMs: 1 })
+  expect(requests).toHaveLength(1)
+  expect(result.outcome).toBe("timeout")
+  expect(result.messages.at(-2)?.content).toBe("evidence")
+  expect(result.messages.at(-1)?.content).toContain("시간 예산")
+})
+
+test.each(["edit", "write", "failed"])("수정 전 같은 파일의 큰 읽기만 요청에서 줄인다: %s", async mode => {
+  const requests: string[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      requests.push(JSON.stringify(raw))
+      return requests.length === 1
+        ? batchResponse(["read", "read", mode === "write" ? "write" : "edit", "read"], ["a", "b", "a", "a"])
+        : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
+    ["read", "edit", "write"].map(name => ({ type: "function", function: { name } })),
+    async call => call.function.name === "read" ? call.id.repeat(900) : mode === "failed" ? "오류: failed" : "ok", 20)
+  expect(requests[1]!.includes("batch_0".repeat(900))).toBe(mode === "failed")
+  expect(requests[1]).toContain("batch_1".repeat(900))
+  expect(requests[1]).toContain("batch_3".repeat(900))
+  expect(JSON.stringify(turn.messages)).toContain("batch_0".repeat(900))
+})
+
+test.each(["progress", "failed", "consecutive", "unbudgeted"])("예산 내 출력 한도 추가 복구: %s", async mode => {
+  let requests = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      requests++
+      if (requests === 2 && mode !== "consecutive") return batchResponse(["read"])
+      return sseResponse([{ finish: "length" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "inspect" }],
+    [{ type: "function", function: { name: "read" } }], async () => mode === "failed" ? "오류: denied" : "evidence",
+    20, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { progressBudgetMs: mode === "unbudgeted" ? undefined : 180000 })
+  expect(requests).toBe(mode === "progress" ? 4 : mode === "consecutive" ? 2 : 3)
+  expect(result.outcome).toBe("error")
+})
+
+test.each([true, false])("단계 안내 %s: 동일한 큰 읽기만 중복 제거한다", async phaseHints => {
+  const requests: string[] = []
+  const steps = ["read", "read", "shell", "edit", "shell", "edit", "shell"]
+  const evidence = "file data".repeat(600)
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const step = steps[requests.length]
+      requests.push(JSON.stringify(raw))
+      return step ? batchResponse([step], ["a"]) : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
+    ["read", "edit", "shell"].map(name => ({ type: "function", function: { name } })),
+    async call => call.function.name === "read" ? evidence : call.function.name === "edit" ? "ok"
+      : requests.length === 7 ? "exit=0\nOK" : "exit=1\nfailed", 20,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, phaseHints ? { phaseHints } : {})
+  expect(requests[2]!.split(evidence)).toHaveLength(2)
+  expect(requests[3]!.includes("분석 요청")).toBe(phaseHints)
+  expect(requests[4]!.includes("수정 후")).toBe(phaseHints)
+  expect(requests[5]!.includes("수정 후 명령 실패")).toBe(phaseHints)
+  expect(requests[7]).toContain("검증 안내")
+  expect(JSON.stringify(turn.messages).split(evidence)).toHaveLength(3)
+  expect(JSON.stringify(turn.messages)).not.toContain("[croakcode")
+})

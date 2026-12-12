@@ -112,6 +112,7 @@ function textEvents(text: string): unknown[] {
 
 type Mode =
   | "toolSequence"
+  | "slowRead"
   | "success"
   | "repairRead"
   | "permit503"
@@ -253,6 +254,7 @@ function startServer(mode: Mode): void {
           if (scenario === "applyPatchEscape") {
             return sse(toolCallEvents(id, "apply_patch", { patchText: ESCAPE_PATCH_TEXT }))
           }
+          if (mode === "slowRead") await Bun.sleep(350)
           return sse(toolCallEvents(id, "read", { filePath: "README.md" }))
         }
         const tool = messages.find((m) => m.role === "tool") as Record<string, unknown>
@@ -1801,6 +1803,32 @@ exit 1
       expect(result.stdout).toContain("fixture-ready")
       expect(readFileSync(join(workspace, "README.md"), "utf8")).toBe("# Verified summary\n")
       expect(lastPermit.tool).toBe("shell")
+    } finally {
+      stopServer()
+    }
+  })
+
+  test("시간 예산 만료 후 세션을 재개하면 완료된 읽기를 반복하지 않는다", async () => {
+    startServer("slowRead")
+    try {
+      const workspace = makeWorkspace()
+      const first = await runCli(workspace, ["run", "--title", "fixture", "README.md"], {
+        env: { CROAKCODE_TURN_BUDGET_MS: "200" },
+      })
+      expect(first.code).toBe(1)
+      expect(first.stdout + first.stderr).toContain("시간 예산")
+      expect(lastPermit.calls).toBe(1)
+      const db = openSessions(workspace)
+      let id: string
+      try {
+        id = (db.query("SELECT id FROM sessions").get() as { id: string }).id
+      } finally {
+        db.close()
+      }
+      const resumed = await runCli(workspace, ["run", "--session", id, "이어서 진행"])
+      expect(resumed.code).toBe(0)
+      expect(resumed.stdout).toContain(KOREAN_REPLY)
+      expect(lastPermit.calls).toBe(1)
     } finally {
       stopServer()
     }

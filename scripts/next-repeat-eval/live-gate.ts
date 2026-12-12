@@ -3,7 +3,7 @@ import type { Gate } from "../../next/gate"
 import { base, model } from "./live-model"
 
 // Synthetic permissions only. Model responses always come from the selected local endpoint.
-export function liveGate(allowed: string[], onRequest: (messages: { role: string; content: unknown }[]) => void): Gate {
+export function liveGate(allowed: string[], onRequest: (messages: { role: string; content: unknown }[]) => void, maxTokens = 1536): Gate {
   const keys = generateKeyPairSync("ed25519")
   const endpoint = new URL(base.href.replace(/\/$/, "") + "/chat/completions")
   return {
@@ -22,7 +22,7 @@ export function liveGate(allowed: string[], onRequest: (messages: { role: string
       return fetch(endpoint, {
         method: "POST", redirect: "error", signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, model, max_tokens: 1536, temperature: 0 }),
+        body: JSON.stringify({ ...body, model, max_tokens: maxTokens, temperature: 0 }),
       })
     },
   }

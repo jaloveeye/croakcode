@@ -10,10 +10,14 @@ from threading import Lock, Thread
 from types import SimpleNamespace
 
 from judge import TARGETS, check_scope
-from run import run_pair, PROMPT
+from run import run_pair, PROMPT, SOURCE
+import parser_task
 from summarize import read_events, next_session, dsh_session, opencode_session
 
-client, public_key = sys.argv[1:]
+client, public_key, scenario, limit, budget_ms = sys.argv[1:]
+parser = scenario == "parser"
+source = parser_task.source() if parser else SOURCE
+targets = parser_task.TARGETS if parser else TARGETS
 lock = Lock()
 channel = os.fdopen(os.dup(0))
 os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
@@ -40,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"models": [{"id": "croak", "display": "fixture",
             "levels": ["none", "low"], "default": "none",
-            "limits": {"context": 65536, "output": 1536}}]}).encode())
+            "limits": {"context": 65536, "output": int(limit)}}]}).encode())
 
     def do_POST(self):
         if not self.authenticated():
@@ -68,6 +72,8 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{server.server_port}"
     os.environ.update(HOME=tmp, CROAK_CONFIG_DIR=tmp, CROAK_AUTH_URL=url, LITELLM_BASE_URL=url,
                       FIXTURE_API_KEY="dummy", OPENCODE_DISABLE_AUTOUPDATE="true")
+    if client == "next":
+        os.environ["CROAKCODE_TURN_BUDGET_MS"] = budget_ms
     expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     (root / "session.json").write_text(json.dumps({
         "access_token": "dummy", "auth_url": url, "user": {"username": "fixture"},
@@ -75,7 +81,7 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         "execution_permits": {"required": True, "public_key": public_key, "url": url + "/v1/execution-permits"},
     }))
     route = {"api": "openai-completions", "apiKeyEnv": "FIXTURE_API_KEY", "baseURL": url + "/v1",
-             "models": [{"id": "croak", "contextWindow": 65536, "maxTokens": 1536}]}
+             "models": [{"id": "croak", "contextWindow": 65536, "maxTokens": int(limit)}]}
     patch = root / "route.patch.json"
     patch.write_text(json.dumps([
         {"id": "llm-pi-ai", "config": {"providers": {"fixture": route}}},
@@ -84,10 +90,10 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     provider = json.dumps({"provider": {"fixture": {"npm": "@ai-sdk/openai-compatible",
         "options": {"apiKey": "dummy", "baseURL": url + "/v1"}, "models": {"croak": {}}}},
         "enabled_providers": ["fixture"]})
-    args = SimpleNamespace(output=root, experiments=False, scenario="multi-file", timeout=180,
+    args = SimpleNamespace(output=root, experiments=False, scenario=scenario, source=source, timeout=180,
                            dsh="dsh", dsh_tmpdir="/native", dsh_key_env="FIXTURE_API_KEY", dsh_patch=patch,
                            opencode="opencode", opencode_model="fixture/croak",
-                           next="/eval/croakcode", prompt=PROMPT)
+                           next="/eval/croakcode", prompt=parser_task.PROMPT if parser else PROMPT)
     sys.stdout = sys.stderr
     run_pair(args, client, 1, provider)
     server.shutdown()
@@ -97,11 +103,13 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     metrics = {"next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
     if client == "opencode" and not metrics["outcome"]:
         print("OpenCode DB:", [p.name for p in out.rglob("*.db")], file=sys.stderr)
-    scope, changed, extras = check_scope(project, None)
-    files = {name: (project/name).read_text() for name in TARGETS
+    scope, changed, extras = check_scope(project, None, source, targets)
+    files = {name: (project/name).read_text() for name in targets
              if (project/name).is_file() and not (project/name).is_symlink() and (project/name).stat().st_size <= 65536}
     report = json.loads((out / "run.json").read_text())
     report.update({k: metrics[k] for k in ("outcome", "answer", "tools", "tool_errors", "test_runs")})
+    report["errors"] = [str(e.get("error") or e.get("reason"))[:160] for e in events
+                        if e.get("type") in ("error", "model_error")][-3:]
     report.update(scope=scope, changed=changed, extras=extras,
                   sandbox_error=any("no sandbox backend is usable" in str(e.get("result")) for e in events))
     if report["exit"]:

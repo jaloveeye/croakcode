@@ -78,14 +78,14 @@ def read_file(path):
         return None
 
 
-def check_scope(checkout, experiment):
-    allowed = {**ALLOWED, "opencode.json": project_config(experiment)}
-    contents = {name: read_file(checkout / name) for name in ALLOWED}
+def check_scope(checkout, experiment, source=SOURCE, targets=TARGETS):
+    allowed = {**source, ".opencode/agent/repeat-eval.md": ROLE, "opencode.json": project_config(experiment)}
+    contents = {name: read_file(checkout / name) for name in allowed}
     config = contents["opencode.json"]
     if config and config.startswith(OPENCODE_SCHEMA_PREFIX):
         contents["opencode.json"] = "{" + config.removeprefix(OPENCODE_SCHEMA_PREFIX)
-    changed = sorted(name for name in TARGETS if contents[name] not in (None, SOURCE[name]))
-    protected = all(contents[name] == allowed[name] for name in allowed.keys() - TARGETS)
+    changed = sorted(name for name in targets if contents[name] not in (None, source[name]))
+    protected = all(contents[name] == allowed[name] for name in allowed.keys() - set(targets))
     extras = []
     for path in checkout.rglob("*"):
         if path.is_dir() and not path.is_symlink():
@@ -93,11 +93,23 @@ def check_scope(checkout, experiment):
         relative = path.relative_to(checkout).as_posix()
         if relative == ".opencode/.gitignore" and read_file(path) == OPENCODE_GITIGNORE:
             continue
-        if relative not in ALLOWED and not (
+        if relative not in allowed and not (
             path.parent.name == "__pycache__" and path.suffix == ".pyc" and not path.is_symlink()
         ):
             extras.append(relative)
-    return bool(len(changed) == len(TARGETS) and protected and not extras), changed, bool(extras)
+    return bool(len(changed) == len(targets) and protected and not extras), changed, bool(extras)
+
+
+def parse_tests(output):
+    """Pair only the last unittest summary with its next nonblank status line."""
+    count, ok, waiting = None, False, False
+    for line in output.splitlines():
+        match = re.fullmatch(r"Ran (\d+) tests?(?: in [0-9.]+s)?", line.strip())
+        if match:
+            count, ok, waiting = int(match[1]), False, True
+        elif waiting and line.strip():
+            ok, waiting = line.strip() == "OK", False
+    return count, ok
 
 
 def evaluate_checkout(checkout, experiment=None):
@@ -110,9 +122,8 @@ def evaluate_checkout(checkout, experiment=None):
     cli = runnable and check_cli(checkout)
     tests_run = run_python(checkout, "-m", "unittest", "-q") if runnable else None
     tests_output = tests_run.stderr + tests_run.stdout if tests_run is not None else ""
-    match = re.search(r"Ran (\d+) tests?", tests_output)
-    test_count = int(match.group(1)) if match else None
-    tests = tests_run is not None and tests_run.returncode == 0 and (test_count or 0) >= 4
+    test_count, ok = parse_tests(tests_output)
+    tests = bool(tests_run and tests_run.returncode == 0 and ok and (test_count or 0) >= 4)
     return {
         "api": api, "cli": cli, "tests": tests, "test_count": test_count, "changed": changed,
         "scope": scope, "docs": docs, "passed": all((api, cli, tests, docs, scope)),

@@ -10,13 +10,21 @@ from run import setup
 
 with TemporaryDirectory() as directory:
     project = Path(directory)
-    setup(project)
+    parser = sys.argv[1] == "parser"
+    if parser:
+        import parser_task
+        import parser_grade
+        setup(project, source=parser_task.source())
+    else:
+        setup(project)
     files = json.load(sys.stdin)
-    if set(files) != TARGETS:
-        raise ValueError("Expected exactly the four task files")
+    if set(files) != (set(parser_task.TARGETS) if parser else TARGETS):
+        raise ValueError("Unexpected task file set")
     for name, text in files.items():
         (project / name).write_text(text)
-    if sys.argv[1] == "judge":
+    if parser:
+        print(json.dumps(parser_grade.evaluate(project)))
+    elif sys.argv[1] == "judge":
         print(json.dumps(evaluate_checkout(project)))
     elif sys.argv[1] == "tests":
         result = subprocess.run(["python3", "-m", "unittest", "-q"], cwd=project, timeout=12,

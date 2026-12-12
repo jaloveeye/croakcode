@@ -8,14 +8,49 @@ import { check } from "./isolated-check"
 import { createHash } from "node:crypto"
 import { canonicalJson } from "../../next/gate"
 
-const [client, binary] = Bun.argv.slice(2)
+const parser = Bun.argv.includes("--parser")
+const maxTokens = Number(process.env.CROAK_EVAL_MAX_TOKENS ?? 1536)
+if (![1536, 4096].includes(maxTokens)) throw new Error("Expected 1536 or 4096 for CROAK_EVAL_MAX_TOKENS")
+const [client, binary] = Bun.argv.slice(2).filter(arg => arg !== "--parser")
 if (!client || !["opencode", "dsh", "next"].includes(client) || (client === "next" && !binary))
-  throw new Error("Usage: live-cli.ts opencode|dsh|next [linux-binary]")
+  throw new Error("Usage: live-cli.ts opencode|dsh|next [linux-binary] [--parser]")
+const thinking = process.env.CROAK_EVAL_THINKING ?? "default"
+if (!["default", "on", "off", "review"].includes(thinking)) throw new Error("Expected default, on, off or review for CROAK_EVAL_THINKING")
+if (thinking === "review" && client !== "next") throw new Error("review requires Next verification hints")
+let reviewUsed = false
+const requestLimit = Number(process.env.CROAK_EVAL_REQUEST_LIMIT ?? 32)
+if (!Number.isInteger(requestLimit) || requestLimit < 1 || requestLimit > 32) throw new Error("Expected request limit 1..32")
+let limitReached = false
 let requests = 0
+const usage = { reported: 0, input: 0, output: 0 }
+const finishes: string[] = []
+const timings: { enableThinking: boolean | null; reasoning: boolean; ms: number; input: number | null; output: number | null; hints: string[] }[] = []
+const budgetMs = Number(process.env.CROAKCODE_TURN_BUDGET_MS || 0)
+if (!Number.isSafeInteger(budgetMs) || budgetMs < 0) throw new Error("Invalid progress budget")
+function recordUsage(data: string) {
+  let reasoning = false
+  for (const line of data.split("\n")) {
+    if (!line.startsWith("data:")) continue
+    let chunk
+    try { chunk = JSON.parse(line.slice(5)) } catch { continue }
+    const delta = chunk?.choices?.[0]?.delta
+    if (delta?.reasoning || delta?.reasoning_content) reasoning = true
+    const finish = chunk?.choices?.[0]?.finish_reason
+    if (finish) finishes.push(finish)
+    const stats = chunk?.usage
+    if (Number.isInteger(stats?.prompt_tokens) && Number.isInteger(stats?.completion_tokens)) {
+      usage.reported++
+      usage.input += stats.prompt_tokens
+      usage.output += stats.completion_tokens
+      break
+    }
+  }
+  return reasoning
+}
 const permits: string[] = []
 const allowed = ["read", "edit", "write", "apply_patch", "glob", "grep", "shell"]
 const denied: string[] = []
-const gate = liveGate(allowed, () => requests++)
+const gate = liveGate(allowed, () => requests++, maxTokens)
 const auth = client === "next" && process.env.CROAKAGENT_AUTH_DIR
 const signer = auth ? spawn("python3", ["-B", import.meta.dir + "/permit-bridge.py", resolve(auth)],
   { stdio: ["pipe", "pipe", "inherit"] }) : undefined
@@ -27,15 +62,17 @@ async function signedLine(): Promise<string> {
 }
 const publicKey = signer ? await signedLine() : gate.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64")
 const allowedShell = createHash("sha256").update(canonicalJson({command: "python3", args: ["-m", "unittest", "-q"]})).digest("hex")
+const phaseHints = client === "next" && process.env.CROAKCODE_PHASE_HINTS === "1"
 const child = spawn("docker", [
   "run", "--rm", "-i", "--network", "none", "--read-only", "--user", "node",
   "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+  ...(phaseHints ? ["-e", "CROAKCODE_PHASE_HINTS=1"] : []),
   "--pids-limit", "160", "--memory", "2g", "--cpus", "2",
-  ...["run.py", "judge.py", "summarize.py", "cli-worker.py"].flatMap(name =>
+  ...["run.py", "judge.py", "summarize.py", "cli-worker.py", "parser_task.py"].flatMap(name =>
     ["-v", import.meta.dir + "/" + name + ":/eval/" + name + ":ro"]),
   ...(client === "next" ? ["-v", resolve(binary!) + ":/eval/croakcode:ro"] : []),
   ...(client === "dsh" ? ["--tmpfs", "/native:rw,exec,nosuid,nodev,size=64m"] : []),
-  "croak-live:1", "timeout", "220", "python3", "-B", "/eval/cli-worker.py", client, publicKey,
+  "croak-live:1", "timeout", "220", "python3", "-B", "/eval/cli-worker.py", client, publicKey, parser ? "parser" : "multi-file", String(maxTokens), String(budgetMs),
 ], { stdio: ["pipe", "pipe", "inherit"] })
 const exited = new Promise<number | null>(resolve => child.once("exit", resolve))
 let passed = false
@@ -43,11 +80,11 @@ try {
   for await (const line of createInterface({ input: child.stdout })) {
     const { report, files, route, body } = JSON.parse(line)
     if (report) {
-      const judge = Object.keys(files).length === 4 ? check(files, "judge") : null
-      passed = !!(requests && report.exit === 0 && !report.timeout && report.answer && report.scope &&
+      const judge = Object.keys(files).length === (parser ? 3 : 4) ? check(files, parser ? "parser" : "judge") : null
+      passed = !!(!limitReached && requests && report.exit === 0 && !report.timeout && report.answer && report.scope &&
         report.outcome === (client === "opencode" ? "stop" : "completed") &&
-        report.test_runs.some((n: number) => n >= 4) && judge?.passed && (client !== "next" || permits.includes("shell")))
-      console.log(JSON.stringify({ selected, requests, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
+        (parser ? report.test_runs.at(-1) >= 5 : report.test_runs.some((n: number) => n >= 4)) && judge?.passed && (client !== "next" || permits.includes("shell")))
+      console.log(JSON.stringify({ selected, maxTokens, thinking, budgetMs, phaseHints, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
       break
     }
     const permit = route === "/v1/execution-permits"
@@ -63,12 +100,39 @@ try {
       child.stdin.write(JSON.stringify({status: 200, type: "application/json", data: JSON.stringify({token})}) + "\n")
       continue
     }
-    if (requests >= 32) throw new Error("Model request limit")
+    if (!permit && requests >= requestLimit) {
+      // Keep the worker channel alive for its report without issuing another inference.
+      limitReached = true
+      const data = JSON.stringify({ error: { message: "Model request limit", code: "eval_request_limit" } })
+      child.stdin.write(JSON.stringify({ status: 400, type: "application/json", data }) + "\n")
+      continue
+    }
     // Avoid client-specific inference settings when comparing the same model.
     delete body.reasoning_effort
+    const last = body.messages?.at(-1)
+    const hints = last?.role === "user" ? [...String(last.content).matchAll(/\[croakcode ([^\]]{1,20} 안내)\]/g)].map(m => m[1]!) : []
+    // Synthetic benchmark only: spend one thinking request at the first verification hint.
+    const review = !permit && thinking === "review" && !reviewUsed && hints.includes("검증 안내")
+    if (review) reviewUsed = true
+    const enableThinking = thinking === "default" ? null : thinking === "on" || review
+    if (!permit && enableThinking !== null) {
+      body.chat_template_kwargs = { ...body.chat_template_kwargs, enable_thinking: enableThinking }
+    }
+    if (!permit && body.stream) body.stream_options = { ...body.stream_options, include_usage: true }
+    const started = performance.now()
     const response = await gate.post(route, body, {sid: "fixture", rid: "fixture"}, 60000,
-      undefined, AbortSignal.timeout(60000))
+      undefined, AbortSignal.timeout(maxTokens === 1536 ? 60000 : 120000))
     const data = await response.text()
+    if (!permit) {
+      const before = { ...usage }
+      const reasoning = recordUsage(data)
+      const reported = usage.reported > before.reported
+      timings.push({
+        ms: Math.round(performance.now() - started), hints, reasoning, enableThinking,
+        input: reported ? usage.input - before.input : null,
+        output: reported ? usage.output - before.output : null,
+      })
+    }
     child.stdin.write(JSON.stringify({status: response.status, type: response.headers.get("content-type"), data}) + "\n")
   }
 } finally {

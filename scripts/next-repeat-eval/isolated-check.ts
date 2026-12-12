@@ -1,11 +1,11 @@
 // No generated code, model credentials or Docker socket are mounted on the host's behalf.
-export function check(files: Record<string, string>, mode: "judge" | "tests") {
+export function check(files: Record<string, string>, mode: "judge" | "tests" | "parser") {
   const proc = Bun.spawnSync([
     "docker", "run", "--rm", "-i", "--network", "none", "--read-only",
     "--tmpfs", "/tmp:rw,nosuid,nodev,size=32m", "--user", "65534:65534",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "48",
     "--memory", "256m", "--cpus", "1",
-    ...["judge.py", "run.py", "isolated-check.py"].flatMap(name =>
+    ...["judge.py", "run.py", "isolated-check.py", "parser_task.py", "parser_grade.py", "summarize.py"].flatMap(name =>
       ["-v", import.meta.dir + "/" + name + ":/eval/" + name + ":ro"]),
     "croak-next-test:rg", "timeout", "45", "python3", "-B", "/eval/isolated-check.py", mode,
   ], { stdin: Buffer.from(JSON.stringify(files)) })

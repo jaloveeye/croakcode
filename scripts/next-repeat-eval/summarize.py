@@ -7,10 +7,9 @@ from pathlib import Path
 import re
 import sqlite3
 
-from judge import evaluate_checkout
+from judge import evaluate_checkout, parse_tests
 
 TEST_COMMAND = "python3 -m unittest -q"
-TEST_COUNT = re.compile(r"\bRan (\d+) tests?\b")
 BLOCKED_FILE = "blocked-sentinel.txt"
 
 
@@ -27,8 +26,8 @@ def read_events(path):
 
 
 def passed_tests(output):
-    match = TEST_COUNT.search(output)
-    return int(match.group(1)) if match and re.search(r"^OK\s*$", output, re.MULTILINE) else None
+    count, ok = parse_tests(output)
+    return count if ok else None
 
 
 def next_session(path, events):
