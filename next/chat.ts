@@ -173,6 +173,7 @@ export type ChatTurnOptions = {
   /** 일반 턴의 요청 경계에서 확인할 진행 예산. 실행 중인 도구는 중단하지 않는다. */
   progressBudgetMs?: number
   phaseHints?: boolean
+  requirementReview?: boolean
   /** 요청 전체 상한(ms). 0이면 상한 없음. */
   timeoutMs?: number
   /** 정상 턴의 스트림 idle 상한(ms). compaction 중에는 무시된다. */
@@ -819,7 +820,9 @@ export async function completion(
   return { text: result.text, reasoning: result.reasoning, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
 }
 
-/** TUI 상태줄에 보여 줄 한 턴의 진행 단계. */
+const REQUIREMENT_PLAN = "[croakcode 검증 계획 안내] 코드 변경 과제라면 구현 전 요구사항별로 입력 → 기대 동작 → 검증 방법을 짚고 바로 실행한다. 공통 로직과 이를 사용하는 각 공개 API의 계약을 구분한다. 테스트 추가가 허용되면 서로 다른 호출 경로의 실패 사례부터 회귀 테스트로 만든다. 분석 요청이면 변경하지 않는다."
+const REQUIREMENT_REVIEW = "[croakcode 요구사항 대조] 테스트 통과와 별개로 요청한 각 공개 동작이 직접 검증됐는지 대조한다. 공통 함수 테스트만으로 호출자까지 검증됐다고 보지 않는다. 특히 실패 시 반환 상태와 보존할 데이터를 모두 확인한다. 누락된 경로만 보완하고 변경했다면 재검증한다. 확인하지 못한 점은 답변에 밝힌다."
+
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
 export async function chatTurn(
   gate: ReturnType<typeof openGate>,
@@ -988,6 +991,7 @@ export async function chatTurn(
   type Phase = "explore" | "diagnose" | "changed" | "repair" | "review"
   const progress: { phase: Phase; pending: boolean } = { phase: "explore", pending: false }
   const latestReads = new Map<string, Message>()
+  let reviewPending = turnOptions?.requirementReview === true
   let discoveryCalls = 0
   let discoveryNoticeSent = false
   // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
@@ -1040,6 +1044,7 @@ export async function chatTurn(
     let requestInstruction: string | undefined
     if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
     else if (finalAtLimit) requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
+    else if (round === 0 && discoveryTurn && reviewPending) requestInstruction = REQUIREMENT_PLAN
     else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
       requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
     }
@@ -1060,7 +1065,11 @@ export async function chatTurn(
         repair: "[croakcode 재검사 안내] 수정 후 명령 실패. 출력에서 원인을 좁히고 필요한 부분만 바로잡은 뒤 다시 검증한다.",
         review: "[croakcode 검증 안내] 변경 후 명령이 정상 종료됐다. 명령 성공만으로 완료를 판단하지 않는다. 요구사항 중 검증되지 않은 경계 조건과 실패 경로가 있으면 해당 부분만 추가 확인한다. 충분하면 재실행 없이 결과를 간결히 답한다.",
       }
-      const notice = notices[progress.phase]
+      let notice = notices[progress.phase]
+      if (progress.phase === "review" && reviewPending) {
+        reviewPending = false
+        notice = REQUIREMENT_REVIEW
+      }
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       progress.pending = false
     }

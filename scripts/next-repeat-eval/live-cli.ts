@@ -4,6 +4,7 @@ import { createInterface } from "node:readline"
 import { resolve } from "node:path"
 import { liveGate } from "./live-gate"
 import { selected } from "./live-model"
+import { parseReview, reviewHint, reviewRequest, type Snapshot, type Verdict } from "./independent-review"
 import { check } from "./isolated-check"
 import { createHash } from "node:crypto"
 import { canonicalJson } from "../../next/gate"
@@ -51,6 +52,13 @@ const permits: string[] = []
 const allowed = ["read", "edit", "write", "apply_patch", "glob", "grep", "shell"]
 const denied: string[] = []
 const gate = liveGate(allowed, () => requests++, maxTokens)
+const requirementReview = client === "next" && process.env.CROAKCODE_REQUIREMENT_REVIEW === "1"
+const phaseHints = client === "next" && process.env.CROAKCODE_PHASE_HINTS === "1"
+const independent = process.env.CROAK_EVAL_INDEPENDENT_REVIEW === "1"
+if (independent && (!parser || client !== "next" || requirementReview || thinking !== "off")) {
+  throw new Error("Independent review requires Next parser, thinking off and requirement review disabled")
+}
+const auditThinking = independent && process.env.CROAK_EVAL_AUDIT_THINKING === "1"
 const auth = client === "next" && process.env.CROAKAGENT_AUTH_DIR
 const signer = auth ? spawn("python3", ["-B", import.meta.dir + "/permit-bridge.py", resolve(auth)],
   { stdio: ["pipe", "pipe", "inherit"] }) : undefined
@@ -62,10 +70,13 @@ async function signedLine(): Promise<string> {
 }
 const publicKey = signer ? await signedLine() : gate.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64")
 const allowedShell = createHash("sha256").update(canonicalJson({command: "python3", args: ["-m", "unittest", "-q"]})).digest("hex")
-const phaseHints = client === "next" && process.env.CROAKCODE_PHASE_HINTS === "1"
+let original: Snapshot | undefined
+let audit: { reasoning: boolean; verdict: Verdict; ms: number; input: number; output: number } | undefined
 const child = spawn("docker", [
   "run", "--rm", "-i", "--network", "none", "--read-only", "--user", "node",
   "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+  ...(independent ? ["-e", "CROAK_EVAL_INDEPENDENT_REVIEW=1"] : []),
+  ...(requirementReview ? ["-e", "CROAKCODE_REQUIREMENT_REVIEW=1"] : []),
   ...(phaseHints ? ["-e", "CROAKCODE_PHASE_HINTS=1"] : []),
   "--pids-limit", "160", "--memory", "2g", "--cpus", "2",
   ...["run.py", "judge.py", "summarize.py", "cli-worker.py", "parser_task.py"].flatMap(name =>
@@ -78,13 +89,14 @@ const exited = new Promise<number | null>(resolve => child.once("exit", resolve)
 let passed = false
 try {
   for await (const line of createInterface({ input: child.stdout })) {
-    const { report, files, route, body } = JSON.parse(line)
+    const { report, files, route, body, snapshot } = JSON.parse(line)
     if (report) {
+      const beforeReview = original ? check(original.files, "parser") : undefined
       const judge = Object.keys(files).length === (parser ? 3 : 4) ? check(files, parser ? "parser" : "judge") : null
       passed = !!(!limitReached && requests && report.exit === 0 && !report.timeout && report.answer && report.scope &&
         report.outcome === (client === "opencode" ? "stop" : "completed") &&
         (parser ? report.test_runs.at(-1) >= 5 : report.test_runs.some((n: number) => n >= 4)) && judge?.passed && (client !== "next" || permits.includes("shell")))
-      console.log(JSON.stringify({ selected, maxTokens, thinking, budgetMs, phaseHints, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
+      console.log(JSON.stringify({ selected, maxTokens, thinking, budgetMs, independent, auditThinking, audit, beforeReview, phaseHints, requirementReview, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
       break
     }
     const permit = route === "/v1/execution-permits"
@@ -111,8 +123,35 @@ try {
     delete body.reasoning_effort
     const last = body.messages?.at(-1)
     const hints = last?.role === "user" ? [...String(last.content).matchAll(/\[croakcode ([^\]]{1,20} 안내)\]/g)].map(m => m[1]!) : []
+    if (last?.role === "user" && String(last.content).includes("[croakcode 요구사항 대조]")) hints.push("요구사항 대조")
+    if (independent && !permit && !audit && hints.includes("검증 안내") && requests + 1 < requestLimit) {
+      const t = performance.now()
+      let reasoning = false
+      let verdict: Verdict = { kind: "unavailable" }
+      const before = { ...usage }
+      try {
+        const result = body.messages.findLast((m: { role: string }) => m.role === "tool")
+        const payload = reviewRequest(snapshot, String(result?.content ?? ""), auditThinking)
+        original = snapshot
+        const timeout = auditThinking ? 60000 : 30000
+        const response = await gate.post(route, payload, { sid: "review", rid: "review" }, timeout,
+          undefined, AbortSignal.timeout(timeout))
+        if (response.ok) {
+          const answer = await response.json()
+          recordUsage("data: " + JSON.stringify({ usage: answer.usage }))
+          const message = answer.choices?.[0]?.message
+          reasoning = !!(message?.reasoning || message?.reasoning_content)
+          verdict = parseReview(message?.content ?? "", snapshot)
+        }
+      } catch {
+        // A missing snapshot, timeout or transport failure is not a clean review.
+      }
+      audit = { reasoning, verdict, ms: Math.round(performance.now() - t), input: usage.input - before.input, output: usage.output - before.output }
+      const hint = reviewHint(verdict)
+      if (hint) last.content += "\n" + hint
+    }
     // Synthetic benchmark only: spend one thinking request at the first verification hint.
-    const review = !permit && thinking === "review" && !reviewUsed && hints.includes("검증 안내")
+    const review = !permit && thinking === "review" && !reviewUsed && (hints.includes("검증 안내") || hints.includes("요구사항 대조"))
     if (review) reviewUsed = true
     const enableThinking = thinking === "default" ? null : thinking === "on" || review
     if (!permit && enableThinking !== null) {

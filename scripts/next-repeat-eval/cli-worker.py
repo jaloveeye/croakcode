@@ -27,6 +27,13 @@ def send(obj):
     print(json.dumps(obj), file=sys.__stdout__, flush=True)
 
 
+def task_files(project):
+    if project.resolve() != project.absolute():
+        return {}
+    return {name: (project/name).read_text() for name in targets
+            if (project/name).is_file() and not (project/name).is_symlink() and (project/name).stat().st_size <= 65536}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -58,7 +65,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         body = json.loads(self.rfile.read(length))
         with lock:
-            send({"route": self.path, "body": body})
+            packet = {"route": self.path, "body": body}
+            if review_enabled and self.path == "/v1/chat/completions":
+                last = (body.get("messages") or [{}])[-1]
+                if last.get("role") == "user" and "[croakcode 검증 안내]" in str(last.get("content")):
+                    packet["snapshot"] = {"task": parser_task.PROMPT, "files": task_files(root / "next-1" / "project")}
+            send(packet)
             reply = json.loads(channel.readline())
         self.send_response(reply["status"])
         self.send_header("Content-Type", reply["type"])
@@ -69,6 +81,7 @@ class Handler(BaseHTTPRequestHandler):
 with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     Thread(target=server.serve_forever, daemon=True).start()
     root = Path(tmp)
+    review_enabled = parser and client == "next" and os.environ.pop("CROAK_EVAL_INDEPENDENT_REVIEW", "") == "1"
     url = f"http://127.0.0.1:{server.server_port}"
     os.environ.update(HOME=tmp, CROAK_CONFIG_DIR=tmp, CROAK_AUTH_URL=url, LITELLM_BASE_URL=url,
                       FIXTURE_API_KEY="dummy", OPENCODE_DISABLE_AUTOUPDATE="true")
@@ -104,8 +117,7 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     if client == "opencode" and not metrics["outcome"]:
         print("OpenCode DB:", [p.name for p in out.rglob("*.db")], file=sys.stderr)
     scope, changed, extras = check_scope(project, None, source, targets)
-    files = {name: (project/name).read_text() for name in targets
-             if (project/name).is_file() and not (project/name).is_symlink() and (project/name).stat().st_size <= 65536}
+    files = task_files(project)
     report = json.loads((out / "run.json").read_text())
     report.update({k: metrics[k] for k in ("outcome", "answer", "tools", "tool_errors", "test_runs")})
     report["errors"] = [str(e.get("error") or e.get("reason"))[:160] for e in events

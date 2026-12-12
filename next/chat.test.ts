@@ -1095,3 +1095,30 @@ test.each([true, false])("단계 안내 %s: 동일한 큰 읽기만 중복 제�
   expect(JSON.stringify(turn.messages).split(evidence)).toHaveLength(3)
   expect(JSON.stringify(turn.messages)).not.toContain("[croakcode")
 })
+
+test.each(["enabled", "disabled", "failed"])("첫 요청과 수정 검증에서 요구사항을 대조한다: %s", async mode => {
+  const requests: string[] = []
+  const task = "구현해\n- 성공 조건\n- 실패 조건"
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const messages = (raw as { messages: Message[] }).messages
+      requests.push(messages.at(-1)?.content ?? "")
+      return requests.length <= 2 ? batchResponse(["edit", "shell"]) : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [
+    { role: "user", content: "previous task" }, { role: "assistant", content: "done" }, { role: "user", content: task },
+  ], ["edit", "shell"].map(name => ({ type: "function", function: { name } })),
+  async call => call.function.name === "edit" ? "edit evidence" : mode === "failed" ? "exit=1" : "exit=0",
+  20, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+  { requirementReview: mode !== "disabled" })
+  expect(requests[0]!.includes("검증 계획")).toBe(mode !== "disabled")
+  expect(requests[1]!.includes("요구사항 대조")).toBe(mode === "enabled")
+  expect(requests[1]).not.toContain("실패 조건")
+  expect(requests[1]).not.toContain("previous task")
+  expect(requests[1]).not.toContain("검증 계획")
+  expect(JSON.stringify(result.messages)).not.toContain("검증 계획")
+  expect(requests[2]).not.toContain("요구사항 대조")
+  expect(JSON.stringify(result.messages)).not.toContain("요구사항 대조")
+})
