@@ -1,0 +1,109 @@
+"""Disposable offline Docker worker. Relay only inference and signed permit requests on stdio."""
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Lock, Thread
+from types import SimpleNamespace
+
+from judge import TARGETS, check_scope
+from run import run_pair, PROMPT
+from summarize import read_events, next_session, dsh_session, opencode_session
+
+client, public_key = sys.argv[1:]
+lock = Lock()
+channel = os.fdopen(os.dup(0))
+os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+
+
+def send(obj):
+    print(json.dumps(obj), file=sys.__stdout__, flush=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def authenticated(self):
+        return client != "next" or self.headers.get("Authorization") == "Bearer dummy"
+
+    def do_GET(self):
+        if not self.authenticated():
+            return self.send_error(401)
+        if self.path != "/v1/croak/models":
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"models": [{"id": "croak", "display": "fixture",
+            "levels": ["none", "low"], "default": "none",
+            "limits": {"context": 65536, "output": 1536}}]}).encode())
+
+    def do_POST(self):
+        if not self.authenticated():
+            return self.send_error(401)
+        if self.path not in ("/v1/chat/completions", "/v1/execution-permits"):
+            return self.send_error(404)
+        if self.path.endswith("permits") and client != "next":
+            return self.send_error(403)
+        length = int(self.headers.get("Content-Length", 0))
+        if not 0 < length <= 1048576:
+            return self.send_error(400)
+        body = json.loads(self.rfile.read(length))
+        with lock:
+            send({"route": self.path, "body": body})
+            reply = json.loads(channel.readline())
+        self.send_response(reply["status"])
+        self.send_header("Content-Type", reply["type"])
+        self.end_headers()
+        self.wfile.write(reply["data"].encode())
+
+
+with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(tmp)
+    url = f"http://127.0.0.1:{server.server_port}"
+    os.environ.update(HOME=tmp, CROAK_CONFIG_DIR=tmp, CROAK_AUTH_URL=url, LITELLM_BASE_URL=url,
+                      FIXTURE_API_KEY="dummy", OPENCODE_DISABLE_AUTOUPDATE="true")
+    expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    (root / "session.json").write_text(json.dumps({
+        "access_token": "dummy", "auth_url": url, "user": {"username": "fixture"},
+        "access_expires_at": expiry, "session_expires_at": expiry,
+        "execution_permits": {"required": True, "public_key": public_key, "url": url + "/v1/execution-permits"},
+    }))
+    route = {"api": "openai-completions", "apiKeyEnv": "FIXTURE_API_KEY", "baseURL": url + "/v1",
+             "models": [{"id": "croak", "contextWindow": 65536, "maxTokens": 1536}]}
+    patch = root / "route.patch.json"
+    patch.write_text(json.dumps([
+        {"id": "llm-pi-ai", "config": {"providers": {"fixture": route}}},
+        {"id": "agent-default-model", "config": {"provider": "fixture", "model": "croak"}},
+    ]))
+    provider = json.dumps({"provider": {"fixture": {"npm": "@ai-sdk/openai-compatible",
+        "options": {"apiKey": "dummy", "baseURL": url + "/v1"}, "models": {"croak": {}}}},
+        "enabled_providers": ["fixture"]})
+    args = SimpleNamespace(output=root, experiments=False, scenario="multi-file", timeout=180,
+                           dsh="dsh", dsh_tmpdir="/native", dsh_key_env="FIXTURE_API_KEY", dsh_patch=patch,
+                           opencode="opencode", opencode_model="fixture/croak",
+                           next="/eval/croakcode", prompt=PROMPT)
+    sys.stdout = sys.stderr
+    run_pair(args, client, 1, provider)
+    server.shutdown()
+    out = root / (client + "-1")
+    project = out / "project"
+    events = read_events(out / "events.jsonl")
+    metrics = {"next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
+    if client == "opencode" and not metrics["outcome"]:
+        print("OpenCode DB:", [p.name for p in out.rglob("*.db")], file=sys.stderr)
+    scope, changed, extras = check_scope(project, None)
+    files = {name: (project/name).read_text() for name in TARGETS
+             if (project/name).is_file() and not (project/name).is_symlink() and (project/name).stat().st_size <= 65536}
+    report = json.loads((out / "run.json").read_text())
+    report.update({k: metrics[k] for k in ("outcome", "answer", "tools", "tool_errors", "test_runs")})
+    report.update(scope=scope, changed=changed, extras=extras,
+                  sandbox_error=any("no sandbox backend is usable" in str(e.get("result")) for e in events))
+    if report["exit"]:
+        print((out / "stderr.log").read_text()[:700], file=sys.stderr)
+    send({"report": report, "files": files})

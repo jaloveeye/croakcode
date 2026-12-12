@@ -641,6 +641,16 @@ croakcode의 첫 두 `write`는 `report/index.html`을 대상으로 호출했으
 
 ### 미확정 도구 호출 복구
 
+2026-12-12 macOS · Bun 1.3.14: `bun test next/cli.test.ts -t 'session recovery'` 1건, `bun test next/store.test.ts` 38건 통과.
+`next/cli.test.ts`에서 두 호출을 SQLite에 심고 컴파일한 CLI로 다른 세션의 확인 거부, 선택한 한 건만 확인, 재확인 시 최초 시각 보존을 검증했다(`next/cli.ts`의 commandSessionRecovery, `next/store.ts`의 acknowledgeToolAttempt).
+실제 강제 종료 재개와 permit 복구 테스트는 macOS에서 `run`의 platform_unsupported로 실패했다. 같은 날 Docker Desktop의 Linux 컨테이너(`oven/bun:1.3.14`, 외부 네트워크 차단)에서 다음 명령으로 재검증했다.
+
+```sh
+bun test next/cli.test.ts -t '강제 종료|복구|session recovery'
+```
+
+강제 종료 후 미확정 호출 보고, permit 복구 후 응답·도구 이벤트 출력, 세션별 수동 확인이 모두 통과했다(3건, 실패 0건, 단언 31개). WSL 실환경이나 전체 CLI 테스트 결과는 아니다.
+
 `chatTurn`은 실행 함수로 들어가기 직전에 호출마다 로컬 ID를 받아 `pending_tool_calls`에 기록한다. 승인·게이트 검사 전에 시작할 수 있으므로 이 행은 부작용 발생을 증명하지 않는다. 도구가 결과를 반환하면 메모리의 심볼로 결과 메시지와 연결한다. 결과를 삽입하는 트랜잭션에서 같은 ID의 기록을 지우므로, 메시지 저장 실패 뒤 호출 상태를 다시 확인할 수 있다. 호출 기록에는 도구 이름·시도 ID·시작 시각만 있다. 시도 ID는 게이트 요청, 저장 메시지, 내보내기 이력에 들어가지 않는다. [호출 경계](chat.ts) · [SQLite 트랜잭션](store.ts)
 
 세션은 이전 결과가 확인되지 않은 호출의 수와 도구 종류를 첫 요청에 알린다. CLI는 stderr와 `tool_recovery`, TUI는 대화창, HTTP는 `session.tool_recovery` SSE, ACP는 프롬프트 결과 메타데이터로 보고한다. 결과를 모르는 호출은 환경의 실제 파일 또는 외부 서비스 상태를 확인한다. `session recovery <세션 id>`로 기록을 읽고, 대조를 마친 호출에는 `--ack <호출 id>`를 붙여 확인 시각을 기록한다. 이 명령은 도구를 실행하지 않는다. 동시에 진행 중이거나 실행 전에 중단된 호출도 미확정으로 나타날 수 있다. [재개 요청](session.ts) · [CLI](cli.ts) · [HTTP](server.ts) · [ACP](acp.ts)
@@ -950,4 +960,154 @@ bun run build:next        # dist/croakcode-next
 bun run test:next         # 단위 테스트
 bun run test:e2e-tui       # PTY 통합 E2E (Linux)
 bun run test              # 기존 루트 스위트(회귀 확인)
+```
+
+### Linux 전체 회귀
+
+2026-12-12 · Docker Linux(Bun 1.3.14, Git 2.39.5, ripgrep, 외부 네트워크 차단)에서 `bun run test:next` 실행: 48개 파일, 986개 통과, 0개 실패·제외, 단언 4,219개(81.62초).
+`package.json`에 누락된 `next/paths.test.ts` 3건을 추가했다. `next/server.test.ts`는 100ms마다 읽기 요청을 버리지 않고 시작 줄을 순차 수신한다. `next/tui.test.ts`는 체크아웃 디렉터리 이름 대신 홈 푸터로 시스템 로그 표시 전 홈 유지를 판정한다. 실제 모델 호출·WSL PTY·배포 검증은 포함하지 않는다.
+
+### 게이트 저장소 대조
+
+2026-12-12 · [croakagent 41db048](https://github.com/jaloveeye/croakagent/tree/41db0483c0d7c68c8f7f99f8cff5fe3e71fc8eed) 정적 확인.
+
+- `next/auth.ts`, `next/models.ts`, `next/gate.ts`와 서버 `gateway/auth/app.py`에서 POST /auth/token, GET /v1/croak/models, POST /v1/execution-permits 경로가 일치한다. `gateway/Caddyfile`은 나머지 /v1/* 요청을 모델 게이트로 보낸다.
+- `next/gate.ts`는 모델 URL과 인증 서버의 origin 일치를 요구한다. OpenCode의 직접 연결 URL로 모델 주소만 덮어쓰지 않는다.
+- 서버 `gateway/models.yaml`은 qwen3.8-27b-nvfp4를 listed: false로 정의한다. `docs/models.md`에 따르면 배포 시 별도 등록부를 지정할 수 있다. 공개 별칭 croak의 실제 모델과 실서버 응답 호환성은 미검증이다.
+
+### 공개 하네스 평가 준비
+
+2026-12-12 · DSH는 이 문서의 큰 파일 처리·맥락 압축 소스 대조까지만 확인했다. 이후 실행 어댑터를 추가했지만 실제 비교 결과는 없다.
+
+- `scripts/next-repeat-eval/run.py`: 기존 고정 모델 대신 OpenCode JSONC의 model 또는 --opencode-model로 지정한 공급자만 전달한다. manifest의 requested_variant는 요청값이며 실제 적용 증거가 아니다.
+- Python 3.9에서 같은 디렉터리의 provider-self.py, judge-self.py 통과. 임시 모의 실행 파일로 한 쌍의 모델 인자와 manifest를 확인했다. 실제 설정의 기본 모델은 tailscale/qwen3.8-27b-nvfp4, 목록 요청은 HTTP 200. 추론 요청은 하지 않았다.
+- Linux x64 교차 빌드(ELF 확인) 성공. 이 Mac에 게이트 설정·세션과 DSH가 없고 next run은 Linux 전용이라 실제 비교·배포 검증은 남았다.
+
+#### DSH headless 다중 파일 평가 (2026-12-12)
+
+[공식 headless 계약](https://github.com/deepseek-ai/deepseek-harness/blob/741a7ae1a55f760398cf93ae3fd9dbd97cb07e90/packages/bundle/headless/README.md)과 같은 버전의 src/json-stream.ts를 참조했다. DSH 소스 자체는 실행하지 않았다.
+
+격리된 Linux 평가 환경에서 신뢰하는 DSH 실행 파일과 모델 설정 패치를 준비한 뒤 실행한다. 패치에서 모델 경로를 설정하며 OpenCode 키를 자동 복사하지 않는다. 필요한 경우에만 --dsh-key-env로 별도의 *_API_KEY 변수 이름을 지정한다. 출력 경로는 새 디렉터리여야 한다.
+
+```sh
+python3 -B scripts/next-repeat-eval/run.py --next /path/to/croakcode   --dsh /path/to/dsh --dsh-patch /path/to/route.patch.yml   --repeat 3 --output /tmp/croak-eval-new
+python3 -B scripts/next-repeat-eval/summarize.py /tmp/croak-eval-new
+```
+
+- run.py는 세 하네스의 순서를 순환한다. DSH는 별도 HOME·DSH_HOME과 workspace-write를 사용한다. 프로젝트 밖 접근을 막는 OS 격리를 대신하지 않는다. 기존 명령 허용 목록과 달라 permission 과제와 실험 모드는 거부하고 comparable=false를 기록한다. 공통 과제 프롬프트는 같지만 DSH에는 repeat-eval 에이전트 설정이나 low 추론 옵션을 강제하지 않는다.
+- summarize.py는 세션 일치, 종료 코드와 final.reason.kind, 답변, bash 호출·결과 ID, 테스트 통과 수, 독립 산출물 채점을 확인한다. 잘린 도구 결과는 성공 근거로 쓰지 않는다.
+- dsh-self.py, provider-self.py, judge-self.py 통과. 모의 CLI 3종을 1회씩 실행하고 DSH가 답변만 내면 미완료로 판정됨을 확인했다. 이후 DSH 배포판·모의 모델 패치는 아래에서 검증했다. 실제 게이트 로그인은 미검증이다.
+
+### 로컬 모의 게이트
+
+2026-12-12 · Docker Linux, 외부 네트워크 차단. 두 검사는 별도 서버를 사용한다. 기존 게이트 주소·사용자 키를 사용하지 않는다.
+
+- Next: Bun 1.3.14에서 `bun test next/cli.test.ts -t 'permit|강제 종료|session recovery'` 13건 통과, 실패 0건, 단언 69개. 모의 서명 허가, 허가 실패 시 미실행, 정책 거부, 종료 후 복구를 포함한다.
+- DSH: Node 24 bookworm 이미지에 `npm install -g --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.5`로 설치한 배포판을 일반 사용자로 실행했다. 저장소 루트에서 아래 명령으로 재현한다(이미지에 Python 3 필요).
+
+```sh
+docker run --rm --network none --user node -v "$PWD/scripts/next-repeat-eval:/eval:ro" croak-dsh-test:rc5 python3 -B /eval/dsh-loopback.py dsh-denial
+```
+
+`dsh-loopback.py`가 임시 모델 패치와 더미 키를 만든 뒤 `run.py`와 `summarize.py`를 호출한다. 루프백 /v1/chat/completions 요청의 모델·스트림 옵션을 검사하고 최종 답변 fixture-ready, 종료 코드 0, 완료 사유 completed를 확인했다. 산출물이 없어 과제 채점은 미완료가 맞다. 이후 아래 도구 검증을 추가했다. 실제 모델 성능·동일 모델 비교·실서버 배포는 미검증이다.
+
+#### 연속 도구 호출 (2026-12-12)
+
+모의 서버가 README.md.missing 읽기 → README.md 읽기 → 제목 교체 → python3 -m unittest -q 순서를 지정했다. 자율 복구나 속도 비교가 아니다. 테스트 내용과 OS도 다르다.
+
+- Next: Docker Linux에서 `bun test next/cli.test.ts -t 'tool sequence|permit|강제 종료|session recovery'` 14건 통과, 실패 0건, 단언 73개. 기존 서명 모의 게이트를 사용해 호출 ID, 편집 diff, 파일 내용, 셸 종료 코드 및 Python 테스트 2건 실행을 확인했다. 전체 986건은 이 테스트 추가 전 기록이다.
+- OpenCode 0.0.0-dev-202611070758: macOS 임시 HOME에서 `python3 -B scripts/next-repeat-eval/dsh-loopback.py opencode` 실행. 임시 프로젝트 실경로 정규화 후 파일 읽기·편집 및 기존 Python 테스트 2건 통과.
+- DSH 0.2.2-rc.5: Docker에서 읽기 오류와 정상 결과 회신, 파일 수정까지 확인했다. workspace-write 격리 백엔드 부재로 셸 실행 거부. 기본 dsh 모드는 실패하며 dsh-denial은 해당 거부 사유와 테스트 미실행을 확인하는 별도 검사다. 셸 성공으로 집계하지 않는다.
+- OpenCode와 DSH 모두 전체 다중 파일 과제를 해결하지 않았으므로 개별 명령 종료 코드가 0이어도 독립 채점은 미완료다.
+
+### 교대 탐색 반복 감지
+
+2026-12-12 · `next/chat.ts`의 chatTurn은 일반 턴에서 단일 탐색 호출의 이름·정규화한 인자·결과를 해시로 비교한다. 최근 4건이 A-B-A-B이면 다음 비정리 요청에 방향 전환 안내를 붙인다. 기존 탐색 안내와 합쳐 턴당 한 번이다. 강제 중단·권한 판단은 변경하지 않았다. 여러 호출을 묶은 라운드, 미실행 표식, 탐색 외 호출은 비교 창을 초기화한다.
+
+`next/chat.test.ts` 읽기 전용 모의 응답 3건: 수정 전 동일 결과 반복에서만 안내가 누락됐다. 수정 후 A-B-A-B-A-B는 5번째 요청에서만 안내하고, 결과가 바뀌거나 A-B-A-C-B-D이면 안내하지 않는다. 도구 결과와 최종 답변은 보존하고 안내는 저장하지 않는다. 실제 모델의 라운드·비용 감소는 미측정이다.
+
+- macOS Bun 1.3.14: `bun test next/chat.test.ts` 33건 통과.
+- Docker Linux Bun 1.3.14: `bun run test:next` 48개 파일 990건 통과, 실패·제외 0건, 단언 4,234개(90.40초). 앞선 986건에 연속 도구 호출 1건과 교대 탐색 3건이 추가됐다.
+
+### 실제 로컬 모델 읽기 검증
+
+2026-12-12 · macOS에서 `bun scripts/next-repeat-eval/live-read.ts`를 별도로 실행했다. 기본 회귀 테스트에는 포함하지 않는다. OpenCode 설정의 기본 모델 `tailscale/qwen3.8-27b-nvfp4`와 baseURL을 읽는다. 루프백 또는 Tailscale IPv4 주소의 인증 없는 OpenAI 호환 엔드포인트를 사용한다.
+
+- `next/chat.ts`의 chatTurn에서 실제 스트리밍 추론을 호출한다. 평가용 Gate가 모델 요청을 전달하며, 실행 허가만 임시 키로 서명한다. `next/gate.ts`의 authorizeRead 검증 후 `next/fsafe.ts`의 readFileBounded로 임시 sample.txt만 읽는다.
+- 첫 프롬프트에는 정답이 없다. 매회 새 UUID로 도구 결과 전송 및 최종 답변 정확 일치를 검사했다. 3회 모두 completed, 각 2회 추론·1회 읽기. 소요 시간 2818/1367/1379 ms. lastUsage는 마지막 응답 사용량이며 전체 합계가 아니다.
+- CLI 기본 연결이나 운영 게이트를 변경하지 않았다. 기존 모의 스트림 회귀와 별도이며 실제 편집·셸·다중 하네스 비교는 포함하지 않는다.
+
+### 실모델 설정 복구 과제
+
+2026-12-12 · scripts/next-repeat-eval/repair.json의 동일 프롬프트와 임시 파일로 OpenCode 설정의 tailscale/qwen3.8-27b-nvfp4에 실제 추론을 요청했다. temperature=0, max_tokens=1536. 고정 응답이 아니다. 잘못된 retry 설정으로 먼저 실패를 재현하고 파일을 읽어 수정한 뒤 python3 -B -I test_config.py를 다시 실행하도록 요청했다. 원본 프로젝트는 제공하지 않았다.
+
+| 대상 | 관측 |
+|---|---|
+| Next chatTurn (macOS) | live-read.ts --repair: 3회 모두 failed-test → read → edit → passed-test, 정확한 내용과 최종 답변 확인. 매회 5요청, 7745/7009/6743 ms. authorizeTool 임시 서명, editFileBounded, 고정 argv의 runShellArgv 사용. 기존 UUID 읽기도 재통과 |
+| OpenCode (macOS) | 초기 시간 초과 및 편집 거부가 있었다. 비 Git 작업 트리 기준 경로 허용 후 파일·재시험 성공, 최종 답변 미확인 1회. 세션 DB 확인 추가 후 새 실행에서 6요청 HTTP 200, 10.05초, 네 동작과 파일·답변 모두 확인 |
+| DSH 0.2.2-rc.5 (Docker Linux) | 8요청 HTTP 200, 27.76초. 파일 일치·답변 확인. workspace-write 셸 백엔드 부재로 실패 재현과 재시험을 검증하지 못함. 과제 미완료 |
+
+실행은 선택 사항이다. 다음 명령은 실제 로컬 추론 비용이 발생한다. DSH 이미지는 앞의 로컬 모의 게이트 절차로 준비하며 여기서는 모델 연결을 위해 네트워크가 필요하다.
+
+```sh
+bun scripts/next-repeat-eval/live-read.ts --repair
+bun scripts/next-repeat-eval/live-external.ts opencode
+bun scripts/next-repeat-eval/live-external.ts dsh | docker run --rm -i --user node --cap-drop ALL --security-opt=no-new-privileges -v "$PWD/scripts/next-repeat-eval/repair-client.py:/repair-client.py:ro" croak-dsh-test:rc5 python3 -B /repair-client.py
+```
+
+Next는 제한된 도구 세 개를 쓰는 평가용 루프이며 운영 CLI가 아니다. 외부 CLI는 자체 시스템 지시문·도구·권한 정책을 사용한다. 동일 모델명이어도 추론 수준·환경·시행 수가 같지 않아 시간이나 우열을 직접 비교하지 않는다.
+
+### 실모델 다중 파일 과제
+
+2026-12-12 · macOS Bun에서 Next chatTurn으로 OpenCode 기본 모델 tailscale/qwen3.8-27b-nvfp4를 호출했다. scripts/next-repeat-eval/live-multi.ts는 run.py의 이벤트 상태 필터 과제와 judge.py의 채점 기준을 사용한다. live-gate.ts는 허가만 임시 서명한다. 모델은 실제 스트리밍 요청으로 응답했다(temperature 0, 요청당 출력 상한 1536).
+
+```sh
+# Python 3, Bun 및 Python 3가 있는 로컬 Docker 이미지 croak-next-test:rg 필요
+bun scripts/next-repeat-eval/live-multi.ts --baseline
+bun scripts/next-repeat-eval/live-multi.ts
+```
+
+수정 전 독립 채점 실패(테스트 2건)를 확인했다. 매회 새 초기 파일로 시작했다. 모델이 events.py, main.py, test_summary.py, README.md를 읽고 다시 작성한 뒤 직접 테스트를 요청했다. 3회 모두 단위 테스트 4건 및 독립 API·CLI·테스트·문서·범위 검사 통과. 공통 게이트 분리 후 live-read.ts 기본 및 --repair도 각각 재통과했다.
+
+| 회차 | 모델 요청 | 첫 변경(ms) | 턴(ms) | 입력 | 캐시 읽기 | 출력 | 추론 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 5 | 5261 | 13093 | 7670 | 5120 | 1224 | 84 |
+| 2 | 5 | 4808 | 12339 | 7670 | 6400 | 1224 | 84 |
+| 3 | 5 | 4593 | 11909 | 7670 | 6400 | 1224 | 84 |
+
+턴 시간은 모델이 요청한 테스트를 포함하고 이후 독립 채점은 제외한다. model_result 합계에서 캐시 읽기는 입력에, 추론은 출력에 포함된다. 평균 12.45초는 같은 과제의 캐시가 있는 환경에서 측정했다.
+
+평가 전용 메모리 파일 네 개와 고정 명령만 허용한다. isolated-check.ts와 isolated-check.py는 후보 파일을 표준 입력으로 전달하고, 테스트와 채점을 각각 네트워크 없는 별도 Linux 컨테이너에서 일반 사용자로 실행한다. 운영 CLI·실제 파일 시스템 편집·운영 게이트·다른 하네스의 동일 조건 성능을 검증한 것은 아니다.
+
+### Linux CLI 실모델 비교
+
+2026-12-12 · scripts/next-repeat-eval 기준. 실제 tailscale/qwen3.8-27b-nvfp4 추론을 사용했다. 실험용 허가·합성 프로젝트이며 운영 서버 인증과 배포 전환은 하지 않았다.
+
+1. live-context.ts: 사용자·어시스턴트·도구 메시지 65개를 구성했다. 평가 게이트에 18,000바이트 제한을 부여해 큰 결과 축소와 요약 재시도를 유발했다. 요약·최종 응답 2건은 모델이 생성했다. 첫 요청의 무작위 릴리스 ID와 최근 도구 결과의 빌드 ID를 정확히 반환했다. 이력 원문 보존, 완료 도구 재실행 없음. 실제 모델의 최대 컨텍스트나 긴 실작업 전체를 검증한 것은 아니다.
+2. live-multi.ts --recovery: 허가 전 touch 거부와 가상 파일 읽기 실패가 각각 한 번 기록됐다. 실제 파일 4개 수정·테스트 4건·독립 채점 통과(5요청, 14.562초). 지시문에서 실패를 유도한 과제이며 같은 배치 안의 호출 순서만으로 독립적 재계획을 주장하지 않는다.
+3. live-cli.ts와 cli-worker.py: 새 Linux 컨테이너에서 매번 run.py의 동일 초기 파일과 한국어 다중 파일 과제를 제공했다. 호스트 중계기는 표준 입출력으로 요청을 받아 로컬 모델로 전달하고 응답을 버퍼링했다. CLI와 독립 채점기는 각각 네트워크를 끈 별도 컨테이너에서 실행했다. 도구·시스템 프롬프트·권한은 다르다. temperature=0, max_tokens=1536, reasoning_effort 제거. 실제 엔진의 추론 수준과 총 토큰·재시도는 이번 CLI 비교에서 미측정이다. 제한 180초, 모델 요청 최대 32건. 클라이언트별 초기 환경 조정 실패는 아래 표에 넣지 않았다.
+
+| Linux x64 | 턴 시간(초) | 첫 수정(초) | 모델 요청 | 독립 채점 | 자체 테스트·답변까지 완료 |
+|---|---|---|---|---|---|
+| Next 0.7.18 | 16.82 / 16.26 / 16.59 | 6.98 / 7.05 / 7.36 | 7 / 7 / 7 | 3/3 | 3/3 |
+| OpenCode 1.19.6 | 19.29 / 30.43 / 22.07 | 15.43 / 26.88 / 17.41 | 5 / 7 / 7 | 3/3 | 3/3 |
+| DSH 0.2.2-rc.5 | 100.37 / 73.84 / 115.54 | 21.82 / 15.01 / 15.54 | 15 / 14 / 17 | 3/3 | 0/3 |
+
+모든 결과물이 API·CLI·변경 범위·문서·단위 테스트 4건을 통과했다. Next는 매회 repo_overview 거부 뒤 glob·read로 전환했다. OpenCode는 배포판 DB 경로를 보완한 뒤 종료 사유와 답변을 확인했다. DSH는 /tmp의 noexec로 네이티브 모듈 로딩에 실패해 별도 /native 메모리 경로를 사용했다. workspace-write의 셸 격리 백엔드는 여전히 없어 테스트가 실행되지 않았다. 종료 사유는 max-tokens / completed / max-tokens다. 환경이 달라 성능 순위로 해석하지 않는다.
+
+4. scripts/build-release.sh의 GNU 전용 stat 크기 계산을 wc -c로 바꾸고 macOS에서 linux-x64 산출물을 확인했다. SHA-256 d6a10f771694a6cab73922e6aa995943951c7ad3f99f8fc50cceef405058af8c. 별도 1회는 croakagent 41db048의 gateway/auth/permit_core.py를 permit-bridge.py로 호출했다. parse_request·payload·sign_token과 임시 Ed25519 키 사용. 10건 서명 허가와 repo_overview 1건 거부 뒤 실제 CLI가 7회 모델 요청, 16.21초, 테스트 4건·최종 답변·독립 채점 통과. 서버 permit_core 단위 테스트 13건 통과. 로그인·세션 DB·등급 정책·서버 측 도구 결과 대조는 로컬 테스트 게이트로 대체했거나 미검증이다.
+
+재현: 앞선 croak-next-test:rg와 croak-dsh-test:rc5 이미지, 로컬 OpenCode 설정, Python cryptography와 신뢰하는 별도 croakagent 체크아웃이 필요하다. 아래 CLI 명령은 각 1회다.
+
+```sh
+E=scripts/next-repeat-eval
+docker build -t croak-live:1 - < "$E/Dockerfile.live"
+bash scripts/build-release.sh linux-x64
+BIN=dist/next-build/croakcode-linux-x64/bin/croakcode
+bun "$E/live-context.ts"
+bun "$E/live-multi.ts" --recovery
+bun "$E/live-cli.ts" next "$BIN"
+bun "$E/live-cli.ts" opencode
+bun "$E/live-cli.ts" dsh
+CROAKAGENT_AUTH_DIR=../croakagent/gateway/auth bun "$E/live-cli.ts" next "$BIN"
 ```

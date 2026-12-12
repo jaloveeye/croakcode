@@ -908,3 +908,31 @@ test("도구 실행이 중단되면 지금까지의 이력과 중단된 도구 �
   expect(assistant?.tool_calls?.[0]?.function.name).toBe("read")
   expect(partial?.find((message) => message.role === "tool")?.content).toBe("[croak] 도구 실행이 중단되었다.")
 })
+
+test.each([
+  { label: "동일 결과 반복", paths: "ababab", changed: false, notices: [5] },
+  { label: "갱신된 결과", paths: "ababab", changed: true, notices: [] },
+  { label: "다른 파일 탐색", paths: "abacbd", changed: false, notices: [] },
+])("읽기 전용 교대 탐색 — $label", async ({ paths, changed, notices }) => {
+  const seen: number[] = []
+  let posted = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const filePath = paths[posted++]
+      if (JSON.stringify(raw).includes("[croakcode 반복 탐색 안내]")) seen.push(posted)
+      return filePath
+        ? sseResponse([{ tool: true, filePath }, { finish: "tool_calls" }])
+        : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "compare" }],
+    [{ type: "function", function: { name: "read" } }],
+    async () => changed ? String(posted) : "same", 10,
+  )
+  expect(seen).toEqual(notices)
+  expect(turn.text).toBe("done")
+  expect(turn.messages.filter((m) => m.role === "tool")).toHaveLength(paths.length)
+  expect(JSON.stringify(turn.messages)).not.toContain("[croakcode 반복 탐색 안내]")
+})

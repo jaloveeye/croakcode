@@ -111,6 +111,7 @@ function textEvents(text: string): unknown[] {
 }
 
 type Mode =
+  | "toolSequence"
   | "success"
   | "repairRead"
   | "permit503"
@@ -184,6 +185,24 @@ function startServer(mode: Mode): void {
           return new Response("bad model", { status: 400 })
         }
         const messages = body.messages
+        if (mode === "toolSequence") {
+          const results = messages.filter((m) => m.role === "tool")
+          const filePath = "README.md"
+          const sequence: [string, Record<string, unknown>][] = [
+            ["read", { filePath: "README.md.missing" }],
+            ["read", { filePath }],
+            ["edit", { filePath, oldString: "# Event summary", newString: "# Verified summary", replaceAll: false }],
+            ["shell", { command: "python3", args: ["-m", "unittest", "-q"] }],
+          ]
+          const next = sequence[results.length]
+          if (next) return sse(toolCallEvents(`call_fixture_${results.length}`, ...next))
+          const outputs = results.map((m) => String(m.content))
+          const ok = results.every((m, i) => m.tool_call_id === `call_fixture_${i}`)
+            && !outputs[0]?.includes("# Event summary") && outputs[1]?.includes("# Event summary")
+            && outputs[2]?.includes("+# Verified summary")
+            && outputs[3]?.includes("exit=0") && outputs[3].includes("Ran 2 tests")
+          return sse(textEvents(ok ? "fixture-ready" : JSON.stringify(outputs)))
+        }
         const hasTool = messages.some((m) => m.role === "tool")
         const scenario =
           mode === "write" || mode === "writePermit503"
@@ -516,13 +535,14 @@ function seedLegacySession(workspace: string): string {
 }
 
 /** 이력 DB 에 대화형 세션 하나를 심는다(자식 CLI 와 같은 XDG_DATA_HOME 사용). */
-function seedHistory(workspace: string): string {
+function seedHistory(workspace: string, pending: string[] = []): string {
   const prevData = process.env.XDG_DATA_HOME
   process.env.XDG_DATA_HOME = join(workspace, ".data")
   try {
     const store = createHistoryStore(workspace, undefined, undefined, { title: "시드 세션" })
     store.persist({ role: "user", content: "안녕" } as Message)
     store.persist({ role: "assistant", content: "반가워" } as Message)
+    for (const tool of pending) store.beginToolAttempt(tool)
     store.setStatus("closed")
     store.close()
     return store.id
@@ -1761,6 +1781,31 @@ exit 1
     expect(exported.stdout).not.toContain("반가워")
   })
 
+  test("tool sequence: recover a missing read, edit the real file and run tests", async () => {
+    startServer("toolSequence")
+    try {
+      const workspace = makeWorkspace()
+      writeFileSync(join(workspace, "README.md"), "# Event summary\n")
+      writeFileSync(join(workspace, "test_summary.py"), [
+        "import unittest",
+        "from pathlib import Path",
+        "class Summary(unittest.TestCase):",
+        "    def test_heading(self): self.assertEqual(Path('README.md').read_text().strip(), '# Verified summary')",
+        "    def test_missing(self): self.assertFalse(Path('README.md.missing').exists())",
+      ].join("\n"))
+      writeFileSync(join(workspace, "opencode.json"), JSON.stringify({
+        permission: { bash: { "*": "deny", "python3 -m unittest -q": "allow" } },
+      }))
+      const result = await runCli(workspace, ["run", "--title", "fixture", "Verify README and run tests"])
+      expect(result.code, result.stderr).toBe(0)
+      expect(result.stdout).toContain("fixture-ready")
+      expect(readFileSync(join(workspace, "README.md"), "utf8")).toBe("# Verified summary\n")
+      expect(lastPermit.tool).toBe("shell")
+    } finally {
+      stopServer()
+    }
+  })
+
   test("successful read persists tool message and exits 0", async () => {
     startServer("success")
     try {
@@ -1871,6 +1916,32 @@ exit 1
     }
   })
 
+  test("session recovery 는 다른 세션의 확인을 거부하고 재확인 시 최초 시각을 유지한다", async () => {
+    const workspace = makeWorkspace()
+    const other = seedHistory(workspace)
+    const id = seedHistory(workspace, ["write", "shell"])
+    const recovery = (session: string, ...args: string[]) =>
+      runCli(workspace, ["session", "recovery", session, ...args], { session: false })
+    const listed = await recovery(id)
+    expect(listed.code, listed.stderr).toBe(0)
+    const { attempts } = JSON.parse(listed.stdout)
+    expect(attempts).toHaveLength(2)
+    const ack = ["--ack", attempts[0].id]
+    const denied = await recovery(other, ...ack)
+    expect(denied.code).not.toBe(0)
+    expect(denied.stderr).toContain("attempt_not_found")
+    expect(JSON.parse((await recovery(id)).stdout).attempts).toEqual(attempts)
+    const first = await recovery(id, ...ack)
+    expect(first.code, first.stderr).toBe(0)
+    expect(JSON.parse(first.stdout).attempts).toEqual([
+      { ...attempts[0], reviewedAt: expect.any(Number) },
+      { ...attempts[1], reviewedAt: null },
+    ])
+    const repeated = await recovery(id, ...ack)
+    expect(repeated.code, repeated.stderr).toBe(0)
+    expect(JSON.parse(repeated.stdout)).toEqual(JSON.parse(first.stdout))
+  })
+
   test("강제 종료한 도구 배치의 미확정 호출을 재개 때 보고한다", async () => {
     let permitCalls = 0
     let releasePermit: () => void = () => {}
@@ -1934,7 +2005,7 @@ exit 1
         env: makeEnv(workspace),
         stdin: "ignore",
         stdout: "ignore",
-        stderr: "ignore",
+        stderr: "inherit",
       })
       await Promise.race([
         held,
@@ -2077,7 +2148,7 @@ exit 1
     try {
       const workspace = makeWorkspace()
       const result = await runCli(workspace, ["run", "--check", "--format", "json", "상태 확인"])
-      expect(result.code).toBe(0)
+      expect(result.code, result.stderr).toBe(0)
       const events = result.stdout.trim().split("\n").map((line) => JSON.parse(line))
       expect(events.filter((event) => event.type === "tool_result")).toHaveLength(1)
       expect(events.find((event) => event.type === "tool_result")?.content).toBe(UNRUN_RESULT)

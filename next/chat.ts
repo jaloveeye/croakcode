@@ -1,5 +1,5 @@
 import type { TurnOutcome, TurnPhase } from "./turn-timing"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   applyContextSummary, isContextOverflow, isLargeToolResult, planContextSummary, shortenToolResults,
   type ContextSummaryPlan,
@@ -979,6 +979,8 @@ export async function chatTurn(
   // 발견 도구만으로 끝난 연속 라운드 수. 일반 턴에서만 센다.
   let discoveryRounds = 0
   let discoveryNoticeSent = false
+  // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
+  const discoveryWindow: string[] = []
   const discoveryTurn =
     turnOptions?.toolBudget === undefined &&
     tools.some((tool) => {
@@ -1029,8 +1031,12 @@ export async function chatTurn(
     else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
       requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
     }
-    if (discoveryTurn && !finalizing && !discoveryNoticeSent && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD) {
-      const notice = "[croakcode 탐색 안내] 변경이나 산출물을 요청받았다면 지금까지 확보한 근거로 구현과 핵심 검증을 시작한다. 탐색 자체가 요청이라면 확인한 근거를 정리한다."
+    const alternating = discoveryWindow.length === 4 && discoveryWindow[0] !== discoveryWindow[1]
+      && discoveryWindow[0] === discoveryWindow[2] && discoveryWindow[1] === discoveryWindow[3]
+    if (!finalizing && !discoveryNoticeSent && (alternating || (discoveryTurn && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
+      const notice = alternating
+        ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
+        : "[croakcode 탐색 안내] 변경이나 산출물을 요청받았다면 지금까지 확보한 근거로 구현과 핵심 검증을 시작한다. 탐색 자체가 요청이라면 확인한 근거를 정리한다."
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       discoveryNoticeSent = true
     }
@@ -1353,6 +1359,15 @@ export async function chatTurn(
       }
       for (const call of result.calls.slice(calls.length)) {
         history.push({ role: "tool", content: UNRUN_RESULT, tool_call_id: call.id })
+      }
+      const single = calls.length === 1 ? calls[0] : undefined
+      const last = history.at(-1)
+      if (!discoveryNoticeSent && remainingCalls === undefined && single && DISCOVERY_TOOLS.has(single.function.name)
+          && last?.role === "tool" && typeof last.content === "string" && last.content !== UNRUN_RESULT) {
+        discoveryWindow.push(createHash("sha256").update(callSignature(single)).update("\0").update(last.content).digest("hex"))
+        if (discoveryWindow.length > 4) discoveryWindow.shift()
+      } else {
+        discoveryWindow.length = 0
       }
       if (discoveryTurn && calls.length > 0 && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))) {
         discoveryRounds += 1

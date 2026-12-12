@@ -1,0 +1,6 @@
+{
+  "prompt": "Run python3 -B -I test_config.py first to reproduce the failure. Read settings.txt, then fix only settings.txt using edit to meet the expected value shown by the test. Preserve the other lines and trailing newline. Run the same test again and report the result. No other commands.",
+  "initial": "mode=batch\nretry=0\nformat=json\n",
+  "expected": "mode=batch\nretry=3\nformat=json\n",
+  "test": "from pathlib import Path\nimport unittest\nclass Config(unittest.TestCase):\n    def test_config(self):\n        self.assertEqual(Path('settings.txt').read_text(), 'mode=batch\\nretry=3\\nformat=json\\n')\nunittest.main()\n"
+}

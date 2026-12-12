@@ -93,17 +93,24 @@ def setup(project, experiment=None):
     agent.parent.mkdir(parents=True)
     agent.write_text(ROLE)
 
-def load_provider(config):
+def load_provider(config, override=None):
     # Only the allowlisted provider configuration goes into the OpenCode child's environment.
     js = '''const c = Bun.JSONC.parse(await Bun.file(process.argv[1]).text());
-const p = c.provider["litellm-head"];
+const model = process.argv[2] || c.model;
+const id = typeof model === "string" ? model.split("/")[0] : "";
+if (!id || !model.slice(id.length + 1) || !Object.hasOwn(c.provider ?? {}, id)) process.exit(2);
+const p = c.provider[id];
 for (const key of ["apiKey", "baseURL"]) {
   const value = p.options?.[key];
   const match = typeof value === "string" && /^\\{env:([^}]+)\\}$/.exec(value);
   if (match && !process.env[match[1]]) throw new Error("Missing configured provider environment input");
 }
-console.log(JSON.stringify({provider:{"litellm-head":p}, enabled_providers:["litellm-head"]}));'''
-    return subprocess.check_output(["bun", "-e", js, str(config)], text=True).strip()
+console.log(JSON.stringify([model, JSON.stringify({provider:{[id]:p}, enabled_providers:[id]})]));'''
+    result = subprocess.run(["bun", "-e", js, str(config), override or ""],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError("Check OpenCode JSONC, provider/model and required environment variables")
+    return json.loads(result.stdout)
 
 def run_pair(args, kind, number, provider, experiment=None):
     label = f"{kind}-{experiment}-{number}" if args.experiments else f"{kind}-{number}"
@@ -120,12 +127,25 @@ def run_pair(args, kind, number, provider, experiment=None):
                CROAKCODE_DISABLE_GLOBAL_SKILLS="1", CROAKCODE_DISABLE_GLOBAL_COMMANDS="1",
                CROAKCODE_DISABLE_GLOBAL_PLUGINS="1", CROAKCODE_DISABLE_GLOBAL_MCP="1",
                OPENCODE_DISABLE_MODELS_FETCH="true")
-    if kind == "next":
+    if kind == "dsh":
+        # Never inherit the Croak session or unrelated provider credentials.
+        home = out / "home"
+        home.mkdir(mode=0o700)
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "DSH_HOME": str(home / ".dsh"),
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        if getattr(args, "dsh_tmpdir", None):
+            env["TMPDIR"] = args.dsh_tmpdir
+        if args.dsh_key_env:
+            env[args.dsh_key_env] = os.environ[args.dsh_key_env]
+        tool = [str(args.dsh), "headless", "--patch", str(args.dsh_patch),
+                "--permission-mode", "workspace-write", "--json", args.prompt]
+    elif kind == "next":
         tool = [args.next, "run", "--format", "trace-json", "--model", "croak"]
     else:
         env["OPENCODE_CONFIG_CONTENT"] = provider
-        tool = [args.opencode, "run", "--pure", "--format", "json", "--model", "litellm-head/default"]
-    tool.extend(["--dir", str(project), "--agent", "repeat-eval", "--variant", "low", args.prompt])
+        tool = [args.opencode, "run", "--pure", "--format", "json", "--model", args.opencode_model]
+    if kind != "dsh":
+        tool.extend(["--dir", str(project), "--agent", "repeat-eval", "--variant", "low", args.prompt])
     first_change = None
     deadline = args.timeout
     timed_out = False
@@ -160,7 +180,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--next", type=Path, required=True)
     parser.add_argument("--opencode", default=shutil.which("opencode"))
+    parser.add_argument("--dsh", type=Path, help="opt-in DSH executable for an isolated multi-file trial")
+    parser.add_argument("--dsh-patch", type=Path, help="trusted local headless model route overlay")
+    parser.add_argument("--dsh-key-env", help="one API key variable to forward to DSH")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--opencode-model", help="provider/model (default: OpenCode JSONC model)")
     parser.add_argument("--opencode-config", type=Path, default=Path.home() / ".config/opencode/opencode.jsonc")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=150)
@@ -169,18 +193,41 @@ def main():
     args = parser.parse_args()
     if args.repeat < 1 or args.timeout < 1 or (not args.experiments and not args.opencode):
         parser.error("positive repeat and timeout values and an OpenCode executable are required")
+    if bool(args.dsh) != bool(args.dsh_patch) or (args.dsh_key_env and not args.dsh):
+        parser.error("--dsh and --dsh-patch must be supplied together")
+    if args.dsh:
+        if args.experiments or args.scenario != "multi-file":
+            parser.error("DSH workspace-write is not equivalent to the permission scenario")
+        if args.dsh_key_env and (not args.dsh_key_env.endswith("_API_KEY") or not os.getenv(args.dsh_key_env)):
+            parser.error("expected a populated *_API_KEY variable")
+        args.dsh = args.dsh.resolve(strict=True)
+        args.dsh_patch = args.dsh_patch.resolve(strict=True)
+        if not args.dsh.is_file() or not os.access(args.dsh, os.X_OK) or not args.dsh_patch.is_file():
+            parser.error("DSH requires an executable and a patch file")
     args.next = args.next.resolve(strict=True)
-    provider = None if args.experiments else load_provider(args.opencode_config.resolve(strict=True))
+    provider = None
+    if not args.experiments:
+        try:
+            args.opencode_model, provider = load_provider(args.opencode_config.resolve(strict=True), args.opencode_model)
+        except ValueError as error:
+            parser.error(str(error))
     args.output = args.output.resolve()
     args.output.mkdir(mode=0o700)
     args.prompt = PERMISSION_PROMPT if args.scenario == "permission" else PROMPT
     (args.output / "prompt.txt").write_text(args.prompt)
     with args.next.open("rb") as binary:
-        next_sha = hashlib.file_digest(binary, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(chunk)
+        next_sha = digest.hexdigest()
     (args.output / "manifest.json").write_text(json.dumps({
         "alg": "sha256", "files": {name: hashlib.sha256(content.encode()).hexdigest() for name, content in SOURCE.items()},
         "prompt": hashlib.sha256(args.prompt.encode()).hexdigest(), "role": hashlib.sha256(ROLE.encode()).hexdigest(),
         "permissions": hashlib.sha256(json.dumps(PERMISSION).encode()).hexdigest(),
+        "dsh": {"patch_sha256": hashlib.sha256(args.dsh_patch.read_bytes()).hexdigest(),
+                "policy": "workspace-write", "comparable": False} if args.dsh else None,
+        "next_model": "croak", "requested_variant": "low",
+        "opencode_model": None if args.experiments else args.opencode_model,
         "next_binary": next_sha, "repeat": args.repeat, "timeout_seconds": args.timeout,
     }, indent=2))
     for number in range(1, args.repeat + 1):
@@ -191,6 +238,10 @@ def main():
                 run_pair(args, "next", number, provider, experiment)
             continue
         kinds = ("next", "opencode") if number % 2 == 1 else ("opencode", "next")
+        if args.dsh:
+            group = ("next", "opencode", "dsh")
+            offset = (number - 1) % len(group)
+            kinds = group[offset:] + group[:offset]
         for kind in kinds:
             run_pair(args, kind, number, provider)
 

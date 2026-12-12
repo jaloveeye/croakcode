@@ -47,6 +47,6 @@ echo
 for dir in "$OUT_ROOT"/croakcode-*/; do
   bin="$(ls "$dir"bin/croakcode* 2>/dev/null | head -1)"
   [[ -n "$bin" ]] || die "no binary in $dir"
-  printf '%-28s %6s MB  %s\n' "$(basename "$dir")" "$(( $(stat -c %s "$bin") / 1024 / 1024 ))" "$(sha256sum "$bin" | cut -c1-16)"
+  printf '%-28s %6s MB  %s\n' "$(basename "$dir")" "$(( $(wc -c < "$bin") / 1024 / 1024 ))" "$(sha256sum "$bin" | cut -c1-16)"
 done
 echo "version $version"
