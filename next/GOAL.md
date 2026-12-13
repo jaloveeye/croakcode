@@ -244,7 +244,7 @@ TUI는 보이는 기능은 많이 따라왔고 셸 승인 질문·`!` 셸 모드
 
 | 기능 | 기존 | `next/` | 상태 | 부족한 점 |
 |---|---|---|---|---|
-| gate 로그인/로그아웃/whoami | 있음 | PKCE, 토큰 자동 갱신, 인증/콘솔 호출에 배포 버전(`x-croak-client-version`) 전송 | 부분~동등 | gate 한정 |
+| gate 로그인/로그아웃/whoami | 있음 | 세션 파일 변경 시 재로그인 전파, PKCE, 토큰 자동 갱신, 인증/콘솔 호출에 배포 버전(`x-croak-client-version`) 전송 | 부분~동등 | gate 한정 |
 | 다중 공급자 인증 | 있음 | `/auth` API로 API/OAuth/well-known 자격 증명을 저장·삭제하지만 모델 라우팅은 게이트 단일 공급자 범위 고정 | 의도적 | 임의 공급자 모델 호출·공급자별 설정 없음 |
 | 정책(전역/세션 deny, 패턴) | 있음 | `deny`, `sessions[*]`, `prefix*`, `/agent-perm` | 부분~동등 | 세부 규칙 차이 |
 | 서명 permit | 있음 | read/lsp/edit/glob/shell 등 기본 도구와 websearch·webfetch·MCP·플러그인 등 모든 도구 실행 전에 permit. 게이트와 같은 canonical JSON(키 정렬) args hash, 임의 도구용 `authorizeAnyTool`, 실패 시 `UNRUN_RESULT`. 셸 임의 argv는 전용 승인 대화상자 뒤 permit, 세션·프로젝트·워크스페이스·전역 한정 항상 허용·항상 거부와 `/permissions deny` 편집 지원 | 부분~동등 | 세부 규칙 차이 |
@@ -382,13 +382,13 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 ## 15. 다음 갱신 체크리스트
 
-- [ ] 이번 작업이 바꾼 기능 행을 찾아 상태/부족한 점을 갱신했다
-- [ ] 상태를 올린 경우 코드 경로와 테스트/실행 결과를 기록했다
-- [ ] 실행하지 않은 테스트를 “통과”로 쓰지 않았다
-- [ ] 의도적 차이와 미구현을 구분했다
-- [ ] “현재 스냅샷”의 커밋·기준일을 갱신했다
-- [ ] “변경 이력”에 날짜·커밋·변경·검증을 추가했다
-- [ ] `EQUIVALENCE.md`의 상세 매트릭스와 모순되지 않는지 확인했다
+- [x] 이번 작업이 바꾼 기능 행을 찾아 상태/부족한 점을 갱신했다
+- [x] 상태를 올린 경우 코드 경로와 테스트/실행 결과를 기록했다
+- [x] 실행하지 않은 테스트를 “통과”로 쓰지 않았다
+- [x] 의도적 차이와 미구현을 구분했다
+- [x] “현재 스냅샷”의 커밋·기준일을 갱신했다
+- [x] “변경 이력”에 날짜·커밋·변경·검증을 추가했다
+- [x] `EQUIVALENCE.md`의 상세 매트릭스와 모순되지 않는지 확인했다
 
 ## 16. 변경 이력
 
@@ -498,6 +498,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 | 2026-12-07 | next-release | `next` 전용 비파괴 릴리스 경로를 추가한다. `next/version.ts` 단일 버전, `scripts/package-next-release.py`(Bun compile 5개 타깃, tar.gz/zip, `SHA256SUMS`, `croakcode-next` manifest), `scripts/install-next.sh`(`~/.local/share/croakcode-next`와 `~/.local/bin/croakcode-next`만 설치), `package:next`/`install:next` 스크립트, `next release` CI(태그 시 GitHub Release)를 추가하고 기존 upstream `croakcode` 릴리스/설치 경로는 유지한다(`next/version.ts`, `next/cli.ts`, `next/update.ts`, `scripts/package-next-release.py`, `scripts/install-next.sh`, `.github/workflows/next-release.yml`, `tests/next-release.test.mjs`, 문서) | `bun run test:next` 754 pass / 0 fail, `bun run test` 180 pass / 0 fail, `bun run build:next` 통과, `node --test tests/next-release.test.mjs` 통과, `bun run package:next` 5개 타깃 아카이브 생성, 임시 HOME 대상 `install-next.sh` 설치·`--version` 실행, 기존 `croakcode` 보존·체크섬 거부·windows zip 거부 확인 |
 | 2026-12-07 | tui-plugin-runtime | TUI 플러그인 런타임 API를 확장한다. `api.kv`(플러그인 id별 JSON 영속), `api.event.on`(세션 이벤트 타입/`*` 구독), `api.state`(세션 메시지·상태·todo·diff·permission·question·lsp·mcp), `api.client.session`(`children`/`abort`/`prompt(Async)`), `api.route`(current 세션 바인딩·register/navigate), `api.lifecycle.signal`·`onDispose` 해제, 업스트림 TUI Message 모양의 메시지·Part 스냅샷, 승인 큐 기반 `permission` 상태를 구현한다. JSX 다이얼로그는 받기만 하는 no-op이다. 세션은 idle/busy 전환, 턴 오류, `session.idle`/`session.deleted`, chat `message.updated`/`message.part.updated`를 `onPluginEvent`로 TUI 로더에 전달하고, `tui.start`가 현재 세션 접근자를 `bindState`로 연결한다(`next/tui-plugins.ts`, `next/session.ts`, `next/tui.ts`, `next/cli.ts`, 테스트) | `bun run test:next` 754 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, kv 영속·이벤트 구독/해제·state 바인딩/프롬프트·lifecycle abort·세션 이벤트/스냅샷 테스트 통과 |
 | 2026-12-07 | tui-plugin-loader | `tui.json` TUI 플러그인 로더를 추가한다. 전역(데이터 디렉터리 또는 `CROAKCODE_TUI_CONFIG`)·프로젝트 `.croakcode/tui.json(c)`의 `plugin` 배열을 읽어 `configPlugin`으로 상대 경로를 절대화하고 TUI 엔트리를 import한 뒤 `tui(api, options)`를 호출한다. `keymap.registerLayer({commands})`의 `slashName` 명령을 TUI 입력에서 실행하되 세션이 직접 처리하는 이름은 세션을 우선하고, `slots.register`를 수집하고 `sidebar_content` 텍스트를 사이드바에 렌더한다(프롬프트/footer 슬롯은 등록만, 슬롯은 세션마다 한 번 평가). 프로젝트 플러그인은 `CROAKCODE_TRUST_PROJECT_PLUGINS=1`일 때만 로드하고 id 중복은 한 번만, 모듈/엔트리 오류는 로그로 남긴다. CLI의 새 세션·attach TUI 양쪽에 연결하고 종료 시 `lifecycle.onDispose` 정리를 실행한다(`next/tui-plugins.ts`, `next/tui.ts`, `next/session.ts`, `next/cli.ts`, `next/config.ts`, 테스트) | `bun run test:next` 748 pass / 0 fail, `bun run build:next` 통과, 플러그인 명령·슬롯 수집/렌더, 세션 명령 우선, 신뢰 옵트인·중복 id·오류 격리, 사이드바 슬롯 테스트 통과 |
+| 2026-12-07 | `2abc233` | 같은 PC의 여러 세션/프로세스가 `session.json` 하나를 공유할 때, 한쪽에서 다시 로그인하면 실행 중인 다른 세션도 새 토큰·permit 키를 쓴다. `sessionRevision()` 지문으로 캐시한 게이트가 로그인·로그아웃을 감지해 origin/publicKey/CA를 다시 읽고, 토큰 갱신 중 새 로그인이 저장되면 이전 refresh의 401이 새 세션을 지우거나 성공 응답이 덮어쓰지 않는다. `exchange()` 저장도 같은 파일 잠금으로 직렬화한다(`next/auth.ts`, `next/gate.ts`, `next/auth.test.ts`) | `bun run test:next` 740 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, 다른 세션 로그인 전파·캐시 게이트 재로드·이전 refresh 401/성공 응답이 새 로그인을 보존하는 회귀 테스트 통과 |
 | 2026-12-04 | tui-fork-table | TUI 메시지 포크와 마크다운 표 렌더링을 추가한다. `/fork [메시지 번호]`는 현재 이력을 그 지점까지 새 세션 id로 복제해 `parent_id`를 남기고, TUI/REPL 호스트는 새 이력 저장소와 세션을 다시 띄운다. 마크다운 표는 셀을 `│`로 이어 렌더링하고 구분선 다음 행을 헤더로 강조하며 표 구분선은 `─`로 표시한다(`next/session.ts`, `next/cli.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 736 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, `/fork` 복제·호스트 알림과 표 셀/헤더 렌더링 테스트 통과 |
 | 2026-12-04 | croak-hardening | `/croak` 영속·재시도·원격 답변: 요청·대상 상태를 세션 이름별 파일에 원자적으로 저장하고 시작 시 미완료 대상을 오류로 복구하며 `/rename`을 따라 옮긴다. 응답 75초 제한과 `/croak retry`(실패 대상만 재전송)를 추가하고, `POST /session/:id/croak`가 활성 세션이면 busy, 아니면 저장 이력으로 도구 없는 답변을 만들며 attach가 로컬 받은편지함 질문을 이 API로 답한다(`next/croak.ts`, `next/session.ts`, `next/server.ts`, `next/attach.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 734 pass / 0 fail, `bun run build:next` 통과, `bun run test:e2e-tui` 전체 통과, croak 재시작/rename 영속·retry·원격 답변 API·attach 받은편지함·TUI view 테스트 통과 |
 | 2026-12-04 | croak-broadcast | `/croak` 세션 브로드캐스트: 살아 있는 다른 로컬 세션에 질문을 보내고 각 세션이 도구 없이 현재 맥락으로 자동 답변한다. peer 메시지에 `kind`/`requestID`를 실어 요청·응답을 연결하고, `/croak view`·`cancel`·`on|off`·`clear`와 TUI 명령 팔레트 항목을 추가한다. 자동 응답은 동시에 하나만 실행하며 busy/시간 초과/오류/수신 거부를 요청자에게 답하고, 질문은 32,000자로 제한한다(`next/peers.ts`, `next/session.ts`, `next/tui.ts`, 테스트) | `bun run test:next` 729 pass / 0 fail, `bun run build:next` 통과, `/croak` 브로드캐스트·자동 답변 수집·`/croak view`·`/croak off`·수신 거부·대상/상태 표시 테스트 통과 |

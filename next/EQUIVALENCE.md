@@ -339,6 +339,7 @@ TUI는 질문·선택지·직접 입력 줄을 대화상자에 보여 주며 답
 | `/logout`, `/whoami` | `/logout`, `/whoami`(계정·등급·규칙 표시) | ✅ |
 | 게이트 모드 + 서명 permit | permit-gated `read`·`lsp` 등 기본 도구 + websearch/webfetch/MCP/플러그인 임의 도구(`authorizeAnyTool`), canonical args hash, 실패 시 `UNRUN_RESULT`(gate.ts) | △ 부분 |
 | 토큰 자동 갱신 | 만료 10분 전 자동 갱신, 401이면 세션 정리(`auth.ts`) | ✅ |
+| 여러 세션 간 로그인 공유 | `session.json` 변경 지문을 비교해 캐시한 게이트가 새 토큰·permit 키를 다시 읽고, 갱신 중 새 로그인을 지우거나 덮어쓰지 않음(`auth.ts`, `gate.ts`) | ✅ |
 | 모델·variant | 게이트 모델 목록, `/model <별칭> <수준>`, `reasoning_effort`, `/provider`의 `variants` | △ 다중 공급자 없음(의도적 gate 범위) |
 | 다단 정책 규칙(전역/세션 deny) | `deny` + `sessions["*"]` + `sessions[<id>]`, `*`/`prefix*` 패턴, `/agent-perm` | ✅ |
 | 위임 런타임(Phase 4: 감사·영속 태스크·백그라운드·취소) | `task`(깊이 3, 부모∩자식 도구, 한 턴 다중 task 병렬) + `tasks`/`task_audit` 영속, `task_id` 재개, 백그라운드 실행·완료 알림, `/tasks` 상태·결과·감사·취소/principal 폐기, 결과 전달 가드(CX-03), 원격 태스크 조회/취소 API, permit nonce 재사용 방지, principal 발급·폐기·capability/만료, permit nonce 감사, run-id 기반 deliverable, 정책 리비전 감사, run/grant 레지스트리·감사 연결, 세션 루트 run(1세션 1활성), 실행 직전 정책∩principal∩부모 run∩모든 grant 경로∩scope 교집합 검사, 규칙 기반 capability(pattern/action)·scope/constraint 상승 차단·위임 권한 전용 승인 대화상자 | △ 업스트림 delegation 레지스트리·조직 정책 레이어와 구조 차이 |
@@ -935,7 +936,8 @@ python3 -B scripts/next-repeat-eval/summarize.py "$EVAL_RUNS"
    완료. legacy DB가 있으면 next 신규 세션·메시지를 자동 mirror 하고, legacy 세션 append와 undo/redo/compact 반영까지
    동작한다(`CROAKCODE_LEGACY_WRITE=0`으로 해제). 호환 DB가 없을 때 새 legacy DB를 만들지 않는 제한은 남는다.
 3. **인증/거버넌스**: 완료. `/login`·`/logout`·`/whoami`(PKCE), 만료 10분 전 토큰 자동 갱신,
-   전역/세션 다단 정책과 `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
+   세션 파일 변경 감지로 같은 PC의 다른 실행 중 세션에도 재로그인 전파, 전역/세션 다단 정책과
+   `/agent-perm`, 게이트 요청마다 갱신 토큰 사용. 위임·감사는 4번.
 4. **에이전트/위임**: 역할 선택과 `task` 위임 완료(깊이 3, 부모∩자식 도구, 역할 deny·permit·정책).
    한 턴 다중 도구 호출과 `task` 병렬 실행(최대 4), `tasks`/`task_audit` 영속·`task_id` 재개·백그라운드·`/tasks` 취소·도구 결정 감사,
    principal 발급·폐기(`/tasks revoke`)·grant capability/만료·실행 직전 권한 검사까지 완료.
