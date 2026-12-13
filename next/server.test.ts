@@ -587,6 +587,18 @@ describe("serve API", () => {
     expect(preflight.headers.get("access-control-allow-origin")).toBe("https://app.example")
   })
 
+  // 테스트 타임아웃에 맡긴다. 읽기 경쟁에서 버려진 요청이 첫 출력을 소비하면 안 된다.
+  async function readStartupLine(reader: ReadableStreamDefaultReader<Uint8Array>) {
+    const decoder = new TextDecoder()
+    let line = ""
+    while (!line.includes("\n")) {
+      const { done, value } = await reader.read()
+      if (done) throw new Error("서버 시작 안내 전에 stdout이 닫혔다: " + line)
+      line += decoder.decode(value, { stream: true })
+    }
+    return line
+  }
+
   test("CLI serve가 실제 포트를 출력하고 SIGTERM으로 정상 종료한다", async () => {
     const proc = Bun.spawn([process.execPath, join(import.meta.dir, "cli.ts"), "serve", "--port", "0"], {
       cwd: root,
@@ -595,16 +607,7 @@ describe("serve API", () => {
       stderr: "pipe",
     })
     const reader = proc.stdout.getReader()
-    const decoder = new TextDecoder()
-    let line = ""
-    const deadline = Date.now() + 5_000
-    while (!line.includes("\n") && Date.now() < deadline) {
-      const chunk = await Promise.race([
-        reader.read(),
-        sleep(100).then(() => ({ done: false, value: undefined }) as const),
-      ])
-      if (chunk.value) line += decoder.decode(chunk.value, { stream: true })
-    }
+    const line = await readStartupLine(reader)
     expect(line).toContain("croakcode-next server listening on http://127.0.0.1:")
     const port = Number(/:(\d+)/.exec(line)?.[1])
     expect(port).toBeGreaterThan(0)
@@ -651,16 +654,7 @@ describe("serve API", () => {
       },
     )
     const reader = proc.stdout.getReader()
-    const decoder = new TextDecoder()
-    let line = ""
-    const deadline = Date.now() + 5_000
-    while (!line.includes("\n") && Date.now() < deadline) {
-      const chunk = await Promise.race([
-        reader.read(),
-        sleep(100).then(() => ({ done: false, value: undefined }) as const),
-      ])
-      if (chunk.value) line += decoder.decode(chunk.value, { stream: true })
-    }
+    const line = await readStartupLine(reader)
     expect(line).toContain("croakcode-next web interface on http://127.0.0.1:")
     const port = Number(/:([0-9]+)/.exec(line)?.[1])
     expect(port).toBeGreaterThan(0)
@@ -688,16 +682,7 @@ describe("serve API", () => {
       stderr: "pipe",
     })
     const reader = proc.stdout.getReader()
-    const decoder = new TextDecoder()
-    let line = ""
-    const deadline = Date.now() + 5_000
-    while (!line.includes("\n") && Date.now() < deadline) {
-      const chunk = await Promise.race([
-        reader.read(),
-        sleep(100).then(() => ({ done: false, value: undefined }) as const),
-      ])
-      if (chunk.value) line += decoder.decode(chunk.value, { stream: true })
-    }
+    const line = await readStartupLine(reader)
     expect(line).toContain("croakcode-next web interface on http://127.0.0.1:")
     const port = Number(/:([0-9]+)/.exec(line)?.[1])
     expect(port).toBeGreaterThan(0)

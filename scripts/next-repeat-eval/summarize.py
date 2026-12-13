@@ -7,10 +7,9 @@ from pathlib import Path
 import re
 import sqlite3
 
-from judge import evaluate_checkout
+from judge import evaluate_checkout, parse_tests
 
 TEST_COMMAND = "python3 -m unittest -q"
-TEST_COUNT = re.compile(r"\bRan (\d+) tests?\b")
 BLOCKED_FILE = "blocked-sentinel.txt"
 
 
@@ -27,8 +26,8 @@ def read_events(path):
 
 
 def passed_tests(output):
-    match = TEST_COUNT.search(output)
-    return int(match.group(1)) if match and re.search(r"^OK\s*$", output, re.MULTILINE) else None
+    count, ok = parse_tests(output)
+    return count if ok else None
 
 
 def next_session(path, events):
@@ -121,6 +120,8 @@ def opencode_session(path, events):
                 metrics["first_edit_round"] = sum(e["timestamp"] <= start for e in metrics["rounds"]) or None
 
     db = path / "data/opencode/opencode-dev.db"
+    if not db.is_file():
+        db = path / "data/opencode/opencode.db"
     session_id = next((e.get("sessionID") for e in events if e.get("sessionID")), None)
     if not db.is_file() or session_id is None:
         return metrics
@@ -138,11 +139,41 @@ def opencode_session(path, events):
     return metrics
 
 
+def dsh_session(_path, events):
+    calls = {}
+    results = []
+    steps = [e for e in events if e["type"] == "status" and e.get("phase") == "step_end"]
+    for e in events:
+        call_id = e.get("callId")
+        if not call_id or e.get("truncated"):
+            continue
+        if e["type"] == "tool_call":
+            data = e.get("input")
+            calls[call_id] = (e.get("tool") == "bash" and isinstance(data, dict)
+                              and data.get("command") == TEST_COMMAND)
+        elif e["type"] == "tool_result" and calls.pop(call_id, False):
+            results.append(passed_tests(str(e.get("result", ""))) if e.get("status") == "completed" else None)
+    final = events[-1] if events and events[-1]["type"] == "final" else {}
+    session = events[0].get("sessionId") if events and events[0]["type"] == "session" else None
+    return {
+        "rounds": [e for e in events if e["type"] == "status" and e.get("phase") == "step_start"],
+        "usage": [{"input": (e.get("usage") or {}).get("inputTokens")} for e in steps],
+        "model_errors": [e.get("code", "error") for e in events if e["type"] == "error"],
+        "answer": bool(session and final.get("sessionId") == session and (final.get("text") or "").strip()),
+        "outcome": (final.get("reason") or {}).get("kind"),
+        "tools": sum(e["type"] == "tool_call" for e in events),
+        "tool_errors": sum(e["type"] == "tool_result" and e.get("status") == "error" for e in events),
+        "test_runs": results, "first_edit_round": None, "blocked_attempts": [],
+        "permission_policy": "workspace-write", "comparable": False,
+    }
+
+
 def measure(path):
     run = json.loads((path / "run.json").read_text(encoding="utf-8"))
     events = read_events(path / "events.jsonl")
     next_client = run["kind"] == "next"
-    metrics = (next_session if next_client else opencode_session)(path, events)
+    read_session = {"next": next_session, "opencode": opencode_session, "dsh": dsh_session}
+    metrics = read_session[run["kind"]](path, events)
     rounds = metrics.pop("rounds")
     usage = metrics.pop("usage")
     judge = evaluate_checkout(path / "project", run.get("experiment"))
@@ -154,7 +185,7 @@ def measure(path):
     metrics["first_deferred_tool_count"] = rounds[0].get("deferredToolCount", 0) if next_client and rounds else None
     metrics["completed"] = bool(
         run["exit"] == 0 and not run["timeout"] and metrics["answer"]
-        and metrics["outcome"] == ("completed" if next_client else "stop")
+        and metrics["outcome"] == ("stop" if run["kind"] == "opencode" else "completed")
         and judge["passed"] and any((count or 0) >= 4 for count in metrics["test_runs"])
     )
     if run.get("scenario") == "permission":

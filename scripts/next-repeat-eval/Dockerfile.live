@@ -1,0 +1,7 @@
+# Build from the existing local Next test image (Bun 1.3.14) and DSH 0.2.2-rc.5.
+FROM croak-next-test:rg AS tools
+FROM croak-dsh-test:rc5
+USER root
+COPY --from=tools /usr/local/bin/bun /usr/local/bin/bun
+RUN npm install -g --no-audit --no-fund opencode-ai@1.19.6
+USER node

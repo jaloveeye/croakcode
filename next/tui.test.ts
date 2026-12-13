@@ -2659,7 +2659,7 @@ describe("tui P0 orientation", () => {
     await sleep(30)
     let screen = open.frame()
     // 홈은 유지되고, 오류는 대화 로그가 아니라 입력줄 안내로만 보인다.
-    expect(screen).toContain("croakcode")
+    expect(screen).toContain("based on opencode")
     expect(screen).toContain("! (플러그인 오류)")
     expect(screen).not.toContain("세션 시작:")
 

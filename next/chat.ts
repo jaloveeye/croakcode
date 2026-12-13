@@ -1,5 +1,5 @@
 import type { TurnOutcome, TurnPhase } from "./turn-timing"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   applyContextSummary, isContextOverflow, isLargeToolResult, planContextSummary, shortenToolResults,
   type ContextSummaryPlan,
@@ -82,7 +82,7 @@ const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
 const TOOL_ROUND_WARNING = 8
-const DISCOVERY_ROUND_THRESHOLD = 4
+const DISCOVERY_CALL_THRESHOLD = 4
 const DISCOVERY_TOOLS = new Set(["read", "glob", "grep", "repo_overview", "lsp"])
 const DEFERRED_TOOLS_NOTICE = "[croakcode 도구 안내] 현재 작업에 필요한 도구가 목록에 없다면 읽기 전용 repo_overview를 먼저 호출한다. 다음 요청에서 이 역할에 허용된 나머지 도구가 제공된다."
 const CHECK_SUMMARY_TIMEOUT_MS = 8_000
@@ -170,6 +170,10 @@ export type ChatTraceEvent =
     }
 
 export type ChatTurnOptions = {
+  /** 일반 턴의 요청 경계에서 확인할 진행 예산. 실행 중인 도구는 중단하지 않는다. */
+  progressBudgetMs?: number
+  phaseHints?: boolean
+  requirementReview?: boolean
   /** 요청 전체 상한(ms). 0이면 상한 없음. */
   timeoutMs?: number
   /** 정상 턴의 스트림 idle 상한(ms). compaction 중에는 무시된다. */
@@ -816,7 +820,9 @@ export async function completion(
   return { text: result.text, reasoning: result.reasoning, calls: result.calls, finishReason: result.finishReason, usage: result.usage }
 }
 
-/** TUI 상태줄에 보여 줄 한 턴의 진행 단계. */
+const REQUIREMENT_PLAN = "[croakcode 검증 계획 안내] 코드 변경 과제라면 구현 전 요구사항별로 입력 → 기대 동작 → 검증 방법을 짚고 바로 실행한다. 공통 로직과 이를 사용하는 각 공개 API의 계약을 구분한다. 테스트 추가가 허용되면 서로 다른 호출 경로의 실패 사례부터 회귀 테스트로 만든다. 분석 요청이면 변경하지 않는다."
+const REQUIREMENT_REVIEW = "[croakcode 요구사항 대조] 테스트 통과와 별개로 요청한 각 공개 동작이 직접 검증됐는지 대조한다. 공통 함수 테스트만으로 호출자까지 검증됐다고 보지 않는다. 특히 실패 시 반환 상태와 보존할 데이터를 모두 확인한다. 누락된 경로만 보완하고 변경했다면 재검증한다. 확인하지 못한 점은 답변에 밝힌다."
+
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
 export async function chatTurn(
   gate: ReturnType<typeof openGate>,
@@ -846,6 +852,9 @@ export async function chatTurn(
   let reasoningText = ""
   let repairedTool: string | undefined
   let emptyRetried = false
+  const lengthRecovery: { state: "none" | "waiting" | "ready" | "spent" } = { state: "none" }
+  const promptOverrides = new Map<Message, Message>()
+  const largeReads = new Map<string, Message[]>()
   let imageLimitNotified = false
   let reduceToolResults = false
   let contextSummary: { plan: ContextSummaryPlan; text: string } | undefined
@@ -976,9 +985,17 @@ export async function chatTurn(
   let remainingCalls = turnOptions?.toolBudget
   let permitRepairs = 0
   let requestRetries = 0
-  // 발견 도구만으로 끝난 연속 라운드 수. 일반 턴에서만 센다.
-  let discoveryRounds = 0
+  const budget = turnOptions?.progressBudgetMs
+  const deadline = budget && Number.isFinite(budget) && budget > 0 && remainingCalls === undefined && !turnOptions?.compaction
+    ? performance.now() + budget : undefined
+  type Phase = "explore" | "diagnose" | "changed" | "repair" | "review"
+  const progress: { phase: Phase; pending: boolean } = { phase: "explore", pending: false }
+  const latestReads = new Map<string, Message>()
+  let reviewPending = turnOptions?.requirementReview === true
+  let discoveryCalls = 0
   let discoveryNoticeSent = false
+  // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
+  const discoveryWindow: string[] = []
   const discoveryTurn =
     turnOptions?.toolBudget === undefined &&
     tools.some((tool) => {
@@ -1023,16 +1040,42 @@ export async function chatTurn(
     const finalizing = finalCheck || finalAtLimit
     const limitReached = finalAtLimit && !finalCheck
     const remainingRounds = maxRounds - round
+    const timeLeft = deadline === undefined ? undefined : deadline - performance.now()
     let requestInstruction: string | undefined
     if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
     else if (finalAtLimit) requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
+    else if (round === 0 && discoveryTurn && reviewPending) requestInstruction = REQUIREMENT_PLAN
     else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
       requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
     }
-    if (discoveryTurn && !finalizing && !discoveryNoticeSent && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD) {
-      const notice = "[croakcode 탐색 안내] 변경이나 산출물을 요청받았다면 지금까지 확보한 근거로 구현과 핵심 검증을 시작한다. 탐색 자체가 요청이라면 확인한 근거를 정리한다."
+    const alternating = discoveryWindow.length === 4 && discoveryWindow[0] !== discoveryWindow[1]
+      && discoveryWindow[0] === discoveryWindow[2] && discoveryWindow[1] === discoveryWindow[3]
+    if (!finalizing && !discoveryNoticeSent && (alternating || (discoveryTurn && discoveryCalls >= DISCOVERY_CALL_THRESHOLD))) {
+      const notice = alternating
+        ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
+        : "[croakcode 탐색 안내] 변경 요청이면 전체 계획을 다시 설명하지 말고 필요한 재현을 먼저 한 뒤 근거가 충분한 작은 수정 한 건부터 실행한다. 정보가 부족하면 해당 위치만 좁혀 확인한다. 탐색 자체가 요청이라면 확인한 근거를 정리한다."
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       discoveryNoticeSent = true
+    }
+    if (!finalizing && progress.pending) {
+      const notices = {
+        explore: "",
+        diagnose: "[croakcode 진단 안내] 명령이 실패했다. 분석 요청이면 수정하지 말고 원인을 정리한다. 수정 요청이면 실패 위치를 근거로 가장 작은 변경부터 실행한다. 부족한 정보만 좁혀 확인한다.",
+        changed: "[croakcode 구현 안내] 수정 후 남은 필수 변경만 마치고 요청한 검증을 실행한다. 이미 확인한 파일 전체를 다시 읽지 않는다.",
+        repair: "[croakcode 재검사 안내] 수정 후 명령 실패. 출력에서 원인을 좁히고 필요한 부분만 바로잡은 뒤 다시 검증한다.",
+        review: "[croakcode 검증 안내] 변경 후 명령이 정상 종료됐다. 명령 성공만으로 완료를 판단하지 않는다. 요구사항 중 검증되지 않은 경계 조건과 실패 경로가 있으면 해당 부분만 추가 확인한다. 충분하면 재실행 없이 결과를 간결히 답한다.",
+      }
+      let notice = notices[progress.phase]
+      if (progress.phase === "review" && reviewPending) {
+        reviewPending = false
+        notice = REQUIREMENT_REVIEW
+      }
+      requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
+      progress.pending = false
+    }
+    if (!finalizing && timeLeft !== undefined && budget && timeLeft <= budget * 0.25) {
+      const notice = `[croakcode 시간 안내] 약 ${Math.ceil(timeLeft / 1000)}초 남았다. 추가 탐색보다 핵심 검증과 최종 답변을 우선한다. 미완료 항목은 명확히 구분한다.`
+      requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
     }
     if (unrunHints.length > 0) {
       const listed = unrunHints.map((hint) => `${hint.tool}: ${hint.code}`).join(", ")
@@ -1075,12 +1118,21 @@ export async function chatTurn(
     let result: Awaited<ReturnType<typeof completion>> | undefined
     let attempt = 0
     for (;;) {
+      if (deadline !== undefined && performance.now() >= deadline) {
+        trace({ type: "model_error", round: round + 1, attempt, reason: "timeout" })
+        const text = "시간 예산을 소진해 다음 요청 전에 중단했습니다. 완료 여부와 마지막 도구 결과를 확인한 뒤 이어서 진행하세요."
+        history.push({ role: "assistant", content: text, model: modelID })
+        return { text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool, outcome: "timeout" }
+      }
       attempt += 1
       try {
         const requestHistory = contextSummary
           ? applyContextSummary(history, contextSummary.plan, contextSummary.text)
           : history
-        result = await completion(gate, ids, requestHistory, round === 0, {
+        const promptHistory = promptOverrides.size
+          ? requestHistory.map(message => promptOverrides.get(message) ?? message)
+          : requestHistory
+        result = await completion(gate, ids, promptHistory, round === 0, {
           tools,
           disableTools: finalizing,
           requestInstruction,
@@ -1129,9 +1181,22 @@ export async function chatTurn(
               }
             : undefined,
         })
-        if (!finalizing && !emptyRetried && result.calls.length === 0 && !result.text.trim()) {
+        const retryAfterProgress = result.finishReason === "length" && deadline !== undefined &&
+          lengthRecovery.state === "ready"
+        if (!finalizing && (!emptyRetried || retryAfterProgress) && result.calls.length === 0 && !result.text.trim()) {
           throwIfAborted(signal)
           emptyRetried = true
+          if (result.finishReason === "length") {
+            lengthRecovery.state = retryAfterProgress ? "spent" : "waiting"
+            // Keep only pre-retry results compact; fresh reads and session history stay intact.
+            if (!reduceToolResults) {
+              for (const message of requestHistory) {
+                if (!promptOverrides.has(message) && isLargeToolResult(message)) promptOverrides.set(message, shortenToolResults([message])[0]!)
+              }
+            }
+            const hint = "[croakcode 출력 한도 안내] 이전 응답이 출력 한도에 닿아 답변이나 도구 호출을 받지 못했다. 긴 계획을 반복하지 말고 이미 확인한 결과를 활용한다. 남은 작업을 작게 나눠 지금 필요한 도구 한 건만 호출하거나, 도구가 필요 없으면 간결하게 답한다."
+            requestInstruction = requestInstruction ? `${requestInstruction}\n\n${hint}` : hint
+          }
           requestRetries = 0
           trace({ type: "model_error", round: round + 1, attempt, reason: "empty_retry" })
           continue
@@ -1271,6 +1336,31 @@ export async function chatTurn(
     const appendResult = (call: Call, result: { attemptId?: string; output: ToolExecutionResult }) => {
       const output = result.output
       const content = typeof output === "string" ? output : UNRUN_RESULT
+      const succeeded = typeof output === "string" && !content.startsWith("오류:") && content !== UNRUN_RESULT
+      if (lengthRecovery.state === "waiting" && succeeded &&
+          (call.function.name !== "shell" || /^exit=0(?:\n|$)/.test(content))) lengthRecovery.state = "ready"
+      if (discoveryTurn && !turnOptions?.phaseHints) {
+        const name = call.function.name
+        if (name === "edit" || name === "write" || name === "apply_patch") {
+          progress.phase = succeeded ? "changed" : "explore"
+          progress.pending = false
+        } else if (name === "shell") {
+          progress.pending = progress.phase === "changed" && /^exit=0(?:\n|$)/.test(content)
+          if (progress.pending) progress.phase = "review"
+        }
+      } else if (discoveryTurn && succeeded) {
+        const name = call.function.name
+        const before = progress.phase
+        if (name === "edit" || name === "write" || name === "apply_patch") {
+          progress.phase = "changed"
+        } else if (name === "shell" && /^exit=-?\d+(?:\n|$)/.test(content)) {
+          const modified = before === "changed" || before === "repair" || before === "review"
+          progress.phase = /^exit=0(?:\n|$)/.test(content)
+            ? (modified ? "review" : "explore")
+            : (modified ? "repair" : "diagnose")
+        }
+        if (progress.phase !== before) progress.pending = progress.phase !== "explore"
+      }
       const unrunReason = typeof output === "string" ? undefined : output.unrun
       history.push({
         role: "tool",
@@ -1279,6 +1369,31 @@ export async function chatTurn(
         ...(unrunReason ? { unrunReason } : {}),
         ...(result.attemptId ? { [toolAttemptID]: result.attemptId } : {}),
       })
+      // Exact paths only: never infer affected files from patches or shell commands.
+      const name = call.function.name
+      if (discoveryTurn && succeeded && (name === "read" || name === "edit" || name === "write")) {
+        let path: unknown
+        try { path = JSON.parse(call.function.arguments)?.filePath } catch { /* no reliable path */ }
+        if (typeof path === "string" && path) {
+          const message = history[history.length - 1]!
+          if (name === "read") {
+            if (isLargeToolResult(message)) {
+              const signature = callSignature(call)
+              const prior = latestReads.get(signature)
+              if (prior?.content === content && !promptOverrides.has(prior)) {
+                promptOverrides.set(prior, { ...prior, content: "[동일한 읽기 결과는 뒤의 최신 호출 참조]" })
+              }
+              latestReads.set(signature, message)
+              largeReads.set(path, [...(largeReads.get(path) ?? []), message])
+            }
+          } else {
+            for (const prior of largeReads.get(path) ?? []) {
+              promptOverrides.set(prior, { ...prior, content: "[수정 전 읽기 결과 생략. 최신 내용은 필요한 범위만 다시 읽는다.]" })
+            }
+            largeReads.delete(path)
+          }
+        }
+      }
       if (typeof output !== "string" && output.code) {
         const tool = safeIdentifier(call.function.name)
         if (tool) {
@@ -1354,10 +1469,19 @@ export async function chatTurn(
       for (const call of result.calls.slice(calls.length)) {
         history.push({ role: "tool", content: UNRUN_RESULT, tool_call_id: call.id })
       }
-      if (discoveryTurn && calls.length > 0 && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))) {
-        discoveryRounds += 1
+      const single = calls.length === 1 ? calls[0] : undefined
+      const last = history.at(-1)
+      if (!discoveryNoticeSent && remainingCalls === undefined && single && DISCOVERY_TOOLS.has(single.function.name)
+          && last?.role === "tool" && typeof last.content === "string" && last.content !== UNRUN_RESULT) {
+        discoveryWindow.push(createHash("sha256").update(callSignature(single)).update("\0").update(last.content).digest("hex"))
+        if (discoveryWindow.length > 4) discoveryWindow.shift()
       } else {
-        discoveryRounds = 0
+        discoveryWindow.length = 0
+      }
+      if (discoveryTurn && calls.length > 0 && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))) {
+        discoveryCalls += calls.length
+      } else {
+        discoveryCalls = 0
       }
       // 도구 배치가 끝난 뒤 다음 모델 요청 전에 이력을 알린다. 관찰자 오류는 턴을 막지 않는다.
       if (turnOptions?.onCheckpoint) {
