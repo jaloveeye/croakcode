@@ -266,8 +266,8 @@ export function editFileBounded(
     matches += 1
     if (first < 0) first = i
   }
-  if (matches === 0) fail("edit_no_match", "찾을 문자열이 파일에 없다")
-  if (matches > 1 && !replaceAll) fail("edit_ambiguous", "여러 곳에서 일치한다. replaceAll을 사용하라")
+  if (matches === 0) fail("edit_no_match", "일치하는 oldString이 없다. 현재 파일의 해당 범위를 다시 읽고 줄 번호를 제외한 공백·들여쓰기·줄바꿈까지 맞춰라.")
+  if (matches > 1 && !replaceAll) fail("edit_ambiguous", `oldString이 ${matches}곳에서 일치한다. 앞뒤 줄을 oldString과 newString에 함께 넣어 한 곳을 지정하라. 모두 바꾸라는 요청일 때만 replaceAll=true를 사용하라.`)
 
   const next = replaceAll ? text.split(oldString).join(newString) : text.slice(0, first) + newString + text.slice(first + oldString.length)
   validateWriteTarget(cwd, rawPath, next)

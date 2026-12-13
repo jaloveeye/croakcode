@@ -491,7 +491,7 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "edit",
       description:
-        "현재 디렉터리 안의 텍스트 파일에서 oldString을 newString으로 바꾼다(허가 필요). 일치가 여러 곳이면 replaceAll=true가 필요하다.",
+        "현재 디렉터리 안의 텍스트 파일에서 oldString을 newString으로 바꾼다(허가 필요). 여러 곳에 일치하면 주변 줄을 포함해 한 곳을 지정한다. 전체 교체 요청에만 replaceAll=true를 쓴다.",
       parameters: {
         type: "object",
         properties: {
@@ -2760,7 +2760,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const stat = statSync(abs)
     const seen = readStamps.get(abs)
     if (!seen || seen.mtimeMs !== stat.mtimeMs || seen.size !== stat.size) {
-      return `오류: 파일을 먼저 읽어야 한다(변경되었거나 이 세션에서 읽지 않음): ${filePath}`
+      return `오류: 파일을 먼저 읽어야 한다(변경되었거나 이 세션에서 읽지 않음): ${filePath}. 최신 내용을 확인하고 기존 변경을 보존해 편집을 다시 구성하라.`
     }
     return null
   }

@@ -228,7 +228,7 @@ function computeReplacements(originalLines: string[], filePath: string, chunks: 
   for (const chunk of chunks) {
     if (chunk.change_context) {
       const contextIdx = seekSequence(originalLines, [chunk.change_context], lineIndex)
-      if (contextIdx === -1) throw new Error(`컨텍스트를 찾을 수 없다 '${chunk.change_context}' (${filePath})`)
+      if (contextIdx === -1) throw new Error(`컨텍스트를 찾을 수 없다 (${filePath}). 최신 선언을 확인하고 @@ 위치를 다시 지정하라.`)
       lineIndex = contextIdx + 1
     }
     if (chunk.old_lines.length === 0) {
@@ -248,7 +248,7 @@ function computeReplacements(originalLines: string[], filePath: string, chunks: 
       found = seekSequence(originalLines, pattern, lineIndex, chunk.is_end_of_file)
     }
     if (found === -1) {
-      throw new Error(`패치할 줄을 찾을 수 없다 (${filePath}):\n${chunk.old_lines.join("\n")}`)
+      throw new Error(`패치할 줄을 찾을 수 없다 (${filePath}). 해당 범위를 다시 읽고 현재 줄과 일치하도록 삭제 줄과 주변 문맥을 고쳐라.`)
     }
     replacements.push([found, pattern.length, newSlice])
     lineIndex = found + pattern.length

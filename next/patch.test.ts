@@ -237,3 +237,10 @@ describe("apply_patch 경로·크기 제한", () => {
     expect(existsSync(join(dir, "big.txt"))).toBe(false)
   })
 })
+
+test("불일치한 패치 본문은 오류에 복사하지 않고 복구 방법을 안내한다", () => {
+  const dir = workspace()
+  expect(() => applyPatch(dir, "*** Begin Patch\n*** Update File: a.txt\n@@\n-private-value\n+x\n*** End Patch"))
+    .toThrow(/^패치할 줄을 찾을 수 없다 .*해당 범위를 다시 읽고 .*고쳐라\.$/)
+  expect(read(dir, "a.txt")).toBe("one\ntwo\nthree\n")
+})

@@ -136,6 +136,7 @@ describe("editFileBounded", () => {
   test("여러 곳 일치는 replaceAll 없이 거부하고 replaceAll 로 바꾼다", () => {
     writeFileSync(join(cwd, "e.txt"), "x x x")
     expect(codeOf(() => editFileBounded(cwd, "e.txt", "x", "y"))).toBe("edit_ambiguous")
+    expect(() => editFileBounded(cwd, "e.txt", "x", "y")).toThrow(/3곳.*앞뒤 줄.*한 곳/)
     expect(readFileSync(join(cwd, "e.txt"), "utf8")).toBe("x x x")
     expect(editFileBounded(cwd, "e.txt", "x", "y", true)).toBe(3)
     expect(readFileSync(join(cwd, "e.txt"), "utf8")).toBe("y y y")
@@ -144,6 +145,7 @@ describe("editFileBounded", () => {
   test("일치 없음·빈 oldString·심볼릭 링크를 거부한다", () => {
     writeFileSync(join(cwd, "e.txt"), "abc")
     expect(codeOf(() => editFileBounded(cwd, "e.txt", "zzz", "y"))).toBe("edit_no_match")
+    expect(() => editFileBounded(cwd, "e.txt", "zzz", "y")).toThrow(/해당 범위.*들여쓰기/)
     expect(codeOf(() => editFileBounded(cwd, "e.txt", "", "y"))).toBe("edit_invalid")
     writeFileSync(join(outside, "secret.txt"), "abc")
     symlinkSync(join(outside, "secret.txt"), join(cwd, "link.txt"))

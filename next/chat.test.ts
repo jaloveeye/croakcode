@@ -1004,10 +1004,10 @@ test("출력 한도로 빈 응답이 반복되면 한 번만 재시도하고 오
   expect(result.outcome).toBe("error")
 })
 
-function batchResponse(names: string[], paths?: string[]) {
+function batchResponse(names: string[], paths?: string[], commands?: string[][]) {
   const tool_calls = names.map((name, index) => ({
     index, id: "batch_" + index, type: "function",
-    function: { name, arguments: JSON.stringify({ index, filePath: paths?.[index] }) },
+    function: { name, arguments: JSON.stringify({ index, filePath: paths?.[index], command: commands?.[index]?.[0], args: commands?.[index]?.slice(1) }) },
   }))
   const packet = { choices: [{ index: 0, delta: { tool_calls }, finish_reason: "tool_calls" }] }
   return new Response("data: " + JSON.stringify(packet) + "\n\ndata: [DONE]\n\n", {
@@ -1016,7 +1016,7 @@ function batchResponse(names: string[], paths?: string[]) {
 }
 
 test.each([
-  { names: ["read", "read", "read", "read"], output: "file", hint: "탐색 안내" },
+  { names: ["read", "read", "read", "read"], output: "file", hint: "" },
   { names: ["edit", "shell"], output: "exit=0\nOK", hint: "검증 안내" },
   { names: ["write", "shell"], output: "exit=1\nfailed", hint: "" },
   { names: ["shell", "edit"], output: "exit=0\nOK", hint: "" },
@@ -1034,7 +1034,6 @@ test.each([
     async call => call.function.name === "shell" ? output : "file", 20)
   expect(requests[1]?.includes("[croakcode 탐색 안내]")).toBe(hint === "탐색 안내")
   expect(requests[1]?.includes("[croakcode 검증 안내]")).toBe(hint === "검증 안내")
-  if (hint === "탐색 안내") expect(requests[1]).toContain("작은 수정")
   if (hint === "검증 안내") expect(requests[1]).toContain("검증되지 않은")
   expect(JSON.stringify(result.messages)).not.toContain("[croakcode")
   expect(result.outcome).toBe("completed")
@@ -1219,4 +1218,40 @@ test.each(["success", "edited", "failed"])("마지막 도구 묶음의 최신 �
   expect(notice.includes("원문 1, 2행")).toBe(mode === "success")
   expect(notice.includes("성공을 확인하지 못했다")).toBe(mode !== "success")
   expect(turn.outcome).toBe("tool_round_limit")
+})
+
+test.each([
+  ["edit,test,status", "실패 1건"],
+  ["pass,edit,status", "마지막 편집 전 결과만 있음 1건"],
+  ["edit,test,pass", ""],
+  ["edit,blocked", "종료 코드 미확인 1건"],
+  ["edit,test,other", "실패 1건"],
+  ["test,status", ""],
+  ["edit,status", ""],
+] as const)("종료 시 이번 턴의 테스트 명령별 최신 근거만 계산한다 %s", async (sequence, gap) => {
+  const steps = sequence.split(",")
+  const traces: ChatTraceEvent[] = []
+  let requests = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      if (++requests > 1) return sseResponse([{ content: "done", finish: "stop" }])
+      return batchResponse(steps.map(s => s === "edit" ? s : "shell"), undefined,
+        steps.map(s => s === "status" ? ["git", "status"] : ["bun", "test", s === "other" ? "other" : "private-path"]))
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
+    ["edit", "shell"].map(name => ({ type: "function", function: { name } })),
+    async call => {
+      const step = steps[JSON.parse(call.function.arguments).index]
+      return step === "blocked" ? { unrun: "denied" } : step === "test" ? "exit=1" : step === "edit" ? "edited" : "exit=0"
+    }, 20, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { onTrace: e => traces.push(e) })
+  expect(requests).toBe(2)
+  if (gap) expect(result.text).toContain(gap)
+  else expect(result.text).toBe("done")
+  expect(result.messages.at(-1)?.content).toBe(result.text)
+  const audit = traces.find(e => e.type === "verification")
+  expect(!!audit).toBe(steps.includes("edit"))
+  expect(JSON.stringify(audit ?? {})).not.toContain("private-path")
 })

@@ -1543,6 +1543,7 @@ describe("tool round limit", () => {
     expect(bodies[0]?.messages[0]?.content).toContain("구현과 핵심 검증을 일찍 시작한다")
     expect(bodies[24]?.messages.at(-1)?.content).toContain("라운드가 8회 남았다")
     expect(bodies[31]?.messages.at(-1)?.content).toContain("라운드가 1회 남았다")
+    expect(bodies.filter(b => b.messages.at(-1)?.content?.includes("[croakcode 진행 안내]"))).toHaveLength(2)
     expect(bodies[32]?.tool_choice).toBe("none")
     expect(bodies[32]?.messages.at(-2)?.content).toContain("report.html")
     expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>프로젝트 분석</h1>")
@@ -3049,7 +3050,9 @@ describe("shell approval", () => {
       const instruction = bodies[1]?.messages.findLast((m) => m.role === "user")?.content ?? ""
       expect(instruction).toContain("shell: invalid_arguments")
       expect(instruction).toContain("shell: approval_denied")
-      expect(instruction).toContain("shell: policy_denied")
+      expect(instruction.match(/shell: policy_denied/g)).toHaveLength(1)
+      expect(instruction).toContain("우회하지 않는다")
+      expect(instruction).toContain("미실행으로 보고한다")
       expect(instruction).toContain("shell: permit_unavailable")
       expect(instruction).not.toContain("PRIVATE_ARGV_MARKER")
       expect(instruction).not.toContain("gate-rejected")

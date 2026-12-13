@@ -1,3 +1,4 @@
+import { verificationNote, verificationScope } from "./verification"
 import type { TurnOutcome, TurnPhase } from "./turn-timing"
 import { createHash, randomUUID } from "node:crypto"
 import {
@@ -82,7 +83,7 @@ const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
 const TOOL_ROUND_WARNING = 8
-const DISCOVERY_CALL_THRESHOLD = 4
+const DISCOVERY_ROUND_THRESHOLD = 4
 const DISCOVERY_TOOLS = new Set(["read", "glob", "grep", "repo_overview", "lsp"])
 const DEFERRED_TOOLS_NOTICE = "[croakcode 도구 안내] 현재 작업에 필요한 도구가 목록에 없다면 읽기 전용 repo_overview를 먼저 호출한다. 다음 요청에서 이 역할에 허용된 나머지 도구가 제공된다."
 const CHECK_SUMMARY_TIMEOUT_MS = 8_000
@@ -134,6 +135,7 @@ export function compactionIdleTimeoutMs(): number {
 }
 
 export type ChatTraceEvent =
+  | ({ type: "verification"; round: number } & NonNullable<ReturnType<typeof verificationScope>>)
   | {
       type: "model_request"
       round: number
@@ -1013,12 +1015,15 @@ export async function chatTurn(
   const latestReads = new Map<string, Message>()
   let reviewPending = turnOptions?.requirementReview === true
   let scope: string | undefined
+  const audit = () => verificationScope(history.slice(messages.length), UNRUN_RESULT)
   const reviewEvidence = () => {
     scope ??= reviewScope(messages.findLast(m => m.role === "user")?.content ?? "")
-    return ` ${scope}에서 요구한 각 동작을 마지막 편집 이후의 근거와 대조한다. 직접 확인한 결과와 미확인 항목을 구분한다.`
+    const note = verificationNote(audit())
+    return ` ${scope}에서 요구한 각 동작을 마지막 편집 이후의 근거와 대조한다. 직접 확인한 결과와 미확인 항목을 구분한다.${note ? " " + note : ""}`
   }
-  let discoveryCalls = 0
+  let discoveryRounds = 0
   let discoveryNoticeSent = false
+  let timeNoticeSent = false
   // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
   const discoveryWindow: string[] = []
   const discoveryTurn =
@@ -1075,15 +1080,16 @@ export async function chatTurn(
         requestInstruction += " 마지막 편집 이후 최신 셸 실행의 성공을 확인하지 못했다. 이전 결과와 현재 상태를 구분한다."
       }
     } else if (round === 0 && discoveryTurn && reviewPending) requestInstruction = REQUIREMENT_PLAN
-    else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
-      requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
+    else if (remainingCalls === undefined && tools.length > 0 && round > 0 && (remainingRounds === TOOL_ROUND_WARNING || remainingRounds === 1)) {
+      requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 남은 필수 작업과 검증을 우선한다.`
     }
     const alternating = discoveryWindow.length === 4 && discoveryWindow[0] !== discoveryWindow[1]
       && discoveryWindow[0] === discoveryWindow[2] && discoveryWindow[1] === discoveryWindow[3]
-    if (!finalizing && !discoveryNoticeSent && (alternating || (discoveryTurn && discoveryCalls >= DISCOVERY_CALL_THRESHOLD))) {
+    if (!finalizing && !discoveryNoticeSent && !unrunHints.length && !progress.pending &&
+        (alternating || (discoveryTurn && progress.phase === "explore" && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
       const notice = alternating
         ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
-        : "[croakcode 탐색 안내] 변경 요청이면 전체 계획을 다시 설명하지 말고 필요한 재현을 먼저 한 뒤 근거가 충분한 작은 수정 한 건부터 실행한다. 정보가 부족하면 해당 위치만 좁혀 확인한다. 탐색 자체가 요청이라면 확인한 근거를 정리한다."
+        : "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다."
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       discoveryNoticeSent = true
     }
@@ -1112,13 +1118,20 @@ export async function chatTurn(
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       progress.pending = false
     }
-    if (!finalizing && timeLeft !== undefined && budget && timeLeft <= budget * 0.25) {
+    if (!finalizing && !timeNoticeSent && timeLeft !== undefined && budget && timeLeft <= budget * 0.25) {
+      timeNoticeSent = true
       const notice = `[croakcode 시간 안내] 약 ${Math.ceil(timeLeft / 1000)}초 남았다. 추가 탐색보다 핵심 검증과 최종 답변을 우선한다. 미완료 항목은 명확히 구분한다.`
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
     }
     if (unrunHints.length > 0) {
-      const listed = unrunHints.map((hint) => `${hint.tool}: ${hint.code}`).join(", ")
-      const hint = `[croakcode 도구 미실행 사유] ${listed}. 입력 오류는 인자를 고치고, 권한이나 승인이 거부된 호출은 다시 시도하지 않는다.`
+      const listed = [...new Set(unrunHints.map(hint => `${hint.tool}: ${hint.code}`))].join(", ")
+      const codes = new Set(unrunHints.map(hint => hint.code))
+      const actions = [
+        codes.has("invalid_arguments") && "도구 정의에 맞게 인자를 고친다.",
+        (codes.has("approval_denied") || codes.has("policy_denied")) && "거부된 작업은 재시도하거나 우회하지 않는다.",
+        (codes.has("approval_unavailable") || codes.has("permit_unavailable")) && "승인·허가를 확인할 수 없는 작업은 보류하고 미실행으로 보고한다.",
+      ].filter(Boolean)
+      const hint = `[croakcode 도구 미실행 사유] ${listed}. ${actions.join(" ")}`
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${hint}` : hint
     }
     const summaryUnavailable = finalCheck ? CHECK_SUMMARY_UNAVAILABLE : `${limitNotice}\n\n${TOOL_LIMIT_SUMMARY_UNAVAILABLE}`
@@ -1352,9 +1365,15 @@ export async function chatTurn(
         },
       })
     }
-    const text = finalizing && !result.text.trim()
+    let text = finalizing && !result.text.trim()
       ? summaryUnavailable
       : finalAtLimit ? `${limitNotice}\n\n${result.text}` : result.text
+    if (discoveryTurn && !result.calls.length) {
+      const counts = audit()
+      if (counts) trace({ type: "verification", round: round + 1, ...counts })
+      const note = verificationNote(counts)
+      if (note && text.trim() && !text.includes(note)) text += "\n\n" + note
+    }
     const assistant: Message = {
       role: "assistant",
       content: text.length > 0 ? text : null,
@@ -1517,9 +1536,9 @@ export async function chatTurn(
         discoveryWindow.length = 0
       }
       if (discoveryTurn && calls.length > 0 && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))) {
-        discoveryCalls += calls.length
+        discoveryRounds++
       } else {
-        discoveryCalls = 0
+        discoveryRounds = 0
       }
       // 도구 배치가 끝난 뒤 다음 모델 요청 전에 이력을 알린다. 관찰자 오류는 턴을 막지 않는다.
       if (turnOptions?.onCheckpoint) {
