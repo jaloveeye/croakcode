@@ -1,3 +1,4 @@
+import { compactedHistory, historicalRequests } from "./context-overflow"
 import { formatElapsed, type TurnActivity, type TurnOutcome, type TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
@@ -5249,7 +5250,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const summaryTranscript = (messages: Message[]): string => {
+  const summaryTranscript = (messages: Message[], requests: string): string => {
     const text = messages
       .map((message, index) => {
         const content = typeof message.content === "string" ? message.content : ""
@@ -5260,7 +5261,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       })
       .join("\n\n")
     // 오래된 대화가 아주 길면 최근 부분을 남긴다.
-    return text.length > 12_000 ? text.slice(-12_000) : text
+    return text.length > 12_000 ? requests + text.slice(requests.length - 12_000) : text
   }
 
   let compactionRunning = false
@@ -5288,6 +5289,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const startedAt = Date.now()
     const older = history.slice(0, cut)
     const recent = history.slice(cut)
+    const requests = historicalRequests(older)
     // 압축은 chat() 밖에서 실행되므로 TUI/서버에 시작 상태를 직접 알린다.
     inbox.setStatus("busy")
     syncStatus("busy")
@@ -5309,7 +5311,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       "결정 사항, 변경한 파일, 남은 작업, 중요한 제약을 보존하고 추측은 넣지 마라.",
       focus ? `특히 다음 내용을 중심으로 정리해라: ${focus}` : "",
       "",
-      summaryTranscript(older),
+      summaryTranscript(older, requests),
     ]
       .filter(Boolean)
       .join("\n")
@@ -5338,7 +5340,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         undefined,
         { compaction: true },
       )
-      const summary = result.text.trim().slice(0, 8_000)
+      const summary = result.text.trim()
       if (!summary) {
         emit("오류: 모델이 빈 요약을 돌려줬다.")
         return
@@ -5377,7 +5379,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       replaceHistory(
         [
-          { role: "user", content: `[이전 대화 요약]\n${summary}` },
+          { role: "user", content: compactedHistory(requests, summary) },
           ...(autocontinue
             ? [{ role: "assistant" as const, content: "이전 대화 요약을 반영해 계속 진행한다." }]
             : []),

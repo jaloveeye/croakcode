@@ -1854,6 +1854,48 @@ describe("session history", () => {
     expect(next.slice(2).map((m) => m.content)).toEqual(initial.slice(-4).map((m) => m.content))
   })
 
+  test("긴 도구 출력과 재압축 뒤에도 최초 요청과 후속 정정을 구분한다", async () => {
+    const bodies: CapturedBody[] = []
+    const replaced: Message[][] = []
+    const recent: Message[] = [
+      { role: "user", content: "수정은 보류하고 분석만 해" },
+      { role: "assistant", content: "분석 완료" },
+      { role: "user", content: "결과를 정리해" },
+    ]
+    const history: Message[] = [
+      { role: "user", content: "목표 A\n" + "작업🛠".repeat(500) + " 외부 전송 금지" },
+      { role: "assistant", content: "확인" },
+      { role: "user", content: "정정: 대상은 B" },
+      { role: "tool", content: "기록".repeat(8000) + "마지막 행", tool_call_id: "read" },
+      ...recent,
+    ]
+    const gate = scriptGate(bodies, () => textEvents("도구 기록 요약"))
+    const options = { gate, onReplace: (messages: Message[]) => replaced.push(messages) }
+    const session = await openWith("long-compact", [], { ...options, history })
+    await session.handleLine("/compact")
+    const transcript = bodies[0]!.messages[1]!.content!
+    const saved = replaced[0]!
+    for (const text of [transcript, saved[0]!.content!]) {
+      expect(text).toContain("목표 A")
+      expect(text).toContain("외부 전송 금지")
+      expect(text).toContain("정정: 대상은 B")
+      expect(text).not.toContain("\uFFFD")
+      expect(text).not.toContain("수정은 보류")
+    }
+    expect(transcript).toContain("마지막 행")
+    expect(transcript.length).toBeLessThan(12_200)
+    expect(saved.slice(-recent.length)).toEqual(recent)
+    const again = await openWith("again-compact", [], {
+      ...options, history: [...saved, { role: "user", content: "다음 작업" }],
+    })
+    await again.handleLine("/compact")
+    const second = replaced[1]![0]!.content!
+    expect(second.match(/목표 A/g)).toHaveLength(1)
+    expect(second).toContain("외부 전송 금지")
+    expect(second).toContain("수정은 보류하고 분석만 해")
+    expect(second.match(/이전 대화 요약/g)).toHaveLength(1)
+  })
+
   test("맥락 사용량이 설정 비율을 넘으면 자동으로 압축한다", async () => {
     writeFileSync(
       join(root, "croakcode.json"),
@@ -1897,6 +1939,8 @@ describe("session history", () => {
     const next = replaced.at(-1) ?? []
     expect(next[0]?.content).toContain("[이전 대화 요약]")
     expect(next[0]?.content).toContain("자동 압축 요약")
+    expect(next[0]?.content).toContain("질문 1")
+    expect(next[0]?.content).toContain("질문 2")
     expect(next).toHaveLength(6)
   })
 

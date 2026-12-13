@@ -332,7 +332,7 @@ test.each([
 })
 
 test("오래된 이력 요약으로 맥락 초과에서 같은 라운드를 완료한다", async () => {
-  const oldRequest = "원래 요구: 파일 하나만 변경한다. " + "a".repeat(17_500)
+  const oldRequest = "원래 요구: 파일 하나만 변경한다. " + "a".repeat(17_500) + " 끝 조건: 배포 금지"
   const toolOutput = "large read ".repeat(3500)
   const system: Message = { role: "system", content: "현재 승인 규칙을 적용한다." }
   const user: Message = { role: "user", content: "최종 결과를 확인해서 마무리해." }
@@ -376,6 +376,8 @@ test("오래된 이력 요약으로 맥락 초과에서 같은 라운드를 완�
   expect(requests[3]?.messages[1]?.content).toContain("검증 통과: 4개")
   expect(requests[4]?.messages[0]).toEqual(system)
   expect(requests[4]?.messages[1]?.content).toContain(summary)
+  expect(requests[4]?.messages[1]?.content).toContain("원래 요구: 파일 하나만 변경한다.")
+  expect(requests[4]?.messages[1]?.content).toContain("끝 조건: 배포 금지")
   expect(requests[4]?.messages[2]).toEqual(user)
   expect(requests[4]?.messages[3]?.tool_calls?.[0]?.id).toBe("call_main.py")
   expect(requests[4]?.messages[4]?.tool_call_id).toBe("call_main.py")
@@ -385,6 +387,29 @@ test("오래된 이력 요약으로 맥락 초과에서 같은 라운드를 완�
   expect(trace.filter((e) => e.type === "model_error").map((e) => [e.round, e.attempt, e.reason])).toEqual([
     [2, 1, "context_overflow_retry"], [2, 2, "context_summary_retry"],
   ])
+})
+
+test("요청 발췌가 요약 한도를 넘으면 원래 유효한 요약으로 복구한다", async () => {
+  const current: Message = { role: "user", content: "계속 검토만 해" }
+  const summary = "s".repeat(8192)
+  const requests: { messages: Message[] }[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      requests.push(raw as typeof requests[number])
+      if (requests.length === 1) return Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 })
+      return sseResponse([{ content: requests.length === 2 ? summary : "완료", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "과거 요청".repeat(2000) }, current],
+    [], async () => "", 4, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { allowContextSummary: true },
+  )
+  expect(turn.outcome).toBe("completed")
+  expect(requests[2]!.messages[0]!.content).toEndWith(summary)
+  expect(requests[2]!.messages[0]!.content).not.toContain("과거 요청")
+  expect(requests[2]!.messages[1]).toEqual(current)
 })
 
 test.each([
@@ -625,6 +650,7 @@ test("연속 탐색 안내는 쓰기 도구가 있는 일반 턴의 다섯 번�
       publicKey: generateKeyPairSync("ed25519").publicKey,
       async post(_route: string, raw: unknown) {
         const body = raw as { messages: Message[] }
+        expect(body.messages.filter(m => m.role === "user" && m.content === "파일을 읽어")).toHaveLength(1)
         notices.push(body.messages.some((message) =>
           message.role === "user" && typeof message.content === "string" &&
           message.content.includes("[croakcode 탐색 안내]"),
@@ -1090,7 +1116,7 @@ test.each([true, false])("단계 안내 %s: 동일한 큰 읽기만 중복 제�
   expect(requests[2]!.split(evidence)).toHaveLength(2)
   expect(requests[3]!.includes("분석 요청")).toBe(phaseHints)
   expect(requests[4]!.includes("수정 후")).toBe(phaseHints)
-  expect(requests[5]!.includes("수정 후 명령 실패")).toBe(phaseHints)
+  expect(requests[5]!.includes("[croakcode 재검사 안내]")).toBe(phaseHints)
   expect(requests[7]).toContain("검증 안내")
   expect(JSON.stringify(turn.messages).split(evidence)).toHaveLength(3)
   expect(JSON.stringify(turn.messages)).not.toContain("[croakcode")
@@ -1121,4 +1147,76 @@ test.each(["enabled", "disabled", "failed"])("첫 요청과 수정 검증에서 
   expect(JSON.stringify(result.messages)).not.toContain("검증 계획")
   expect(requests[2]).not.toContain("요구사항 대조")
   expect(JSON.stringify(result.messages)).not.toContain("요구사항 대조")
+})
+
+test("현재 요청의 목록만 검증 안내에서 참조하고 코드 예시와 과거 요청은 제외한다", async () => {
+  const task = "구현해\n1. 실패 시 수량 보존\n```text\n- 예시\n```\n2. 종료 코드 유지"
+  const bodies: Message[][] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      bodies.push((raw as { messages: Message[] }).messages)
+      return bodies.length === 1 ? batchResponse(["edit", "shell", "shell"]) : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [
+    { role: "user", content: "- 과거\n- 작업" }, { role: "assistant", content: "done" }, { role: "user", content: task },
+  ], ["edit", "shell"].map(name => ({ type: "function", function: { name } })),
+  async call => call.function.name === "edit" ? "ok" : "exit=0\nOK", 20)
+  expect(bodies).toHaveLength(2)
+  expect(bodies[1]!.at(-1)!.content).toContain("원문 2, 6행")
+  expect(bodies[1]!.at(-1)!.content).not.toContain("수량 보존")
+  for (const messages of [...bodies, result.messages]) {
+    expect(messages.filter(m => m.content === task)).toHaveLength(1)
+  }
+  expect(JSON.stringify(result.messages)).not.toContain("검증 안내")
+})
+
+test.each(["edit", "failed", "denied", "timeout"])("변경 뒤 셸 성공 근거 갱신: %s", async mode => {
+  const notices: string[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      notices.push((raw as { messages: Message[] }).messages.at(-1)?.content ?? "")
+      if (notices.length === 1) return batchResponse(["edit", "shell"])
+      if (notices.length === 2) return batchResponse([mode === "edit" ? "apply_patch" : "shell"])
+      if (notices.length === 3) return batchResponse(["shell"])
+      return sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "수정해" }],
+    ["edit", "apply_patch", "shell"].map(name => ({ type: "function", function: { name } })),
+    async call => {
+      if (call.function.name !== "shell") return "ok"
+      if (notices.length !== 2) return "exit=0\nOK"
+      return mode === "denied" ? { unrun: "denied" } : mode === "timeout" ? "timeout" : "exit=1\nfailed"
+    }, 20)
+  expect(notices[1]).toContain("[croakcode 검증 안내]")
+  expect(notices[2]).toContain("[croakcode 재검증 안내]")
+  expect(notices[2]).not.toContain("[croakcode 검증 안내]")
+  expect(notices[3]).toContain("[croakcode 검증 안내]")
+  expect(turn.outcome).toBe("completed")
+  expect(JSON.stringify(turn.messages)).not.toContain("재검증 안내")
+})
+
+test.each(["success", "edited", "failed"])("마지막 도구 묶음의 최신 상태로 정리한다: %s", async mode => {
+  const bodies: { messages: Message[]; tool_choice?: string }[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      bodies.push(raw as typeof bodies[number])
+      if (bodies.length === 1) return batchResponse(["edit", "shell", mode === "edited" ? "write" : "shell"])
+      return sseResponse([{ content: "summary", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "- A\n- B" }],
+    ["edit", "write", "shell"].map(name => ({ type: "function", function: { name } })),
+    async call => call.function.name !== "shell" ? "ok" :
+      mode === "failed" && call.id === "batch_2" ? "exit=1" : "exit=0", 1)
+  expect(bodies).toHaveLength(2)
+  expect(bodies[1]!.tool_choice).toBe("none")
+  const notice = bodies[1]!.messages.at(-1)!.content!
+  expect(notice.includes("원문 1, 2행")).toBe(mode === "success")
+  expect(notice.includes("성공을 확인하지 못했다")).toBe(mode !== "success")
+  expect(turn.outcome).toBe("tool_round_limit")
 })

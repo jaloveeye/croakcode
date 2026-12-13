@@ -823,6 +823,23 @@ export async function completion(
 const REQUIREMENT_PLAN = "[croakcode 검증 계획 안내] 코드 변경 과제라면 구현 전 요구사항별로 입력 → 기대 동작 → 검증 방법을 짚고 바로 실행한다. 공통 로직과 이를 사용하는 각 공개 API의 계약을 구분한다. 테스트 추가가 허용되면 서로 다른 호출 경로의 실패 사례부터 회귀 테스트로 만든다. 분석 요청이면 변경하지 않는다."
 const REQUIREMENT_REVIEW = "[croakcode 요구사항 대조] 테스트 통과와 별개로 요청한 각 공개 동작이 직접 검증됐는지 대조한다. 공통 함수 테스트만으로 호출자까지 검증됐다고 보지 않는다. 특히 실패 시 반환 상태와 보존할 데이터를 모두 확인한다. 누락된 경로만 보완하고 변경했다면 재검증한다. 확인하지 못한 점은 답변에 밝힌다."
 
+// 안내에는 원문을 다시 넣지 않는다. 코드 블록 속 예시를 요구 목록으로 세지 않는다.
+function reviewScope(request: string): string {
+  let fence = ""
+  const items: number[] = []
+  for (const [index, line] of request.split("\n").entries()) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (marker) {
+      if (!fence) fence = marker
+      else if (marker.startsWith(fence) && line.trim() === marker) fence = ""
+    } else if (!fence && /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+\S/.test(line)) {
+      items.push(index + 1)
+      if (items.length > 8) return "이번 사용자 요청의 목록과 본문 전체"
+    }
+  }
+  return items.length > 1 ? `이번 사용자 요청의 목록(원문 ${items.join(", ")}행)과 본문` : "이번 사용자 요청"
+}
+
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
 export async function chatTurn(
   gate: ReturnType<typeof openGate>,
@@ -904,9 +921,12 @@ export async function chatTurn(
         idleTimeoutMs,
         maxTokens: CONTEXT_SUMMARY_MAX_TOKENS,
       })
-      const text = summary.text.trim()
-      const bytes = Buffer.byteLength(text)
-      if (summary.finishReason === "stop" && bytes > 0 && bytes <= CONTEXT_SUMMARY_MAX_BYTES && bytes + 128 < plan.omittedBytes) {
+      const body = summary.text.trim()
+      const budget = Math.min(CONTEXT_SUMMARY_MAX_BYTES, plan.omittedBytes - 129)
+      if (summary.finishReason === "stop" && body && Buffer.byteLength(body) <= budget) {
+        // 발췌가 기존 복구 한도를 넘기면 유효한 모델 요약을 그대로 쓴다.
+        const combined = plan.requests + body
+        const text = Buffer.byteLength(combined) <= budget ? combined : body
         trace({ type: "context_summary", round, outcome: "completed", usage: summary.usage })
         return { plan, text }
       }
@@ -992,6 +1012,11 @@ export async function chatTurn(
   const progress: { phase: Phase; pending: boolean } = { phase: "explore", pending: false }
   const latestReads = new Map<string, Message>()
   let reviewPending = turnOptions?.requirementReview === true
+  let scope: string | undefined
+  const reviewEvidence = () => {
+    scope ??= reviewScope(messages.findLast(m => m.role === "user")?.content ?? "")
+    return ` ${scope}에서 요구한 각 동작을 마지막 편집 이후의 근거와 대조한다. 직접 확인한 결과와 미확인 항목을 구분한다.`
+  }
   let discoveryCalls = 0
   let discoveryNoticeSent = false
   // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
@@ -1043,8 +1068,13 @@ export async function chatTurn(
     const timeLeft = deadline === undefined ? undefined : deadline - performance.now()
     let requestInstruction: string | undefined
     if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
-    else if (finalAtLimit) requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
-    else if (round === 0 && discoveryTurn && reviewPending) requestInstruction = REQUIREMENT_PLAN
+    else if (finalAtLimit) {
+      requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
+      if (progress.phase === "review") requestInstruction += reviewEvidence()
+      if (progress.phase === "changed" || progress.phase === "repair") {
+        requestInstruction += " 마지막 편집 이후 최신 셸 실행의 성공을 확인하지 못했다. 이전 결과와 현재 상태를 구분한다."
+      }
+    } else if (round === 0 && discoveryTurn && reviewPending) requestInstruction = REQUIREMENT_PLAN
     else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
       requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
     }
@@ -1062,13 +1092,22 @@ export async function chatTurn(
         explore: "",
         diagnose: "[croakcode 진단 안내] 명령이 실패했다. 분석 요청이면 수정하지 말고 원인을 정리한다. 수정 요청이면 실패 위치를 근거로 가장 작은 변경부터 실행한다. 부족한 정보만 좁혀 확인한다.",
         changed: "[croakcode 구현 안내] 수정 후 남은 필수 변경만 마치고 요청한 검증을 실행한다. 이미 확인한 파일 전체를 다시 읽지 않는다.",
-        repair: "[croakcode 재검사 안내] 수정 후 명령 실패. 출력에서 원인을 좁히고 필요한 부분만 바로잡은 뒤 다시 검증한다.",
-        review: "[croakcode 검증 안내] 변경 후 명령이 정상 종료됐다. 명령 성공만으로 완료를 판단하지 않는다. 요구사항 중 검증되지 않은 경계 조건과 실패 경로가 있으면 해당 부분만 추가 확인한다. 충분하면 재실행 없이 결과를 간결히 답한다.",
+        repair: "[croakcode 재검사 안내] 수정 후 명령의 성공을 확인하지 못했다. 실패·미실행 사유를 확인하고 허용 범위에서 필요한 부분만 바로잡아 검증한다.",
+        review: "[croakcode 검증 안내] 변경 후 명령이 정상 종료됐다. 명령 성공만으로 완료를 판단하지 않는다. 검증되지 않은 실패 경로는 허용 범위에서 확인한다. 근거가 충분하면 재실행하지 않는다.",
       }
       let notice = notices[progress.phase]
+      if (!turnOptions?.phaseHints && progress.phase === "changed") {
+        notice = "[croakcode 재검증 안내] 이전 명령 성공 뒤 파일이 다시 바뀌었다. 이전 결과를 현재 변경의 검증 근거로 쓰지 않는다."
+      }
+      if (!turnOptions?.phaseHints && progress.phase === "repair") {
+        notice = "[croakcode 재검증 안내] 마지막 셸 명령의 성공을 확인하지 못했다. 실패 또는 미실행 사유와 허용 범위를 확인한다."
+      }
       if (progress.phase === "review" && reviewPending) {
         reviewPending = false
         notice = REQUIREMENT_REVIEW
+      }
+      if (progress.phase === "review") {
+        notice += reviewEvidence()
       }
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       progress.pending = false
@@ -1339,27 +1378,26 @@ export async function chatTurn(
       const succeeded = typeof output === "string" && !content.startsWith("오류:") && content !== UNRUN_RESULT
       if (lengthRecovery.state === "waiting" && succeeded &&
           (call.function.name !== "shell" || /^exit=0(?:\n|$)/.test(content))) lengthRecovery.state = "ready"
-      if (discoveryTurn && !turnOptions?.phaseHints) {
-        const name = call.function.name
-        if (name === "edit" || name === "write" || name === "apply_patch") {
-          progress.phase = succeeded ? "changed" : "explore"
-          progress.pending = false
-        } else if (name === "shell") {
-          progress.pending = progress.phase === "changed" && /^exit=0(?:\n|$)/.test(content)
-          if (progress.pending) progress.phase = "review"
-        }
-      } else if (discoveryTurn && succeeded) {
+      if (discoveryTurn) {
         const name = call.function.name
         const before = progress.phase
-        if (name === "edit" || name === "write" || name === "apply_patch") {
-          progress.phase = "changed"
-        } else if (name === "shell" && /^exit=-?\d+(?:\n|$)/.test(content)) {
-          const modified = before === "changed" || before === "repair" || before === "review"
-          progress.phase = /^exit=0(?:\n|$)/.test(content)
-            ? (modified ? "review" : "explore")
-            : (modified ? "repair" : "diagnose")
+        const modified = before === "changed" || before === "repair" || before === "review"
+        if (succeeded && (name === "edit" || name === "write" || name === "apply_patch")) {
+          if (before !== "changed") {
+            progress.phase = "changed"
+            progress.pending = before === "review" || !!turnOptions?.phaseHints
+          }
+        } else if (name === "shell" && modified) {
+          // 셸 성공은 대조 시점일 뿐이다. 뒤이은 실패·미실행·재편집은 같은 배치에서도 반영한다.
+          const ok = /^exit=0(?:\n|$)/.test(content)
+          progress.phase = ok ? "review" : "repair"
+          if (progress.phase !== before) {
+            progress.pending = ok || before === "review" || !!turnOptions?.phaseHints
+          }
+        } else if (name === "shell" && turnOptions?.phaseHints && /^exit=-?\d+(?:\n|$)/.test(content)) {
+          progress.phase = /^exit=0(?:\n|$)/.test(content) ? "explore" : "diagnose"
+          if (progress.phase !== before) progress.pending = progress.phase === "diagnose"
         }
-        if (progress.phase !== before) progress.pending = progress.phase !== "explore"
       }
       const unrunReason = typeof output === "string" ? undefined : output.unrun
       history.push({
