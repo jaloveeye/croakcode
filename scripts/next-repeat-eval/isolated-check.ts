@@ -7,7 +7,7 @@ export function check(files: Record<string, string>, mode: "judge" | "tests" | "
     "--memory", "256m", "--cpus", "1",
     ...["judge.py", "run.py", "isolated-check.py", "parser_task.py", "parser_grade.py", "summarize.py"].flatMap(name =>
       ["-v", import.meta.dir + "/" + name + ":/eval/" + name + ":ro"]),
-    "croak-next-test:rg", "timeout", "45", "python3", "-B", "/eval/isolated-check.py", mode,
+    process.env.CROAK_EVAL_IMAGE || "croak-next-test:rg", "timeout", "45", "python3", "-B", "/eval/isolated-check.py", mode,
   ], { stdin: Buffer.from(JSON.stringify(files)) })
   if (proc.exitCode !== 0) throw new Error(proc.stderr.toString().slice(-500))
   return JSON.parse(proc.stdout.toString())

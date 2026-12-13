@@ -139,6 +139,23 @@ def opencode_session(path, events):
     return metrics
 
 
+def codex_session(_path, events):
+    items = [e.get("item", {}) for e in events if e["type"] == "item.completed"]
+    commands = [i for i in items if i.get("type") == "command_execution"]
+    runs = []
+    for item in commands:
+        command = item.get("command", "")
+        if command == TEST_COMMAND or command.endswith(" -lc '" + TEST_COMMAND + "'"):
+            runs.append(passed_tests(item.get("aggregated_output", "")) if item.get("exit_code") == 0 else None)
+    return {
+        "answer": any(i.get("type") == "agent_message" and i.get("text", "").strip() for i in items),
+        "outcome": "completed" if events and events[-1]["type"] == "turn.completed" else "incomplete",
+        "tools": sum(i.get("type") in ("command_execution", "file_change", "mcp_tool_call") for i in items),
+        "tool_errors": sum(i.get("status") == "failed" for i in items),
+        "test_runs": runs,
+    }
+
+
 def dsh_session(_path, events):
     calls = {}
     results = []

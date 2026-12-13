@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import type { Gate } from "../../next/gate"
-import { base, model } from "./live-model"
+import { base, model, inferenceHeaders } from "./live-model"
 
 // Synthetic permissions only. Model responses always come from the selected local endpoint.
 export function liveGate(allowed: string[], onRequest: (messages: { role: string; content: unknown }[]) => void, maxTokens = 1536): Gate {
@@ -21,7 +21,7 @@ export function liveGate(allowed: string[], onRequest: (messages: { role: string
       onRequest(body.messages as { role: string; content: unknown }[])
       return fetch(endpoint, {
         method: "POST", redirect: "error", signal,
-        headers: { "Content-Type": "application/json" },
+        headers: inferenceHeaders(),
         body: JSON.stringify({ ...body, model, max_tokens: maxTokens, temperature: 0 }),
       })
     },

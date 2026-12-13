@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 import os
 from pathlib import Path
 import sys
@@ -12,11 +13,13 @@ from types import SimpleNamespace
 from judge import TARGETS, check_scope
 from run import run_pair, PROMPT, SOURCE
 import parser_task
-from summarize import read_events, next_session, dsh_session, opencode_session
+from summarize import codex_session, read_events, next_session, dsh_session, opencode_session
 
 client, public_key, scenario, limit, budget_ms = sys.argv[1:]
 parser = scenario == "parser"
 source = parser_task.source() if parser else SOURCE
+if parser and os.environ.pop("CROAK_EVAL_COUNTEREXAMPLE", "") == "1":
+    source["test_public_contract.py"] = parser_task.COUNTEREXAMPLE
 targets = parser_task.TARGETS if parser else TARGETS
 lock = Lock()
 channel = os.fdopen(os.dup(0))
@@ -56,7 +59,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authenticated():
             return self.send_error(401)
-        if self.path not in ("/v1/chat/completions", "/v1/execution-permits"):
+        routes = ("/v1/responses",) if client == "codex" else ("/v1/chat/completions", "/v1/execution-permits")
+        if self.path not in routes:
             return self.send_error(404)
         if self.path.endswith("permits") and client != "next":
             return self.send_error(403)
@@ -103,7 +107,7 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     provider = json.dumps({"provider": {"fixture": {"npm": "@ai-sdk/openai-compatible",
         "options": {"apiKey": "dummy", "baseURL": url + "/v1"}, "models": {"croak": {}}}},
         "enabled_providers": ["fixture"]})
-    args = SimpleNamespace(output=root, experiments=False, scenario=scenario, source=source, timeout=180,
+    args = SimpleNamespace(codex_url=url + "/v1", output=root, experiments=False, scenario=scenario, source=source, timeout=180,
                            dsh="dsh", dsh_tmpdir="/native", dsh_key_env="FIXTURE_API_KEY", dsh_patch=patch,
                            opencode="opencode", opencode_model="fixture/croak",
                            next="/eval/croakcode", prompt=parser_task.PROMPT if parser else PROMPT)
@@ -113,7 +117,7 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     out = root / (client + "-1")
     project = out / "project"
     events = read_events(out / "events.jsonl")
-    metrics = {"next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
+    metrics = {"codex": codex_session, "next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
     if client == "opencode" and not metrics["outcome"]:
         print("OpenCode DB:", [p.name for p in out.rglob("*.db")], file=sys.stderr)
     scope, changed, extras = check_scope(project, None, source, targets)
@@ -123,7 +127,7 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     report["errors"] = [str(e.get("error") or e.get("reason"))[:160] for e in events
                         if e.get("type") in ("error", "model_error")][-3:]
     report.update(scope=scope, changed=changed, extras=extras,
-                  sandbox_error=any("no sandbox backend is usable" in str(e.get("result")) for e in events))
+                  sandbox_error=any(re.search(r"no sandbox backend is usable|bwrap:|sandbox setup failed|failed to create new namespace", str(e), re.I) for e in events))
     if report["exit"]:
         print((out / "stderr.log").read_text()[:700], file=sys.stderr)
     send({"report": report, "files": files})

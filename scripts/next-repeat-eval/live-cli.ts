@@ -3,18 +3,22 @@ import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { resolve } from "node:path"
 import { liveGate } from "./live-gate"
-import { selected } from "./live-model"
+import { selected, base, model, inferenceHeaders } from "./live-model"
 import { parseReview, reviewHint, reviewRequest, type Snapshot, type Verdict } from "./independent-review"
 import { check } from "./isolated-check"
 import { createHash } from "node:crypto"
 import { canonicalJson } from "../../next/gate"
 
 const parser = Bun.argv.includes("--parser")
+const counterexample = process.env.CROAK_EVAL_COUNTEREXAMPLE === "1"
+if (counterexample && !parser) throw new Error("Public counterexample requires --parser")
 const maxTokens = Number(process.env.CROAK_EVAL_MAX_TOKENS ?? 1536)
 if (![1536, 4096].includes(maxTokens)) throw new Error("Expected 1536 or 4096 for CROAK_EVAL_MAX_TOKENS")
 const [client, binary] = Bun.argv.slice(2).filter(arg => arg !== "--parser")
-if (!client || !["opencode", "dsh", "next"].includes(client) || (client === "next" && !binary))
-  throw new Error("Usage: live-cli.ts opencode|dsh|next [linux-binary] [--parser]")
+if (!client || !["opencode", "dsh", "codex", "next"].includes(client) || (client === "next" && !binary))
+  throw new Error("Usage: live-cli.ts opencode|dsh|codex|next [linux-binary] [--parser]")
+const codexBin = process.env.CROAK_EVAL_CODEX_BIN
+if (client === "codex" && !codexBin) throw new Error("Set CROAK_EVAL_CODEX_BIN to the native Linux CLI")
 const thinking = process.env.CROAK_EVAL_THINKING ?? "default"
 if (!["default", "on", "off", "review"].includes(thinking)) throw new Error("Expected default, on, off or review for CROAK_EVAL_THINKING")
 if (thinking === "review" && client !== "next") throw new Error("review requires Next verification hints")
@@ -38,6 +42,15 @@ function recordUsage(data: string) {
     if (delta?.reasoning || delta?.reasoning_content) reasoning = true
     const finish = chunk?.choices?.[0]?.finish_reason
     if (finish) finishes.push(finish)
+    if (chunk?.type === "response.completed") {
+      const u = chunk.response?.usage
+      if (Number.isInteger(u?.input_tokens) && Number.isInteger(u?.output_tokens)) {
+        usage.reported++
+        usage.input += u.input_tokens
+        usage.output += u.output_tokens
+      }
+      break
+    }
     const stats = chunk?.usage
     if (Number.isInteger(stats?.prompt_tokens) && Number.isInteger(stats?.completion_tokens)) {
       usage.reported++
@@ -75,6 +88,7 @@ let audit: { reasoning: boolean; verdict: Verdict; ms: number; input: number; ou
 const child = spawn("docker", [
   "run", "--rm", "-i", "--network", "none", "--read-only", "--user", "node",
   "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+  ...(counterexample ? ["-e", "CROAK_EVAL_COUNTEREXAMPLE=1"] : []),
   ...(independent ? ["-e", "CROAK_EVAL_INDEPENDENT_REVIEW=1"] : []),
   ...(requirementReview ? ["-e", "CROAKCODE_REQUIREMENT_REVIEW=1"] : []),
   ...(phaseHints ? ["-e", "CROAKCODE_PHASE_HINTS=1"] : []),
@@ -82,8 +96,11 @@ const child = spawn("docker", [
   ...["run.py", "judge.py", "summarize.py", "cli-worker.py", "parser_task.py"].flatMap(name =>
     ["-v", import.meta.dir + "/" + name + ":/eval/" + name + ":ro"]),
   ...(client === "next" ? ["-v", resolve(binary!) + ":/eval/croakcode:ro"] : []),
+  ...(client === "codex" ? ["-v", resolve(codexBin!) + ":/usr/local/bin/codex:ro"] : []),
   ...(client === "dsh" ? ["--tmpfs", "/native:rw,exec,nosuid,nodev,size=64m"] : []),
-  "croak-live:1", "timeout", "220", "python3", "-B", "/eval/cli-worker.py", client, publicKey, parser ? "parser" : "multi-file", String(maxTokens), String(budgetMs),
+  ...(client === "opencode" && process.env.CROAK_EVAL_OPENCODE_BIN ?
+    ["-v", resolve(process.env.CROAK_EVAL_OPENCODE_BIN) + ":/usr/local/bin/opencode:ro"] : []),
+  process.env.CROAK_EVAL_IMAGE || "croak-live:1", "timeout", "220", "python3", "-B", "/eval/cli-worker.py", client, publicKey, parser ? "parser" : "multi-file", String(maxTokens), String(budgetMs),
 ], { stdio: ["pipe", "pipe", "inherit"] })
 const exited = new Promise<number | null>(resolve => child.once("exit", resolve))
 let passed = false
@@ -96,7 +113,7 @@ try {
       passed = !!(!limitReached && requests && report.exit === 0 && !report.timeout && report.answer && report.scope &&
         report.outcome === (client === "opencode" ? "stop" : "completed") &&
         (parser ? report.test_runs.at(-1) >= 5 : report.test_runs.some((n: number) => n >= 4)) && judge?.passed && (client !== "next" || permits.includes("shell")))
-      console.log(JSON.stringify({ selected, maxTokens, thinking, budgetMs, independent, auditThinking, audit, beforeReview, phaseHints, requirementReview, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
+      console.log(JSON.stringify({ selected, counterexample, maxTokens, thinking, budgetMs, independent, auditThinking, audit, beforeReview, phaseHints, requirementReview, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
       break
     }
     const permit = route === "/v1/execution-permits"
@@ -159,9 +176,15 @@ try {
     }
     if (!permit && body.stream) body.stream_options = { ...body.stream_options, include_usage: true }
     const started = performance.now()
-    const response = await gate.post(route, body, {sid: "fixture", rid: "fixture"}, 60000,
+    const responses = client === "codex" && route === "/v1/responses"
+    if (responses) requests++
+    const response = responses ? await fetch(base.href.replace(/\/$/, "") + "/responses", {
+      method: "POST", headers: inferenceHeaders(), redirect: "error", signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ ...body, model, store: false, max_output_tokens: maxTokens, temperature: 0 }),
+    }) : await gate.post(route, body, {sid: "fixture", rid: "fixture"}, 60000,
       undefined, AbortSignal.timeout(maxTokens === 1536 ? 60000 : 120000))
     const data = await response.text()
+    if (responses && !response.ok) console.error("Responses HTTP", response.status)
     if (!permit) {
       const before = { ...usage }
       const reasoning = recordUsage(data)

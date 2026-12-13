@@ -140,12 +140,22 @@ def run_pair(args, kind, number, provider, experiment=None):
             env[args.dsh_key_env] = os.environ[args.dsh_key_env]
         tool = [str(args.dsh), "headless", "--patch", str(args.dsh_patch),
                 "--permission-mode", "workspace-write", "--json", args.prompt]
+    elif kind == "codex":
+        env = {"HOME": str(out / "config"), "CODEX_HOME": str(out / "data"),
+               "PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
+        tool = ["codex", "exec", "--json", "--skip-git-repo-check", "--ephemeral",
+                "--sandbox", "workspace-write", "--model", "croak",
+                "-c", 'model_provider="fixture"', "-c", 'model_providers.fixture.name="fixture"',
+                "-c", "model_providers.fixture.base_url=" + json.dumps(args.codex_url),
+                "-c", 'model_providers.fixture.wire_api="responses"',
+                "-c", "model_providers.fixture.stream_max_retries=0",
+                "-c", "model_providers.fixture.request_max_retries=0", args.prompt]
     elif kind == "next":
         tool = [args.next, "run", "--format", "trace-json", "--model", "croak"]
     else:
         env["OPENCODE_CONFIG_CONTENT"] = provider
         tool = [args.opencode, "run", "--pure", "--format", "json", "--model", args.opencode_model]
-    if kind != "dsh":
+    if kind not in ("dsh", "codex"):
         tool.extend(["--dir", str(project), "--agent", "repeat-eval", "--variant", "low", args.prompt])
     first_change = None
     deadline = args.timeout
