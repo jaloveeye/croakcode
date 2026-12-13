@@ -1350,6 +1350,50 @@ describe("read", () => {
     expect(edited?.content).toContain("1곳을 바꿨다: note.txt")
   })
 
+  test.each(["edit", "write", "range", "external"])("큰 파일의 기존 읽기와 편집 직후 호출 위치: %s", async mode => {
+    const filePath = "parser.py"
+    const before = ["def parse(log):", "    return False", ...Array(500).fill("# padding"),
+      "count, ok = parse(log)", "if not ok: failed = True"].join("\n")
+    writeFileSync(join(root, filePath), before)
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("read", { filePath, ...(mode === "range" ? { limit: 2 } : {}) })
+      if (index === 1) {
+        if (mode === "external") writeFileSync(join(root, filePath), before + "\n# external")
+        return mode === "write"
+          ? tool("write", { filePath, content: before.replace("False", "True") })
+          : tool("edit", { filePath, oldString: "False", newString: "True" })
+      }
+      return textEvents("완료")
+    })
+    const session = await openWith("related-" + mode, [], { gate })
+    await session.handleLine("parse를 수정해")
+    const outputs = bodies[2]!.messages.filter(m => m.role === "tool")
+    expect(outputs[1]!.content).toContain("+    return True")
+    const shown = mode === "edit" || mode === "write"
+    expect(outputs[1]!.content!.includes("503: count, ok = parse(log)")).toBe(shown)
+    if (shown) expect(outputs[0]!.content).toContain("수정 전 읽기 결과 생략")
+    expect(outputs[1]!.content).not.toContain("# padding\n".repeat(5))
+    expect(bodies).toHaveLength(3)
+  })
+
+  test("이전 턴의 읽기 결과로 현재 편집에 호출 위치를 추가하지 않는다", async () => {
+    const filePath = "old.py"
+    writeFileSync(join(root, filePath), "def parse():\n    return False\n" + "# padding\n".repeat(500) + "parse()")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("read", { filePath })
+      if (index === 2) return tool("edit", { filePath, oldString: "False", newString: "True" })
+      return textEvents("완료")
+    })
+    const session = await openWith("previous-read", [], { gate })
+    await session.handleLine("읽어줘")
+    await session.handleLine("수정해")
+    const edited = bodies[3]!.messages.filter(m => m.role === "tool").at(-1)!.content!
+    expect(edited).toContain("+    return True")
+    expect(edited).not.toContain("관련 위치 후보")
+  })
+
   test("read_dedup 은 바뀌지 않은 큰 파일의 재읽기를 짧게 대체한다", async () => {
     writeFileSync(join(root, "croakcode.json"), JSON.stringify({ experimental: { read_dedup: true } }))
     writeFileSync(join(root, "big-note.txt"), "가".repeat(1500) + "\n")

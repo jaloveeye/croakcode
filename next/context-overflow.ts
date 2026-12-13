@@ -2,7 +2,7 @@ import type { Message } from "./chat"
 import { clampOutput } from "./scan"
 
 /** 도구 결과가 이 바이트 수를 넘으면 요청에서 줄인다. */
-const LARGE_TOOL_RESULT_BYTES = 4096
+export const LARGE_TOOL_RESULT_BYTES = 4096
 
 /** 줄인 도구 결과에서 남길 최대 바이트 수. */
 const SHORTENED_TOOL_RESULT_BYTES = 2048

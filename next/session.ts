@@ -1,4 +1,4 @@
-import { compactedHistory, historicalRequests } from "./context-overflow"
+import { compactedHistory, historicalRequests, LARGE_TOOL_RESULT_BYTES } from "./context-overflow"
 import { formatElapsed, type TurnActivity, type TurnOutcome, type TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
@@ -170,7 +170,7 @@ import {
 } from "./plugins"
 import type { TuiSessionSnapshot } from "./tui-plugins"
 import { applyPatch, parsePatch } from "./patch"
-import { diffContext, diffStat, patchContext } from "./edit-context"
+import { diffContext, diffStat, editReferences, patchContext, MAX_EDIT_CONTEXT_BYTES } from "./edit-context"
 import { shareSession, unshareSession } from "./share"
 import {
   agentAllows,
@@ -2155,7 +2155,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   const executeTool = async (
-    call: Call, agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, onPermit?: () => void,
+    turnReads: Map<string, string>, call: Call, agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, onPermit?: () => void,
     onUnrun?: (code: ToolUnrunCode) => void,
   ): Promise<string> => {
     const name = call.function.name
@@ -2408,10 +2408,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await readTool(args.filePath, args.offset, args.limit, recordPermit, args)
     }
     if (name === "write") {
-      return await writeTool(args.filePath, args.content, recordPermit, args)
+      return await writeTool(turnReads, args.filePath, args.content, recordPermit, args)
     }
     if (name === "edit") {
-      return await editTool(args.filePath, args.oldString, args.newString, args.replaceAll, recordPermit, args)
+      return await editTool(turnReads, args.filePath, args.oldString, args.newString, args.replaceAll, recordPermit, args)
     }
     if (name === "glob") {
       return await globTool(args.pattern, args.path, recordPermit, args)
@@ -2448,7 +2448,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   /** 플러그인 훅을 먼저 통과시킨 뒤 내장 도구를 실행한다. */
-  const runTool = (agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, builtinsOnly = false) => async (call: Call): Promise<ToolExecutionResult> => {
+  const runTool = (
+    agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, builtinsOnly = false,
+    // 도구 실행기마다 분리해 이전 턴이나 다른 위임 작업의 읽기를 재사용하지 않는다.
+    turnReads = new Map<string, string>(),
+  ) => async (call: Call): Promise<ToolExecutionResult> => {
     const name = call.function.name
     const pluginTool = builtinsOnly ? undefined : plugins.tools[name]
     const requiresPermits = permitsRequired()
@@ -2627,13 +2631,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         call = { ...call, function: { ...call.function, arguments: JSON.stringify(hookArgs) } }
       }
     }
-    const result = await executeTool(call, agent, depth, signal, taskId, () => { permitVerified = true }, (code) => { unrunCode = code })
+    const result = await executeTool(turnReads, call, agent, depth, signal, taskId, () => { permitVerified = true }, (code) => { unrunCode = code })
     const output = await runToolAfter(
       plugins,
       { tool: name, sessionID: inbox.info.id, callID: call.id, args: hookArgs ?? {} },
       result,
     )
-    return resultForGate(output)
+    const delivered = resultForGate(output)
+    const readArgs = hookArgs ?? authorityArgs
+    if (name === "read" && typeof readArgs.filePath === "string") {
+      const path = readArgs.filePath.trim()
+      turnReads.delete(path)
+      if (readArgs.offset === undefined && readArgs.limit === undefined && delivered === result &&
+          Buffer.byteLength(result) > LARGE_TOOL_RESULT_BYTES) {
+        turnReads.set(path, result)
+      }
+    }
+    return delivered
   }
 
   const sendTo = async (to: string, text: string): Promise<string> => {
@@ -2751,7 +2765,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     return null
   }
 
+  const editOutput = (context: string, references: string) => {
+    const parts = [context]
+    if (references && Buffer.byteLength(context) + 2 + Buffer.byteLength(references) <= MAX_EDIT_CONTEXT_BYTES) {
+      parts.push(references)
+    }
+    return parts.filter(Boolean).map(part => `\n\n${part}`).join("")
+  }
+
   const writeTool = async (
+    turnReads: Map<string, string>,
     rawPath: unknown,
     content: unknown,
     onPermit?: (permit: PermitPayload) => void,
@@ -2786,6 +2809,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       captureForUndo(filePath)
       const bytes = writeFileBounded(cwd, filePath, content)
+      const references = turnReads.get(filePath) === before ? editReferences(before, content) : ""
+      turnReads.delete(filePath)
       try {
         const stamp = statSync(abs)
         readStamps.set(abs, { mtimeMs: stamp.mtimeMs, size: stamp.size, content })
@@ -2795,13 +2820,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       recordFileChanges([{ path: filePath, before, after: content }])
       const context = diffContext(filePath, before, content)
       if (context) emitDiff(context)
-      return `파일을 썼다: ${filePath} (${bytes} bytes)${context ? `\n\n${context}` : ""}`
+      return `파일을 썼다: ${filePath} (${bytes} bytes)${editOutput(context, references)}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
   }
 
   const editTool = async (
+    turnReads: Map<string, string>,
     rawPath: unknown,
     oldString: unknown,
     newString: unknown,
@@ -2851,6 +2877,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         // 결과가 편집 한도를 넘어도 편집 자체는 성공으로 돌려준다.
         afterRead = false
       }
+      const references = beforeRead && afterRead && turnReads.get(filePath) === before
+        ? editReferences(before, after) : ""
+      turnReads.delete(filePath)
       try {
         const stamp = statSync(abs)
         readStamps.set(abs, { mtimeMs: stamp.mtimeMs, size: stamp.size, content: afterRead ? after : undefined })
@@ -2860,7 +2889,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (beforeRead && afterRead) recordFileChanges([{ path: filePath, before, after }])
       const context = diffContext(filePath, before, after)
       if (context) emitDiff(context)
-      return `${count}곳을 바꿨다: ${filePath}${context ? `\n\n${context}` : ""}`
+      return `${count}곳을 바꿨다: ${filePath}${editOutput(context, references)}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
