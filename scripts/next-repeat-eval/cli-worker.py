@@ -73,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             if review_enabled and self.path == "/v1/chat/completions":
                 last = (body.get("messages") or [{}])[-1]
                 if last.get("role") == "user" and "[croakcode 검증 안내]" in str(last.get("content")):
-                    packet["snapshot"] = {"task": parser_task.PROMPT, "files": task_files(root / "next-1" / "project")}
+                    packet["snapshot"] = {"task": parser_task.PROMPT, "files": task_files(output / "next-1" / "project")}
             send(packet)
             reply = json.loads(channel.readline())
         self.send_response(reply["status"])
@@ -107,14 +107,19 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     provider = json.dumps({"provider": {"fixture": {"npm": "@ai-sdk/openai-compatible",
         "options": {"apiKey": "dummy", "baseURL": url + "/v1"}, "models": {"croak": {}}}},
         "enabled_providers": ["fixture"]})
-    args = SimpleNamespace(codex_url=url + "/v1", output=root, experiments=False, scenario=scenario, source=source, timeout=180,
+    # Only the evaluation workspace changes. Keep credentials and HOME in the private temporary directory.
+    fixed = os.environ.pop("CROAK_EVAL_FIXED_PATH", "") == "1"
+    output = Path("/tmp/tmpalfaabcd") if fixed else root
+    if fixed:
+        output.mkdir(mode=0o700)
+    args = SimpleNamespace(codex_url=url + "/v1", output=output, experiments=False, scenario=scenario, source=source, timeout=180,
                            dsh="dsh", dsh_tmpdir="/native", dsh_key_env="FIXTURE_API_KEY", dsh_patch=patch,
                            opencode="opencode", opencode_model="fixture/croak",
                            next="/eval/croakcode", prompt=parser_task.PROMPT if parser else PROMPT)
     sys.stdout = sys.stderr
     run_pair(args, client, 1, provider)
     server.shutdown()
-    out = root / (client + "-1")
+    out = output / (client + "-1")
     project = out / "project"
     events = read_events(out / "events.jsonl")
     metrics = {"codex": codex_session, "next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
@@ -126,6 +131,8 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     report.update({k: metrics[k] for k in ("outcome", "answer", "tools", "tool_errors", "test_runs")})
     report["errors"] = [str(e.get("error") or e.get("reason"))[:160] for e in events
                         if e.get("type") in ("error", "model_error")][-3:]
+    if fixed:
+        report["fixed_path"] = True
     report.update(scope=scope, changed=changed, extras=extras,
                   sandbox_error=any(re.search(r"no sandbox backend is usable|bwrap:|sandbox setup failed|failed to create new namespace", str(e), re.I) for e in events))
     if report["exit"]:

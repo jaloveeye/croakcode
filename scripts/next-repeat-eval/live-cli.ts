@@ -67,6 +67,7 @@ function recordUsage(data: string) {
 const permits: string[] = []
 const allowed = ["read", "edit", "write", "apply_patch", "glob", "grep", "shell"]
 const denied: string[] = []
+const fixedPath = parser && client === "next" && process.env.CROAK_EVAL_FIXED_PATH === "1"
 const filterTools = parser && client === "next" && process.env.CROAK_EVAL_FILTER_TOOLS === "1"
 const profiles = parser && ["next", "opencode"].includes(client) && process.env.CROAK_EVAL_PROFILE === "1"
   ? [] as ReturnType<typeof requestProfile>[] : undefined
@@ -102,6 +103,7 @@ let audit: { reasoning: boolean; verdict: Verdict; ms: number; input: number; ou
 const child = spawn("docker", [
   "run", "--rm", "-i", "--network", "none", "--read-only", "--user", "node",
   "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+  ...(fixedPath ? ["-e", "CROAK_EVAL_FIXED_PATH=1"] : []),
   ...(counterexample ? ["-e", "CROAK_EVAL_COUNTEREXAMPLE=1"] : []),
   ...(independent ? ["-e", "CROAK_EVAL_INDEPENDENT_REVIEW=1"] : []),
   ...(requirementReview ? ["-e", "CROAKCODE_REQUIREMENT_REVIEW=1"] : []),

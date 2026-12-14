@@ -29,12 +29,16 @@ export function requestProfile(body: Record<string, unknown>) {
   const settings = Object.fromEntries(["temperature", "top_p", "top_k", "seed", "max_tokens", "presence_penalty",
     "frequency_penalty", "parallel_tool_calls", "stream"].filter(k => ["number", "boolean"].includes(typeof body[k])).map(k => [k, body[k]]))
   return {
+    history: hash(messages),
     settings, options: hash(Object.fromEntries(Object.entries(body).filter(([k]) => !["messages", "tools"].includes(k)).sort())),
     system: hash(system), systemBytes: Buffer.byteLength(JSON.stringify(system)), task: hash(task ?? null),
     tools: tools.map(t => label(t.function.name)), schema: hash(tools),
     roles: messages.map(m => m.role === "system" ? "s" : m.role === "user" ? "u" : m.role === "assistant" ? "a" : m.role === "tool" ? "t" : "?").join(""),
     actions: last?.tool_calls?.map(c => action(c.function)) ?? [],
     results: messages.slice(last ? messages.lastIndexOf(last) + 1 : 0).filter(m => m.role === "tool")
-      .map(m => ({ bytes: Buffer.byteLength(JSON.stringify(m.content ?? "")), key: hash(m.content ?? "") })),
+      .map(m => ({ bytes: Buffer.byteLength(JSON.stringify(m.content ?? "")), key: hash(m.content ?? ""),
+        ...(typeof m.content === "string" && m.content.startsWith("exit=") ? {
+          stablePathKey: hash(m.content.replaceAll(/\/tmp\/tmp[\w-]{8}(?=\/next-1\/project\/)/g, "TMP")),
+        } : {}) })),
   }
 }

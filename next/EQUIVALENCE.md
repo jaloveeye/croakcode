@@ -1388,3 +1388,14 @@ bun test ./scripts/next-repeat-eval/{first-action,shell-history,request-profile}
 [실행기](../scripts/next-repeat-eval/live-cli.ts)는 초기 세 번의 모델 호출 동안 실제 격리 환경에서 허가한 탐색과 실패 재현을 진행한다. 쓰기 시도나 예상 밖 도구 순서가 나오면 비교를 중단한다. 네 번째 요청을 메모리에 잡고 모의 답변으로 CLI를 종료한다. [조건 생성기](../scripts/next-repeat-eval/shell-history.ts)는 실패한 셸 결과에서 두 traceback의 임시 경로와 실행 시간만 교체한다. 다른 메시지, 도구 정의와 모델 설정은 그대로 둔다. 경로 A는 `/tmp/tmpalfaabcd`, B는 `/tmp/tmpbetaabcd`다. 0.001s는 가상 조건이다. 두 경로 모두 실험용 대체값이다.
 
 한 번 수집한 이력에 네 조건을 0132, 1203, 2310, 3021 순서로 적용한다. 요청 4~19는 모두 동일 시점의 응답이며 앞선 응답을 다음 요청에 누적하지 않는다. 새 실행에서 초기 세 응답이나 호출 ID 등이 바뀌면 이력도 달라질 수 있으므로 조건 간 차이는 같은 실행 안에서 비교한다. 실제 수정, 테스트 재실행, 최종 성공 판정은 수행하지 않는다. 계측 테스트 8건과 평가기 자체 검사 통과.
+
+## 로컬 개발 빌드 배포
+
+2026-12-14. `git archive ad8b2d3eb2fe next`에서 꺼낸 소스 사본의 버전만 기존 WSL 개발판 규칙에 맞춰 `0.7.19-dev.ad8b2d3eb2fe`로 바꾸고 Bun으로 Linux x64 단일 파일을 빌드했다. 저장소의 릴리스 버전은 그대로 유지했다. 이 파일로 Linux PTY E2E 44개를 통과했다. 기존 `~/.local/bin/croakcode` 실행 스크립트와 인증 설정을 유지하고 `~/.local/share/croakcode/croakcode`를 같은 디렉터리의 임시 파일로 원자적으로 교체했다.
+
+- 설치본 SHA-256 `b33705afe57eb18811679d696ca999f2f28fda7e865dcc58d50f01f301491f68`. 실제 `croakcode --version`과 `croakcode --help`를 확인했다. 새 빌드에서 실제 게이트 추론은 별도 검증하지 않았다.
+- 이전 버전 `0.7.19-dev.6e9818a600f1`은 같은 디렉터리의 `croakcode.bak-wsl-20261214-135140`에 보관했다. 별도 명령 `croakcode-next`는 변경하지 않았다.
+
+## 작업 경로 비교 재현
+
+2026-12-14. [기존 Next 평가](#첫-작업-요청-프로필과-노출-도구-대조)의 이미지와 사내 모델 환경에서 `python3 -B scripts/next-repeat-eval/path-compare.py /tmp/croak-0c03c23-eval <새-결과-디렉터리>` 실행 후 `python3 -B scripts/next-repeat-eval/path-summary.py <결과-디렉터리>`로 [집계](./path-comparison-20261214.csv)했다. 매번 새 컨테이너를 만들고 고정 조건의 프로젝트는 /tmp/tmpalfaabcd/next-1/project, 홈과 인증 파일은 계속 임시 위치에 두었다. 첫 셸 원본과 임시 경로 치환 후 해시를 비교했다. 도구 순서는 후속 요청에서 확인한 제안 묶음이다. 요청별 사용량 누락이나 격리 오류가 없었다. 계측 테스트 9건, 파서 자체 검사 통과. 실험은 로컬 설치판과 독립된 기존 바이너리로 수행했다.

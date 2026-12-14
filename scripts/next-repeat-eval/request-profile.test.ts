@@ -46,3 +46,17 @@ test("같은 도구 인자와 다른 실행 결과를 구분한다", () => {
   expect(first.results[0]?.bytes).toBe(second.results[0]?.bytes)
   expect(first.results[0]?.key).not.toBe(second.results[0]?.key)
 })
+
+test("셸 결과 비교는 프로젝트 임시 경로만 지우고 시간 차이를 보존한다", () => {
+  const sample = (root: string, time: string) => requestProfile({
+    messages: [{ role: "tool", content: `exit=1\n/tmp/tmp${root}/next-1/project/test_results.py\nRan 3 tests in ${time}s` }],
+  })
+  const a = sample("alfaabcd","0.000")
+  const b = sample("betaabcd","0.000")
+  const c = sample("betaabcd","0.001")
+  expect(a.history).not.toBe(b.history)
+  expect(a.results[0]!.key).not.toBe(b.results[0]!.key)
+  expect(a.results[0]!.stablePathKey).toBeDefined()
+  expect(a.results[0]!.stablePathKey).toBe(b.results[0]!.stablePathKey)
+  expect(b.results[0]!.stablePathKey).not.toBe(c.results[0]!.stablePathKey)
+})
