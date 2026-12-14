@@ -37,6 +37,7 @@ import {
   keybindActions,
   loadTuiConfig,
   matchAction,
+  parseKeybind,
   resolveTheme,
   themeNames,
   type KeybindAction,
@@ -424,7 +425,7 @@ export function createTui(
     dialog: null as Dialog | null,
     whichKey: null as { scroll: number } | null,
     mention: null as { start: number; query: string; selected: number; items: string[] } | null,
-    // `tui.json`의 sidebar(기본 false)로 세션 시작부터 켜 둘 수 있다. Ctrl+B는 언제나 뒤집는다.
+    // `tui.json`의 sidebar(기본 false)로 세션 시작부터 켜 둘 수 있다. Tab(자동완성 메뉴가 닫혀 있을 때)은 언제나 뒤집는다.
     sidebar: config.sidebar === true,
     sidebarScroll: 0,
     selection: null as Selection | null,
@@ -701,7 +702,9 @@ export function createTui(
     const padded = text + " ".repeat(Math.max(0, inner - displayWidth(text)))
     if (!state.color) return `${padded}│${main}`
     const fg = side?.bold ? state.theme.barName : state.theme.barText
-    const style = `${BG(state.theme.barBg)}${side?.bold ? BOLD : ""}${side?.muted ? DIM : ""}${FG(fg)}`
+    // muted 줄은 DIM 대신 밝은 회색(barText)을 그대로 써서 어두운 배경에서도 읽히게 한다.
+    // DIM 은 터미널에 따라 전경색을 절반쯤 어둡게 만들어 회색 글자가 사라져 보였다.
+    const style = `${BG(state.theme.barBg)}${side?.bold ? BOLD : ""}${FG(fg)}`
     return `${style}${padded}${RESET}${BG(state.theme.barBg)}${FG(state.theme.barText)}│${RESET}${main}`
   }
 
@@ -2670,7 +2673,13 @@ export function createTui(
     return session.abort()
   }
 
-  const runEditAction = (action: KeybindAction): void => {
+  const toggleSidebar = () => {
+    state.sidebar = !state.sidebar
+    state.sidebarScroll = 0
+    schedule()
+  }
+
+  const runEditAction = (action: KeybindAction, key: string): void => {
     switch (action) {
       case "app_exit":
         void state.session?.interrupt()
@@ -2746,7 +2755,9 @@ export function createTui(
         schedule({ logOnly: true })
         return
       case "completion_accept":
-        acceptCompletion()
+        // Tab은 자동완성 메뉴가 열려 있으면 제안을 수락하고, 없으면 사이드바를
+        // 토글한다. 같은 키가 두 동작에 묶여 있을 때만 이 대체 동작을 쓴다.
+        if (!acceptCompletion() && parseKeybind(keybinds.sidebar_toggle).includes(key)) toggleSidebar()
         return
       case "permission_mode_toggle":
         toggleAutoApprove()
@@ -2770,9 +2781,7 @@ export function createTui(
         toggleWork()
         return
       case "sidebar_toggle":
-        state.sidebar = !state.sidebar
-        state.sidebarScroll = 0
-        schedule()
+        toggleSidebar()
         return
       case "which_key_toggle":
         state.whichKey = state.whichKey ? null : { scroll: 0 }
@@ -2807,7 +2816,7 @@ export function createTui(
     const action = matchAction(key, keybinds, EDITOR_ACTIONS)
     if (action) {
       if (action === "agent_cycle" && !agentCycle) return false
-      runEditAction(action)
+      runEditAction(action, key)
       return true
     }
     // 프롬프트 단축키는 편집 동작이 우선하고, 로그인 코드·질문 흐름에서는 동작하지 않는다.
@@ -2878,7 +2887,9 @@ export function createTui(
     if ((code & 64) !== 0) {
       const button = code & 3
       if (button !== 0 && button !== 1) return true
-      state.selection = null
+      // 대화 로그 위 휠은 선택을 지우지 않고 그대로 두어, 선택한 범위를 보면서
+      // 스크롤한 뒤에도 이어서 복사할 수 있게 한다. 선택을 지우는 건 화면이
+      // 전환되거나 다른 영역을 조작할 때만 한다.
       const amount = 3
       if (state.whichKey) {
         state.whichKey.scroll += button === 0 ? -amount : amount
@@ -2893,6 +2904,7 @@ export function createTui(
       } else if (state.sidebar && x + 1 <= sidebarColumns(state.width, isSpacious())) {
         state.sidebarScroll = Math.max(0, state.sidebarScroll + (button === 0 ? -amount : amount))
       } else {
+        // 시작 화면 안내 문구만 있을 때는 스크롤할 로그가 없다.
         if (homeVisible()) return true
         state.logScroll = Math.max(0, state.logScroll + (button === 0 ? amount : -amount))
         schedule({ logOnly: true })

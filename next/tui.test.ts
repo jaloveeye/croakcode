@@ -1086,15 +1086,18 @@ describe("tui 설정", () => {
     expect(open.session.cycles).toEqual([])
   })
 
-  test("completion_accept 키바인드를 none 으로 두면 Tab 은 입력에 들어간다", async () => {
+  test("completion_accept 키바인드를 none 으로 두면 Tab 은 사이드바를 토글한다", async () => {
     open = harness({
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), completion_accept: "none" } },
     })
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("tab 닫기")
     open.send("\tx")
     open.send("\r")
     await sleep(10)
     expect(open.session.cycles).toEqual([])
-    expect(open.session.lines).toEqual(["\tx"])
+    expect(open.session.lines).toEqual(["x"])
   })
 
   test("which-key 닫기 키는 패널 밖에서 일반 입력을 먹지 않는다", async () => {
@@ -1170,13 +1173,13 @@ describe("tui 사이드바", () => {
     ],
   }
 
-  test("Ctrl+B 로 사이드바를 열어 기존 croakcode 처럼 구역·에이전트·수정 파일을 보여준다", async () => {
+  test("Tab 으로 사이드바를 열어 기존 croakcode 처럼 구역·에이전트·수정 파일을 보여준다", async () => {
     open = harness({ width: 100, height: 42 })
     open.tui.setStatus(status)
     await sleep(30)
     expect(open.frame()).not.toContain("SESSION")
 
-    open.send("\x02") // Ctrl+B
+    open.send("\t") // Tab
     await sleep(30)
     const frame = open.frame()
     expect(frame).toContain("맥락 제목")
@@ -1205,7 +1208,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
     expect(frame).toContain("CroakCode 0.7.18")
-    expect(frame).toContain("ctrl+b 닫기")
+    expect(frame).toContain("tab 닫기")
     expect(frame).toContain("│")
   })
 
@@ -1215,7 +1218,7 @@ describe("tui 사이드바", () => {
       ...status,
       lsp: [{ id: "typescript", root: ".", status: "connected" }],
     })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     const frame = open.frame()
     expect(frame).toContain("LSP")
@@ -1225,18 +1228,32 @@ describe("tui 사이드바", () => {
 
   test("다시 누르면 사이드바를 닫는다", async () => {
     open = harness({ width: 100, height: 31 })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("SESSION")
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).not.toContain("SESSION")
+  })
+
+  test("사이드바 회색 글자는 DIM 없이 밝은 색으로 그려 잘 읽힌다", async () => {
+    open = harness({ width: 100, height: 31, color: true })
+    open.tui.setStatus(status)
+    open.send("\t")
+    await sleep(30)
+    const rows = open.raw().split("\r\n").filter((row) => row.includes("\x1b[48;5;236m"))
+    expect(rows.length).toBeGreaterThan(0)
+    // muted(회색) 줄은 DIM 없이 밝은 barText 로 그리고, 굵은 헤더는 barName(흰색)을 쓴다.
+    const muted = rows.find((row) => row.includes("orchestrator"))
+    expect(muted).toBeDefined()
+    expect(muted).toContain("\x1b[38;5;252m")
+    expect(muted).not.toContain("\x1b[2m")
   })
 
   test("열린 사이드바는 상태 변경을 즉시 반영한다", async () => {
     open = harness({ width: 100, height: 31 })
     open.tui.setStatus(status)
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("  orchestrator")
 
@@ -1251,7 +1268,7 @@ describe("tui 사이드바", () => {
   test("사이드바 위에서 휠을 굴리면 사이드바만 스크롤한다", async () => {
     open = harness({ width: 100, height: 22 })
     open.tui.setStatus(status)
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("MCP")
     expect(open.frame()).not.toContain("LSPs will activate as files are read")
@@ -1269,7 +1286,7 @@ describe("tui 사이드바", () => {
       height: 31,
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), sidebar_toggle: "ctrl+g" } },
     })
-    open.send("\x02") // 기본 Ctrl+B 는 더 이상 열지 않는다
+    open.send("\t") // 기본 Tab 은 더 이상 열지 않는다(사이드바 키가 ctrl+g로 바뀜)
     await sleep(30)
     expect(open.frame()).not.toContain("SESSION")
     open.send("\x07") // Ctrl+G
@@ -1301,7 +1318,7 @@ describe("tui 색상", () => {
     open = harness()
     await sleep(30)
     const screen = open.screen()
-    expect(screen).not.toContain("\x1b[48;5;24m")
+    expect(screen).not.toContain(`\x1b[48;5;${resolveTheme("opencode").barBg}m`)
     expect(screen).not.toContain("\x1b[38;5;")
   })
 
@@ -1494,6 +1511,27 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     expect(open.frame()).toContain("line 13")
     expect(open.frame()).not.toContain("new line")
+  })
+
+  test("선택한 뒤 휠을 굴려도 선택을 유지한 채 로그를 스크롤한다", async () => {
+    const copied: string[] = []
+    open = harness({ width: 40, height: 10, writeClipboard: (text) => copied.push(text) })
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    expect(open.frame()).toContain("line 20")
+
+    open.send("\x1b[<0;1;2M") // 현재 화면 2행 시작
+    open.send("\x1b[<32;5;2M") // 5열까지 드래그
+    open.send("\x1b[<0;5;2m") // 놓기 → 복사
+    await sleep(30)
+    expect(copied).toEqual(["line"])
+
+    open.send("\x1b[<64;1;1M") // 선택을 남긴 채로 휠 업
+    await sleep(30)
+    expect(open.frame()).toContain("line 14")
+    expect(open.frame()).not.toContain("line 20")
+    // 스크롤해도 선택 강조는 사라지지 않는다.
+    expect(open.raw()).toContain("\x1b[7mline \x1b[27m")
   })
 
   test("답변 중 상태 변경 슬래시 명령은 입력을 유지하고 거부한다", async () => {
@@ -2312,7 +2350,7 @@ describe("tui 플러그인", () => {
   test("sidebar_content 슬롯을 사이드바에 렌더한다", async () => {
     const calls: string[] = []
     open = harness({ plugins: plugins(calls), width: 80, height: 40 })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("Plugins")
     expect(open.frame()).toContain("플러그인 슬롯 내용")
@@ -2338,7 +2376,7 @@ describe("tui 플러그인", () => {
         ],
       },
     })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(calls).toBe(1)
     open.send("ab")
