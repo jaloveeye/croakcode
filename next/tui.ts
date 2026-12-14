@@ -281,7 +281,7 @@ export function defaultWriteClipboard(text: string, write: (value: string) => vo
     }
   }
   if (!allowOsc52()) return false
-  write(`${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
+  write(`\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
   return true
 }
 
@@ -1066,6 +1066,13 @@ export function createTui(
     return state.color ? `${FG(state.theme.busy)}${text}${RESET}` : text
   }
 
+  // 드래그는 화면 좌표와 별개로, 마지막 프레임의 줄바꿈된 로그에서 시작점을 유지한다.
+  type LogWindow = {
+    top: number; max: number; height: number; left: number; width: number
+    content: (index: number) => string
+    row: (top: number, y: number) => string
+  }
+  let logWindow: LogWindow | undefined
   const draw = (options: { statusOnly?: boolean; inputOnly?: boolean; logOnly?: boolean } = {}) => {
     if (state.closed || state.suspended) return
     const { width, height } = state
@@ -1074,7 +1081,6 @@ export function createTui(
     const sideWidth = state.sidebar ? sidebarColumns(width, isSpacious()) : 0
     const mainWidth = Math.max(1, width - sideWidth)
     const rows: string[] = []
-    const barOffsets: number[] = []
     const rowWork: Array<number | undefined> = []
     const mentionRows = state.mention?.items.length ?? 0
     const slashRows = slashWindow().items.length
@@ -1089,8 +1095,13 @@ export function createTui(
       if (state.viewer || state.whichKey || state.dialog) return
       const line = inputLine(layout)
       const meta = inputMetaLine(now)
-      state.lastRows = Array.from({ length: height }, (_, index) => rows[index] ?? "")
-      state.screenLines = state.lastRows.map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
+      // 부분 갱신에서 빈 rows로 기존 대화 화면 스냅샷을 지우지 않는다.
+      const updateRow = (row: number, text: string) => {
+        state.lastRows[row - 1] = text
+        state.screenLines[row - 1] = stripAnsi(text).trimEnd()
+      }
+      updateRow(meta.row, meta.content)
+      line.contents.forEach((text, index) => updateRow(line.first + index, text))
       let out = SYNC_ON
       if (meta.content !== lastMetaRow) {
         out += `${ESC}${meta.row};1H${CLEAR_LINE}${meta.content}`
@@ -1102,13 +1113,16 @@ export function createTui(
       }
       if (options.statusOnly && s.activity === "busy" && bodyHeight > (state.toast ? 1 : 0)) {
         const row = bodyHeight - (state.toast ? 1 : 0)
-        out += `${ESC}${row};1H${CLEAR_LINE}${withSidebar(activityLine(mainWidth, elapsed), row)}`
+        const activity = withSidebar(activityLine(mainWidth, elapsed), row)
+        updateRow(row, activity)
+        out += `${ESC}${row};1H${CLEAR_LINE}${activity}`
       }
       setCursor(true)
       write(`${out}${ESC}${line.row};${line.col}H${SYNC_OFF}`)
       return
     }
 
+    logWindow = undefined
     if (state.whichKey) {
       const lines = whichKeyLines()
       const bodyHeight = height - 2
@@ -1237,41 +1251,36 @@ export function createTui(
         })
         state.logLayout = { contentWidth, logHeight, headerIndex }
         const thumbSize = overflow ? Math.max(1, Math.floor((logHeight * logHeight) / padded.length)) : 0
-        const thumbTop = overflow
-          ? Math.round((start / Math.max(1, maxScroll)) * Math.max(0, logHeight - thumbSize))
-          : 0
-        const padToWidth = (value: string) => {
-          const pad = Math.max(0, contentWidth - displayWidth(stripAnsi(value)))
-          return `${value}${" ".repeat(pad)}`
+        const content = (index: number) => {
+          const line = padded[index]
+          return renderLine(
+            line?.text ?? "", contentWidth, state.color, line?.diff ?? false, state.theme,
+            line?.prefix, line?.tone, line?.lang, line?.role, line?.continuation ?? false,
+            line?.role === "work" && line.expanded === true,
+          )
+        }
+        const logRow = (top: number, y: number) => {
+          const rendered = content(top + y)
+          if (!scrollBar) return rendered
+          const thumbTop = Math.round((top / maxScroll) * (logHeight - thumbSize))
+          const thumb = y >= thumbTop && y < thumbTop + thumbSize
+          const mark = thumb ? "█" : "│"
+          const bar = state.color ? `${FG(thumb ? state.theme.title : state.theme.diffMeta)}${mark}${RESET}` : mark
+          const pad = Math.max(0, contentWidth - displayWidth(stripAnsi(rendered)))
+          return rendered + " ".repeat(pad) + bar
+        }
+        if (scrollBar && logHeight > 0) {
+          const sides = state.sidebar ? sidebarLines() : []
+          const offset = state.sidebarScroll
+          logWindow = {
+            top: start, max: maxScroll, height: logHeight, left: sideWidth, width: contentWidth, content,
+            row: (top, y) => sideWidth ? composeSidebar(sides[offset + y], logRow(top, y), sideWidth) : logRow(top, y),
+          }
         }
         for (let i = 0; i < logHeight; i++) {
           const line = visible[i]
           if (line?.role === "work" && line.workId !== undefined) rowWork[rows.length] = line.workId
-          let rendered = renderLine(
-            line?.text ?? "",
-            contentWidth,
-            state.color,
-            line?.diff ?? false,
-            state.theme,
-            line?.prefix,
-            line?.tone,
-            line?.lang,
-            line?.role,
-            line?.continuation ?? false,
-            line?.role === "work" ? line.expanded === true : false,
-          )
-          if (scrollBar) {
-            const thumb = overflow && i >= thumbTop && i < thumbTop + thumbSize
-            const bar = state.color
-              ? `${FG(thumb ? state.theme.title : state.theme.diffMeta)}${thumb ? "█" : "│"}${RESET}`
-              : thumb
-                ? "█"
-                : "│"
-            const paddedLine = padToWidth(rendered)
-            barOffsets[rows.length] = stripAnsi(paddedLine).length
-            rendered = `${paddedLine}${bar}`
-          }
-          rows.push(rendered)
+          rows.push(logRow(start, i))
         }
         if (activityRows > 0) rows.push(activityLine(mainWidth, elapsed))
         if (toastRows > 0) {
@@ -1316,12 +1325,10 @@ export function createTui(
     while (rows.length < height) rows.push("")
     state.rowWork = rowWork.slice(0, height)
     const visibleRows = rows.slice(0, height)
+    state.lastRows = visibleRows.slice()
     state.screenLines = visibleRows.map((row, index) => {
       const text = stripAnsi(row)
-      const offset = barOffsets[index]
-      // 실제로 그린 스크롤바만 비우고 사이드바의 선택 좌표를 유지한다.
-      const plain = offset === undefined ? text : text.slice(0, offset) + " " + text.slice(offset + 1)
-      return plain.replace(/[ \t]+$/, "")
+      return (logWindow && index < logWindow.height ? text.slice(0, -1) : text).trimEnd()
     })
     if (state.selection) {
       const { start, end } = orderedSelection(state.selection)
@@ -1335,7 +1342,6 @@ export function createTui(
     if (options.logOnly && !state.viewer && !state.whichKey && !state.dialog && !homeVisible()) {
       const line = inputLine()
       state.rowWork = rowWork.slice(0, height)
-      state.lastRows = rows.slice(0, height)
       const sel = state.selection ? orderedSelection(state.selection) : null
       let body = ""
       for (let i = 0; i < bodyHeight && i < rows.length; i++) {
@@ -1378,7 +1384,16 @@ export function createTui(
     }
   }
 
-  type MouseDown = { point: Point; dragged: boolean; workId?: number; rows: string[]; lines: string[]; revision: number }
+  type MouseDown = {
+    log?: LogWindow
+    pointer: Point
+    point: Point // 로그 안에서는 절대 행, 그 밖에서는 화면 행
+    dragged: boolean
+    workId?: number
+    rows: string[]
+    lines: string[]
+    revision: number
+  }
   let mouseDown: MouseDown | null = null
   let selectionFrame: ReturnType<typeof setTimeout> | null = null
   let frame: ReturnType<typeof setTimeout> | null = null
@@ -1406,6 +1421,7 @@ export function createTui(
       pendingInputOnly = false
       pendingLogOnly = false
       pendingFull = false
+      if (mouseDown) return
       if (full) draw()
       else if (logOnly) draw({ logOnly: true })
       else if (statusOnly) draw({ statusOnly: true })
@@ -1463,6 +1479,7 @@ export function createTui(
   /** 외부 편집기를 위해 화면과 raw 입력을 잠시 되돌린다. */
   const suspend = () => {
     if (state.suspended || state.closed) return
+    cancelDrag()
     state.suspended = true
     if (frame) {
       clearTimeout(frame)
@@ -2851,23 +2868,35 @@ export function createTui(
 
   // 클릭과 드래그를 구분한다. 누르는 순간에는 아무것도 바꾸지 않고, 움직이면
   // 선택을 시작하며, 움직이지 않은 클릭은 작업 요약 토글/선택 해제만 한다.
-  /** 드래그 중에는 마우스다운 시점의 화면을 그대로 다시 그려 선택 줄이 움직이지 않게 한다. */
+  let edgeTimer: ReturnType<typeof setInterval> | undefined
+  const stopEdge = () => {
+    if (edgeTimer) clearInterval(edgeTimer)
+    edgeTimer = undefined
+  }
+  const cancelDrag = () => {
+    stopEdge()
+    if (selectionFrame) clearTimeout(selectionFrame)
+    selectionFrame = null
+    if (mouseDown?.dragged) state.selection = null
+    mouseDown = null
+  }
+
   const paintFrozenSelection = () => {
     const down = mouseDown
-    if (!down) return
-    const source = down.rows.length > 0 ? down.rows : down.lines
+    if (!down || state.closed || state.suspended) return
+    const log = down.log
     const sel = state.selection ? orderedSelection(state.selection) : null
     const rows: string[] = []
-    for (let y = 0; y < state.height; y++) {
-      let row = source[y] ?? ""
+    for (let y = 0; y < (log?.height ?? state.height); y++) {
+      let row = log ? log.row(log.top, y) : down.rows[y] ?? down.lines[y] ?? ""
       if (sel && y >= sel.start.row && y <= sel.end.row) {
-        const from = y === sel.start.row ? sel.start.col : 0
-        const to = y === sel.end.row ? sel.end.col + 1 : state.width
+        const from = y === sel.start.row ? sel.start.col : log?.left ?? 0
+        const to = y === sel.end.row ? sel.end.col + 1 : log ? log.left + log.width : state.width
         row = highlightColumns(row, from, to)
       }
-      rows.push(`${CLEAR_LINE}${row}`)
+      rows.push(`${ESC}${y + 1};1H${CLEAR_LINE}${row}`)
     }
-    write(`${SYNC_ON}${rows.join("\r\n")}${SYNC_OFF}`)
+    write(`${SYNC_ON}${rows.join("")}${SYNC_OFF}`)
   }
 
   const scheduleSelectionPaint = () => {
@@ -2877,6 +2906,35 @@ export function createTui(
       paintFrozenSelection()
     }, 16)
     selectionFrame.unref?.()
+  }
+
+  const moveDrag = (down: MouseDown, point: Point, delta = 0) => {
+    const log = down.log
+    down.dragged = true
+    down.pointer = point
+    if (log) {
+      log.top = clamp(log.top + delta, 0, log.max)
+      state.logScroll = log.max - log.top
+      state.selection = {
+        start: { ...down.point, row: down.point.row - log.top },
+        end: { row: clamp(point.row, 0, log.height - 1), col: clamp(point.col, log.left, log.left + log.width - 1) },
+      }
+    } else state.selection = { start: down.point, end: point }
+    scheduleSelectionPaint()
+  }
+
+  const trackEdge = (down: MouseDown) => {
+    const log = down.log
+    if (!log) return
+    const direction = () => down.pointer.row === 0 ? -1 : down.pointer.row >= log.height - 1 ? 1 : 0
+    if (!direction()) return stopEdge()
+    if (edgeTimer) return
+    edgeTimer = setInterval(() => {
+      const delta = direction()
+      if (down !== mouseDown || !delta || log.top + delta < 0 || log.top + delta > log.max) return stopEdge()
+      moveDrag(down, down.pointer, delta)
+    }, 80)
+    edgeTimer.unref?.()
   }
 
   const handleMouse = (sequence: string): boolean => {
@@ -2899,6 +2957,11 @@ export function createTui(
       // 스크롤한 뒤에도 이어서 복사할 수 있게 한다. 선택을 지우는 건 화면이
       // 전환되거나 다른 영역을 조작할 때만 한다.
       const amount = 3
+      if (mouseDown?.log) {
+        stopEdge()
+        moveDrag(mouseDown, point(), button === 0 ? -amount : amount)
+        return true
+      }
       if (state.whichKey) {
         state.whichKey.scroll += button === 0 ? -amount : amount
       } else if (state.dialog) {
@@ -2924,6 +2987,8 @@ export function createTui(
 
     if (released) {
       const down = mouseDown
+      stopEdge()
+      if (down?.dragged) moveDrag(down, point())
       mouseDown = null
       if (selectionFrame) {
         clearTimeout(selectionFrame)
@@ -2931,19 +2996,30 @@ export function createTui(
       }
       if (!down) return true
       if (!down.dragged) {
-        const hadSelection = state.selection !== null
         state.selection = null
         if (down.workId !== undefined) toggleWorkById(down.workId)
-        else if (hadSelection) schedule()
-        schedule({ logOnly: true })
+        schedule()
         return true
       }
       const selection = state.selection
       if (!selection) return true
-      selection.end = point()
-      const text = selectionText(selection, down.lines)
+      const log = down.log
+      // 복사할 때만 절대 로그 좌표로 변환한다. 화면 밖으로 나간 시작점도 포함한다.
+      let text: string
+      if (log) {
+        const absolute = (p: Point) => ({ row: p.row + log.top, col: p.col - log.left })
+        text = selectionText({ start: absolute(selection.start), end: absolute(selection.end) },
+          log.max + log.height, index => stripAnsi(log.content(index)))
+        if (selection.start.row < 0) selection.start = { row: 0, col: log.left }
+        if (selection.start.row >= log.height) {
+          selection.start = { row: log.height - 1, col: log.left + log.width - 1 }
+        }
+      } else {
+        text = selectionText(selection, down.lines.length, index => down.lines[index] ?? "")
+      }
       if (!text) {
         state.selection = null
+        schedule()
         return true
       }
       try {
@@ -2967,15 +3043,16 @@ export function createTui(
     if ((code & 3) !== 0) return true
     if ((code & 32) !== 0) {
       if (!mouseDown) return true
-      mouseDown.dragged = true
-      if (!state.selection) state.selection = { start: mouseDown.point, end: mouseDown.point }
-      state.selection.end = point()
-      scheduleSelectionPaint()
+      moveDrag(mouseDown, point())
+      trackEdge(mouseDown)
       return true
     }
-    // 누르기만 하고 움직이지 않으면 release 에서 작업 요약 토글로 처리한다.
+    cancelDrag()
+    const log = logWindow && y >= 0 && y < logWindow.height && x >= logWindow.left ? { ...logWindow } : undefined
     mouseDown = {
-      point: point(),
+      log,
+      pointer: point(),
+      point: log ? { row: y + log.top, col: clamp(x, log.left, log.left + log.width - 1) } : point(),
       dragged: false,
       workId: state.rowWork[y],
       rows: state.lastRows.slice(),
@@ -3416,6 +3493,7 @@ export function createTui(
   }
 
   const onResize = () => {
+    cancelDrag()
     state.width = stdout.columns || 80
     state.height = stdout.rows || 24
     schedule()
@@ -3425,6 +3503,7 @@ export function createTui(
   let spinner: ReturnType<typeof setInterval> | null = null
   const close = () => {
     if (state.closed) return
+    cancelDrag()
     state.closed = true
     pasteBuffer = null
     discardPaste = false
@@ -3872,12 +3951,12 @@ function sliceColumns(text: string, from: number, to: number): string {
   return out
 }
 
-function selectionText(selection: Selection, lines: string[]): string {
+function selectionText(selection: Selection, count: number, lineAt: (index: number) => string): string {
   const { start, end } = orderedSelection(selection)
   if (start.row === end.row && start.col === end.col) return ""
   const picked: string[] = []
-  for (let row = Math.max(0, start.row); row <= Math.min(lines.length - 1, end.row); row++) {
-    const line = lines[row] ?? ""
+  for (let row = Math.max(0, start.row); row <= Math.min(count - 1, end.row); row++) {
+    const line = lineAt(row)
     const from = row === start.row ? start.col : 0
     const to = row === end.row ? end.col + 1 : Number.MAX_SAFE_INTEGER
     picked.push(sliceColumns(line, from, to).replace(/[ \t]+$/, ""))

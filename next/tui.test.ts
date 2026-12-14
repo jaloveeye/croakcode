@@ -1513,6 +1513,71 @@ describe("tui 마우스/로그 스크롤", () => {
     expect(open.frame()).not.toContain("new line")
   })
 
+  test("왼쪽 버튼을 누른 채 휠로 여러 화면을 넘겨 처음 잡은 줄까지 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    const lines = Array.from({ length: 35 }, (_, i) => `row-${String(i + 1).padStart(2, "0")}`)
+    for (const line of lines) open.tui.writeLine(line)
+    await sleep(40)
+    const anchor = open.frame().split("\n")[2]!.slice(0, 6)
+    open.send("\x1b[<0;6;3M")
+    open.send("\x1b[<32;1;2M")
+    for (let i = 0; i < 4; i++) open.send("\x1b[<64;1;2M")
+    open.tui.writeLine("new while dragging")
+    await sleep(40)
+    const first = lines.indexOf(anchor) - 13
+    expect(open.frame().split("\n")[1]).toContain(lines[first]!)
+    expect(open.frame()).not.toContain(anchor)
+    expect(copied).toEqual([])
+    open.send("\x1b[<0;1;2m")
+    expect(copied).toEqual([lines.slice(first, first + 14).join("\n")])
+  })
+
+  test.each(["up", "down"])("경계에 드래그를 유지하면 자동 스크롤하고 내부로 돌아오면 멈춘다 %s", async direction => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    const lines = Array.from({ length: 50 }, (_, i) => `row-${String(i + 1).padStart(2, "0")}`)
+    for (const line of lines) open.tui.writeLine(line)
+    await sleep(40)
+    for (let i = 0; i < 6; i++) open.send("\x1b[<64;1;2M")
+    await sleep(40)
+    const up = direction === "up"
+    const anchor = lines.indexOf(open.frame().split("\n")[2]!.slice(0, 6))
+    expect(anchor).toBeGreaterThan(10)
+    open.send(`\x1b[<0;${up ? 6 : 1};3M`)
+    open.send(up ? "\x1b[<32;1;1M" : "\x1b[<32;6;10M")
+    await sleep(250)
+    open.send(up ? "\x1b[<32;1;3M" : "\x1b[<32;6;3M")
+    await sleep(40)
+    const visible = open.frame().split("\n")[2]!.slice(0, 6)
+    const end = lines.indexOf(visible)
+    expect((end - anchor) * (up ? -1 : 1)).toBeGreaterThanOrEqual(2)
+    await sleep(120)
+    expect(open.frame().split("\n")[2]).toContain(visible)
+    open.send(up ? "\x1b[<0;1;3m" : "\x1b[<0;6;3m")
+    expect(copied).toEqual([lines.slice(Math.min(anchor, end), Math.max(anchor, end) + 1).join("\n")])
+  })
+
+  test("경계에서 버튼을 놓거나 리사이즈하면 자동 스크롤이 끝난다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    for (let i = 1; i <= 40; i++) open.tui.writeLine(`row-${i}`)
+    await sleep(40)
+    open.send("\x1b[<0;6;3M\x1b[<32;1;1M")
+    await sleep(130)
+    open.send("\x1b[<0;1;1m")
+    await sleep(40)
+    const first = open.frame().split("\n")[0]
+    await sleep(130)
+    expect(open.frame().split("\n")[0]).toBe(first)
+    expect(copied).toHaveLength(1)
+    open.send("\x1b[<0;6;3M\x1b[<32;1;1M")
+    open.resize(44, 12)
+    await sleep(140)
+    open.send("\x1b[<0;1;1m")
+    expect(copied).toHaveLength(1)
+  })
+
   test("선택한 뒤 휠을 굴려도 선택을 유지한 채 로그를 스크롤한다", async () => {
     const copied: string[] = []
     open = harness({ width: 40, height: 10, writeClipboard: (text) => copied.push(text) })
