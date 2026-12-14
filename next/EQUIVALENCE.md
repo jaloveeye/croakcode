@@ -1420,3 +1420,21 @@ WSL에 `0.7.19-dev.d69edc9d64b7`을 설치했다. 첫 전체 실행에서 MCP 4�
 2026-12-14. [TUI 검사](./tui.test.ts)에서 AI 답변 표의 구분선이 40열에서 42칸이 되는 문제를 색상 사용·미사용 양쪽에서 재현했다. 수정 후에는 들여쓰기와 스크롤바를 포함한 행이 40칸이다. 스크롤바가 없는 경우도 검사한다. 표 아래 첫 셀 한글의 두 번째 칸에서 드래그해도 강조와 복사 결과가 일치하고 버튼을 놓은 뒤의 행 번호가 유지된다.
 
 Next 전체 1,053건과 설치용 빌드의 Linux PTY 48건이 통과했다. WSL `croakcode`를 `0.7.19-dev.616ac181574c`로 갱신하고 버전, 도움말, SHA-256 `f4b421e58cbe1d9bff692aca9a963a27bf7b1a07a449bae0cb83a9a00aa618b7`를 확인했다. 직전 설치본은 `~/.local/share/croakcode/croakcode.bak-wsl-20261214-141354`로 보관했다.
+
+## 고정 경로명과 두 번째 응답의 대조
+
+2026-12-14. [이전 작업 경로 실험](#작업-경로-비교-재현)과 같은 평가 이미지 및 사내 공급자 설정을 사용했다. Next CLI `0c03c23`의 SHA-256 앞 16자리는 `38dfe88e5d8427f7`이었다. `litellm-head/default`, temperature 0, thinking off 요청, 1,536토큰, 32요청, 180초로 설정했다. 프로젝트는 `/tmp/<이름>/next-1/project`이고 이름은 A tmpalfaabcd, B tmpbetaabcd, C tmpzetaabcd다. `CROAK_EVAL_FIXED_PATH=1`은 기존대로 A를 가리킨다.
+
+```bash
+E=scripts/next-repeat-eval
+B=/tmp/croak-0c03c23-eval
+D=$(mktemp -d)/trials
+python3 -B "$E/path-compare.py" "$B" "$D" --names
+python3 -B "$E/path-summary.py" "$D" --names > "$D/summary.csv"
+CROAK_EVAL_SHELL_HISTORY=second CROAK_EVAL_THINKING=off CROAKCODE_TURN_BUDGET_MS=0 \
+  bun "$E/live-cli.ts" next "$B" --parser > "$D/second.jsonl"
+```
+
+[전체 실행](./path-names-20261214.csv)의 초기 메시지, 도구 정의, 옵션 해시와 모델 별칭은 모두 동일했다. 사용량 누락이나 격리 오류는 없었다. 수정 전 테스트의 출력에서 임시 경로를 TMP로 바꾸고 시간 표기만 바꾼 후보를 JSON 문자열로 직렬화해 SHA-256 앞 16자리를 대조했다. 0.000s는 `df3207e0ebdc6ecf`, 0.001s는 `f207484d31a6eed0`와 일치했다. 전체 실행 순으로 0, 1, 1, 0, 0, 0ms에 해당한다. 실제 모델 응답 지연과 구분한다.
+
+[별도 재생](./second-action-20261214.jsonl) 조건 0~2는 A·B·C에서 0.000s, 3~5는 같은 순서로 0.001s를 표시한다. 첫 요청 한 번을 실행한 뒤 042315513240 순서로 재생했다. 두 번째 응답의 도구는 실행하지 않았다. 각 조건의 반복 해시와 [전체 실행과의 일치](./HARNESS-SELECTION.md#고정-경로-세-개와-실패-재현-직후의-행동)를 확인했다. 계측 테스트 10건, parser-self.py 통과. 이전 10회 데이터를 다시 집계해 CSV가 바이트 단위로 같은 것도 확인했다.

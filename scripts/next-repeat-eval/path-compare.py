@@ -6,9 +6,10 @@ from pathlib import Path
 import subprocess
 
 
-def run(binary, output):
+def run(binary, output, names=False):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for index, fixed in enumerate([0, 1, 1, 0] * 2 + [0, 1], 1):
+    order = "ABCCBA" if names else "0110011001"
+    for index, fixed in enumerate(order, 1):
         env = dict(os.environ, CROAK_EVAL_PROFILE="1", CROAK_EVAL_FIXED_PATH=str(fixed),
                    CROAK_EVAL_COUNTEREXAMPLE="0", CROAK_EVAL_THINKING="off", CROAK_EVAL_FILTER_TOOLS="0",
                    CROAK_EVAL_INDEPENDENT_REVIEW="0", CROAK_EVAL_FIRST_ACTION="0", CROAK_EVAL_SHELL_HISTORY="0",
@@ -18,17 +19,19 @@ def run(binary, output):
         trial = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True)
         data = json.loads(trial.stdout)
         report = data["report"]
-        if (trial.returncode != int(not data["passed"]) or report.get("fixed_path", False) != fixed
+        if (trial.returncode != int(not data["passed"]) or report.get("fixed_path", False) != (fixed != "0")
+                or (names and report.get("path_variant") != fixed)
                 or report["kind"] != "next" or report["sandbox_error"] or not data["requests"]
                 or len(data["profiles"]) != data["requests"]):
             raise RuntimeError(f"Invalid trial {index}")
         (output / f"{index:02}.json").write_text(trial.stdout)
-        print(index, "fixed" if fixed else "random", data["passed"], data["requests"], flush=True)
+        print(index, report.get("path_variant", "random"), data["passed"], data["requests"], flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--names", action="store_true", help="compare three fixed names in forward and reverse order")
     args = parser.parse_args()
-    run(args.binary, args.output)
+    run(args.binary, args.output, args.names)

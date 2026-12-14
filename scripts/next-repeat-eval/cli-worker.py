@@ -108,8 +108,12 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         "options": {"apiKey": "dummy", "baseURL": url + "/v1"}, "models": {"croak": {}}}},
         "enabled_providers": ["fixture"]})
     # Only the evaluation workspace changes. Keep credentials and HOME in the private temporary directory.
-    fixed = os.environ.pop("CROAK_EVAL_FIXED_PATH", "") == "1"
-    output = Path("/tmp/tmpalfaabcd") if fixed else root
+    variant = os.environ.pop("CROAK_EVAL_FIXED_PATH", "0")
+    if variant == "1":
+        variant = "A"
+    fixed = variant != "0"
+    names = {"A": "tmpalfaabcd", "B": "tmpbetaabcd", "C": "tmpzetaabcd"}
+    output = Path("/tmp") / names[variant] if fixed else root
     if fixed:
         output.mkdir(mode=0o700)
     args = SimpleNamespace(codex_url=url + "/v1", output=output, experiments=False, scenario=scenario, source=source, timeout=180,
@@ -133,6 +137,7 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
                         if e.get("type") in ("error", "model_error")][-3:]
     if fixed:
         report["fixed_path"] = True
+        report["path_variant"] = variant
     report.update(scope=scope, changed=changed, extras=extras,
                   sandbox_error=any(re.search(r"no sandbox backend is usable|bwrap:|sandbox setup failed|failed to create new namespace", str(e), re.I) for e in events))
     if report["exit"]:

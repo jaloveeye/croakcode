@@ -45,3 +45,16 @@ test("검색 인자의 직렬화 순서와 검색어 변화를 구분한다", ()
   expect(first.patternKey).not.toBe(grep('{"pattern":"different"}').patternKey)
   expect(JSON.stringify(first)).not.toContain("SECRET")
 })
+
+test("두 번째 요청은 같은 이력에서 경로 3개와 시간 2개만 교차한다", () => {
+  const early = { ...fixture, messages: fixture.messages.slice(0, 3) }
+  const cases = shellVariants(early, "second")
+  expect(new Set(cases.map(c => JSON.stringify(c))).size).toBe(6)
+  for (const [i, c] of cases.entries()) {
+    const name = ["alfa", "beta", "zeta"][i % 3]
+    expect(c.messages[2]?.content).toBe(output.replaceAll("12345678", name + "abcd")
+      .replace("0.004s", i < 3 ? "0.000s" : "0.001s"))
+    expect(c.messages.slice(0,2)).toEqual(early.messages.slice(0,2))
+  }
+  expect(() => shellVariants(fixture, "second")).toThrow()
+})

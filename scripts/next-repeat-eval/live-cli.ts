@@ -67,7 +67,8 @@ function recordUsage(data: string) {
 const permits: string[] = []
 const allowed = ["read", "edit", "write", "apply_patch", "glob", "grep", "shell"]
 const denied: string[] = []
-const fixedPath = parser && client === "next" && process.env.CROAK_EVAL_FIXED_PATH === "1"
+const fixedPath = parser && client === "next" ? process.env.CROAK_EVAL_FIXED_PATH || "0" : "0"
+if (!["0", "1", "A", "B", "C"].includes(fixedPath)) throw new Error("Unknown evaluation path")
 const filterTools = parser && client === "next" && process.env.CROAK_EVAL_FILTER_TOOLS === "1"
 const profiles = parser && ["next", "opencode"].includes(client) && process.env.CROAK_EVAL_PROFILE === "1"
   ? [] as ReturnType<typeof requestProfile>[] : undefined
@@ -78,12 +79,14 @@ const independent = process.env.CROAK_EVAL_INDEPENDENT_REVIEW === "1"
 if (independent && (!parser || client !== "next" || requirementReview || thinking !== "off")) {
   throw new Error("Independent review requires Next parser, thinking off and requirement review disabled")
 }
-const shellProbe = process.env.CROAK_EVAL_SHELL_HISTORY === "1"
+const secondProbe = process.env.CROAK_EVAL_SHELL_HISTORY === "second"
+const shellProbe = secondProbe || process.env.CROAK_EVAL_SHELL_HISTORY === "1"
+const replayOrder = secondProbe ? [0, 4, 2, 3, 1, 5, 5, 1, 3, 2, 4, 0] : order
 const firstProbe = process.env.CROAK_EVAL_FIRST_ACTION === "1"
 if (shellProbe && firstProbe) throw new Error("Select only one replay probe")
 const probe = shellProbe || firstProbe
-const warmup = shellProbe ? 3 : 0
-if (probe && (!parser || client !== "next" || counterexample || filterTools || independent || thinking !== "off" || requestLimit < order.length + warmup))
+const warmup = secondProbe ? 1 : shellProbe ? 3 : 0
+if (probe && (!parser || client !== "next" || counterexample || filterTools || independent || thinking !== "off" || requestLimit < replayOrder.length + warmup))
   throw new Error("Replay probe requires plain Next parser, thinking off and enough requests")
 let replayInputs: ReturnType<typeof variants> | undefined
 const auditThinking = independent && process.env.CROAK_EVAL_AUDIT_THINKING === "1"
@@ -103,7 +106,7 @@ let audit: { reasoning: boolean; verdict: Verdict; ms: number; input: number; ou
 const child = spawn("docker", [
   "run", "--rm", "-i", "--network", "none", "--read-only", "--user", "node",
   "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-  ...(fixedPath ? ["-e", "CROAK_EVAL_FIXED_PATH=1"] : []),
+  ...(fixedPath !== "0" ? ["-e", `CROAK_EVAL_FIXED_PATH=${fixedPath}`] : []),
   ...(counterexample ? ["-e", "CROAK_EVAL_COUNTEREXAMPLE=1"] : []),
   ...(independent ? ["-e", "CROAK_EVAL_INDEPENDENT_REVIEW=1"] : []),
   ...(requirementReview ? ["-e", "CROAKCODE_REQUIREMENT_REVIEW=1"] : []),
@@ -198,7 +201,7 @@ try {
     if (!permit && body.stream) body.stream_options = { ...body.stream_options, include_usage: true }
     if (probe && !permit && requests >= warmup) {
       if ((replayInputs && body.tools?.length) || route !== "/v1/chat/completions") throw new Error("Unexpected probe request")
-      replayInputs ??= shellProbe ? shellVariants(body) : variants(body)
+      replayInputs ??= shellProbe ? shellVariants(body, secondProbe ? "second" : "fourth") : variants(body)
       // Finish the offline worker with a synthetic answer before replaying the fixed input.
       const data = 'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
       child.stdin.write(JSON.stringify({ status: 200, type: "text/event-stream", data }) + "\n")
@@ -233,12 +236,12 @@ try {
 if (await exited !== 0) process.exitCode = 1
 else if (probe) {
   if (!replayInputs) throw new Error("Missing replay inputs")
-  for (const condition of order) {
+  for (const condition of replayOrder) {
     const payload = replayInputs[condition]!
     const response = await gate.post("/v1/chat/completions", payload, {sid: "fixture", rid: "fixture"}, 60000,
       undefined, AbortSignal.timeout(60000))
     if (!response.ok) throw new Error("First-action HTTP " + response.status)
-    console.log(JSON.stringify({ selected, condition, request: requests, history: shellProbe ? "shell" : undefined,
+    console.log(JSON.stringify({ selected, condition, request: requests, history: secondProbe ? "second" : shellProbe ? "shell" : undefined,
       requestHash: createHash("sha256").update(JSON.stringify({ ...payload, model, max_tokens: maxTokens, temperature: 0 })).digest("hex").slice(0,16),
       ...firstAction(await response.text()) }))
   }
