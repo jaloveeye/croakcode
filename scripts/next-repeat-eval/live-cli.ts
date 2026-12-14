@@ -1,3 +1,4 @@
+import { parserIntervention } from "./shell-history"
 import { shellVariants } from "./shell-history"
 import { firstAction, variants, order } from "./first-action"
 import { requestProfile } from "./request-profile"
@@ -70,6 +71,8 @@ const denied: string[] = []
 const fixedPath = parser && client === "next" ? process.env.CROAK_EVAL_FIXED_PATH || "0" : "0"
 if (!["0", "1", "A", "B", "C"].includes(fixedPath)) throw new Error("Unknown evaluation path")
 const filterTools = parser && client === "next" && process.env.CROAK_EVAL_FILTER_TOOLS === "1"
+const intervention = parser && client === "next" ? process.env.CROAK_EVAL_INTERVENTION : undefined
+let applied = 0
 const profiles = parser && ["next", "opencode"].includes(client) && process.env.CROAK_EVAL_PROFILE === "1"
   ? [] as ReturnType<typeof requestProfile>[] : undefined
 const gate = liveGate(allowed, () => requests++, maxTokens, profiles ? payload => profiles.push(requestProfile(payload)) : undefined)
@@ -133,7 +136,7 @@ try {
       passed = !!(!limitReached && requests && report.exit === 0 && !report.timeout && report.answer && report.scope &&
         report.outcome === (client === "opencode" ? "stop" : "completed") &&
         (parser ? report.test_runs.at(-1) >= 5 : report.test_runs.some((n: number) => n >= 4)) && judge?.passed && (client !== "next" || permits.includes("shell")))
-      console.log(JSON.stringify({ filterTools: filterTools || undefined, profiles, selected, counterexample, maxTokens, thinking, budgetMs, independent, auditThinking, audit, beforeReview, phaseHints, requirementReview, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
+      console.log(JSON.stringify({ intervention, applied: intervention ? applied : undefined, filterTools: filterTools || undefined, profiles, selected, counterexample, maxTokens, thinking, budgetMs, independent, auditThinking, audit, beforeReview, phaseHints, requirementReview, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
       break
     }
     const permit = route === "/v1/execution-permits"
@@ -162,6 +165,7 @@ try {
     if (filterTools && !permit && Array.isArray(body.tools)) {
       body.tools = body.tools.filter((t: { function: { name: string } }) => allowed.includes(t.function.name))
     }
+    if (intervention && !permit && parserIntervention(body, intervention)) applied++
     const last = body.messages?.at(-1)
     const hints = last?.role === "user" ? [...String(last.content).matchAll(/\[croakcode ([^\]]{1,20} 안내)\]/g)].map(m => m[1]!) : []
     if (last?.role === "user" && String(last.content).includes("[croakcode 요구사항 대조]")) hints.push("요구사항 대조")

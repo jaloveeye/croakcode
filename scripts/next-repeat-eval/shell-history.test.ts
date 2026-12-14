@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { shellVariants } from "./shell-history"
+import { parserIntervention, shellVariants } from "./shell-history"
 import { firstAction } from "./first-action"
 
 const assistant = (...names: string[]) => ({
@@ -57,4 +57,17 @@ test("두 번째 요청은 같은 이력에서 경로 3개와 시간 2개만 교
     expect(c.messages.slice(0,2)).toEqual(early.messages.slice(0,2))
   }
   expect(() => shellVariants(fixture, "second")).toThrow()
+})
+
+test("실패 재현 이후만 로그 정리와 읽기 안내를 독립 적용한다", () => {
+  for (const mode of ["raw", "clean", "hint", "both"]) {
+    const body = structuredClone(fixture)
+    expect(parserIntervention({ ...body, messages: body.messages.slice(0, 1) }, mode)).toBe(false)
+    expect(parserIntervention(body, mode)).toBe(true)
+    expect(body.messages[0]!.content).toBe(output + (["hint","both"].includes(mode)
+      ? "\n실패를 재현한 직후 첫 조회에 test_results.py 읽기를 포함해." : ""))
+    expect(body.messages[2]!.content).toBe(["clean","both"].includes(mode)
+      ? output.replaceAll(path, '"test_results.py"').replace(" in 0.004s", "") : output)
+    expect(body.messages.slice(3)).toEqual(fixture.messages.slice(3))
+  }
 })

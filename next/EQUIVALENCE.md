@@ -1438,3 +1438,17 @@ CROAK_EVAL_SHELL_HISTORY=second CROAK_EVAL_THINKING=off CROAKCODE_TURN_BUDGET_MS
 [전체 실행](./path-names-20261214.csv)의 초기 메시지, 도구 정의, 옵션 해시와 모델 별칭은 모두 동일했다. 사용량 누락이나 격리 오류는 없었다. 수정 전 테스트의 출력에서 임시 경로를 TMP로 바꾸고 시간 표기만 바꾼 후보를 JSON 문자열로 직렬화해 SHA-256 앞 16자리를 대조했다. 0.000s는 `df3207e0ebdc6ecf`, 0.001s는 `f207484d31a6eed0`와 일치했다. 전체 실행 순으로 0, 1, 1, 0, 0, 0ms에 해당한다. 실제 모델 응답 지연과 구분한다.
 
 [별도 재생](./second-action-20261214.jsonl) 조건 0~2는 A·B·C에서 0.000s, 3~5는 같은 순서로 0.001s를 표시한다. 첫 요청 한 번을 실행한 뒤 042315513240 순서로 재생했다. 두 번째 응답의 도구는 실행하지 않았다. 각 조건의 반복 해시와 [전체 실행과의 일치](./HARNESS-SELECTION.md#고정-경로-세-개와-실패-재현-직후의-행동)를 확인했다. 계측 테스트 10건, parser-self.py 통과. 이전 10회 데이터를 다시 집계해 CSV가 바이트 단위로 같은 것도 확인했다.
+
+## 첫 실패 이후의 개입
+
+[직전 실험](#고정-경로명과-두-번째-응답의-대조)의 이미지, 공급자, E와 B 및 요청 설정을 유지했다. 평가 프록시의 `shell-history.ts`가 첫 실패 이후 요청마다 최초 실패 기록을 정리하거나 기존 사용자 메시지에 읽기 지시를 덧붙인다. 실제 제품 동작은 그대로다.
+
+```bash
+D=$(mktemp -d)
+for mode in interventions mirror; do
+  python3 -B "$E/path-compare.py" "$B" "$D/$mode" "--$mode" &&
+  python3 -B "$E/path-summary.py" "$D/$mode" "--$mode" > "$D/$mode.csv"
+done
+```
+
+[집계](./HARNESS-SELECTION.md#실패-로그-정리와-읽기-안내). 첫 블록의 조건별 경로 편중을 두 번째 블록에서 반대로 배정했다. 시간대 효과는 남는다. 초기 이력 해시는 16회 모두 6089c0bf5878cc7e, 정리한 첫 실패 로그는 8회 모두 c0e9e1eee38f2e91이었다. 두 개입을 합친 4회 모두 profiles[3:25]에서 glob+grep/읽기 인자와 결과가 11주기 동일했다. 결과 해시는 각각 7737779c6276140c, cb6ba6de16c2c2ac, 49c9a4e222363023이다. 계측 테스트 11건과 parser-self.py 통과. 기존 경로명 CSV 재집계도 일치했다.
