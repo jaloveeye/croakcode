@@ -1,5 +1,7 @@
 # 개발자가 코딩 에이전트를 선택하는 기준
 
+[동일 모델의 하네스 비교 선행연구와 후속 연구 순서](./HARNESS-PRIOR-WORK.md)
+
 [개발 일지 — 당시의 질문, 가설과 판단이 바뀐 이유](./DEVLOG.md)
 
 2026-12-14 · OpenCode, DeepSeek Harness(DSH), Codex CLI, CroakCode Next 조사
