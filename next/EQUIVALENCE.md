@@ -1336,3 +1336,24 @@ python3 -B scripts/next-repeat-eval/parser-compare.py /tmp/croak-next-eval /tmp/
 ## 대화창 선택 복사 병합 검증
 
 2026-12-14. `311e9e9`와 `a95b7db` 병합 후 렌더링 시 기록한 스크롤바 위치만 복사용 줄에서 비운다. 본문 `alpha│█omega`에서 `alpha│█`까지 선택하는 회귀 검사를 추가했다. `bun run test:next` 1,045건, 병합본으로 빌드한 CLI의 `next/e2e-tui.py` Linux PTY 검사 44건이 통과했다.
+
+## 첫 작업 요청 프로필과 노출 도구 대조
+
+2026-12-14. [비교 분석](./HARNESS-SELECTION.md#첫-작업-요청과-도구-선택의-분기점)과 [실행별 수치](./harness-profile-20261214.csv). TUI 브랜치 병합 전과 같은 CLI를 고정했다. Next `0c03c23`와 OpenCode의 SHA-256 접두부는 각각 `38dfe88e5d8427f7`, `0b4d2d56cc1b2b09`다. 기본 과제만 사용했다. [기존 재현 절차](#공개-반례와-평가기-수정-성공률)와 같은 평가 이미지와 모델 설정을 사용한다.
+
+- [계측 코드](../scripts/next-repeat-eval/request-profile.ts)는 합성 파서 평가의 Next와 OpenCode에서 `CROAK_EVAL_PROFILE=1`일 때만 동작한다. 헤더와 원문은 프로필에 넣지 않는다. JSON 직렬화의 SHA-256 앞 16자리는 동일성 비교용이다. 의미가 같은 JSON도 키 순서가 다르면 해시가 달라질 수 있다.
+- 첫 도구 포함 요청에서 사용자 본문, 시스템 본문 배열, 도구 정의 배열, messages와 tools를 제외한 나머지 옵션의 해시를 각각 기록했다. 첫 도구 행동과 편집 시도는 후속 요청의 직전 assistant 호출에서 읽었다. 호출이 성공했다는 뜻은 아니다. 첫 비교의 other는 초기 계측기 이름 목록 밖의 도구이며 별도 허가 거부 기록으로 대조했다. 두 번째 묶음부터 repo_overview, lsp, ListAgents, SendMessage 이름을 구분했다.
+- `CROAK_EVAL_FILTER_TOOLS=1`은 Next 파서 평가에서 전송할 도구 정의만 기존 허가 목록과 교차한다. 실제 실행 허가 검사와 독립 채점은 바꾸지 않는다. 제품 기본 동작에는 적용하지 않았다.
+- 프로필 테스트 3건과 `python3 -B scripts/next-repeat-eval/parser-self.py` 자체 검사가 통과했다. 아래 순서대로 실행한다. live-cli의 종료 코드 1은 채점 실패일 수도 있으므로 보고서의 생성과 완전성을 확인한다.
+
+```bash
+export CROAK_EVAL_PROFILE=1 CROAK_EVAL_THINKING=off CROAK_EVAL_COUNTEREXAMPLE=0
+export CROAK_EVAL_INDEPENDENT_REVIEW=0 CROAKCODE_PHASE_HINTS=0 CROAKCODE_REQUIREMENT_REVIEW=0
+export CROAK_EVAL_REQUEST_LIMIT=32 CROAK_EVAL_MAX_TOKENS=1536 CROAKCODE_TURN_BUDGET_MS=0
+for client in opencode next next opencode; do
+  CROAK_EVAL_FILTER_TOOLS=0 bun scripts/next-repeat-eval/live-cli.ts "$client" /tmp/croak-next-eval --parser
+done
+for flag in 0 1 1 0; do
+  CROAK_EVAL_FILTER_TOOLS="$flag" bun scripts/next-repeat-eval/live-cli.ts next /tmp/croak-next-eval --parser
+done
+```
