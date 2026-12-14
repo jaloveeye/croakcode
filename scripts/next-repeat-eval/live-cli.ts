@@ -1,3 +1,4 @@
+import { firstAction, variants, order } from "./first-action"
 import { requestProfile } from "./request-profile"
 // Host bridge: never execute generated code here. The CLI and judge run in separate offline containers.
 import { spawn } from "node:child_process"
@@ -75,6 +76,10 @@ const independent = process.env.CROAK_EVAL_INDEPENDENT_REVIEW === "1"
 if (independent && (!parser || client !== "next" || requirementReview || thinking !== "off")) {
   throw new Error("Independent review requires Next parser, thinking off and requirement review disabled")
 }
+const probe = process.env.CROAK_EVAL_FIRST_ACTION === "1"
+if (probe && (!parser || client !== "next" || counterexample || filterTools || independent || thinking !== "off" || requestLimit < order.length))
+  throw new Error("First-action probe requires plain Next parser, thinking off and enough requests")
+let opening: ReturnType<typeof variants> | undefined
 const auditThinking = independent && process.env.CROAK_EVAL_AUDIT_THINKING === "1"
 const auth = client === "next" && process.env.CROAKAGENT_AUTH_DIR
 const signer = auth ? spawn("python3", ["-B", import.meta.dir + "/permit-bridge.py", resolve(auth)],
@@ -112,6 +117,7 @@ try {
   for await (const line of createInterface({ input: child.stdout })) {
     const { report, files, route, body, snapshot } = JSON.parse(line)
     if (report) {
+      if (probe) break
       const beforeReview = original ? check(original.files, "parser") : undefined
       const judge = Object.keys(files).length === (parser ? 3 : 4) ? check(files, parser ? "parser" : "judge") : null
       passed = !!(!limitReached && requests && report.exit === 0 && !report.timeout && report.answer && report.scope &&
@@ -182,6 +188,14 @@ try {
       body.chat_template_kwargs = { ...body.chat_template_kwargs, enable_thinking: enableThinking }
     }
     if (!permit && body.stream) body.stream_options = { ...body.stream_options, include_usage: true }
+    if (probe) {
+      if ((opening && body.tools?.length) || permit || route !== "/v1/chat/completions") throw new Error("Unexpected probe request")
+      opening ??= variants(body)
+      // Finish the offline worker with a synthetic answer before replaying the fixed input.
+      const data = 'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+      child.stdin.write(JSON.stringify({ status: 200, type: "text/event-stream", data }) + "\n")
+      continue
+    }
     const started = performance.now()
     const responses = client === "codex" && route === "/v1/responses"
     if (responses) requests++
@@ -208,4 +222,16 @@ try {
   signer?.stdin.end()
   child.stdin.end()
 }
-if (await exited !== 0 || !passed) process.exitCode = 1
+if (await exited !== 0) process.exitCode = 1
+else if (probe) {
+  if (!opening) throw new Error("Missing opening request")
+  for (const condition of order) {
+    const payload = opening[condition]!
+    const response = await gate.post("/v1/chat/completions", payload, {sid: "fixture", rid: "fixture"}, 60000,
+      undefined, AbortSignal.timeout(60000))
+    if (!response.ok) throw new Error("First-action HTTP " + response.status)
+    console.log(JSON.stringify({ selected, condition, request: requests,
+      requestHash: createHash("sha256").update(JSON.stringify({ ...payload, model, max_tokens: maxTokens, temperature: 0 })).digest("hex").slice(0,16),
+      ...firstAction(await response.text()) }))
+  }
+} else if (!passed) process.exitCode = 1

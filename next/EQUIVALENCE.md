@@ -1357,3 +1357,17 @@ for flag in 0 1 1 0; do
   CROAK_EVAL_FILTER_TOOLS="$flag" bun scripts/next-repeat-eval/live-cli.ts next /tmp/croak-next-eval --parser
 done
 ```
+
+## 고정 요청의 첫 행동 재현
+
+2026-12-14. Next `0c03c23` 바이너리 SHA-256 앞 16자리 `38dfe88e5d8427f7`. [이전 평가](#첫-작업-요청-프로필과-노출-도구-대조)의 이미지, 공급자 설정과 기본 과제, thinking off, temperature 0, 1,536토큰 상한을 유지했다. 다음 명령은 해당 환경에서 사용한다.
+
+```bash
+CROAK_EVAL_FIRST_ACTION=1 CROAK_EVAL_FILTER_TOOLS=0 CROAK_EVAL_THINKING=off \
+  bun scripts/next-repeat-eval/live-cli.ts next /tmp/croak-next-eval --parser
+bun test ./scripts/next-repeat-eval/first-action.test.ts ./scripts/next-repeat-eval/request-profile.test.ts
+```
+
+[실행기](../scripts/next-repeat-eval/live-cli.ts)는 격리 CLI의 첫 작업 요청을 메모리에 보관하고 모의 응답으로 CLI를 종료한다. 도구 없는 후속 요청은 비교에서 제외한다. [네 조건](../scripts/next-repeat-eval/first-action.ts)을 0132, 1203, 2310, 3021 순서로 전송해 각 조건이 각 위치에 한 번씩 오도록 했다. 실제 모델 응답은 CLI에 돌려주지 않는다.
+
+[16행 원표](./first-action-20261214.jsonl)의 requestHash는 공급자에 전송하는 JSON 본문, responseHash는 응답 본문 문자열과 인덱스 순으로 합친 함수 이름·인자에 대한 SHA-256 앞 16자리다. 응답 ID, 시각, 별도 추론 필드는 제외한다. 각 조건에서 두 해시가 각각 하나였고 전부 tool_calls로 끝났다. 계측 검사 5건이 통과했다. 제품 동작은 바꾸지 않았다.
