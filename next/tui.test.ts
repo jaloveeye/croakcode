@@ -695,6 +695,43 @@ describe("tui markdown", () => {
     expect(frame).toContain('const s = "**그대로**" // 주석')
   })
 
+  test.each([false, true])("답변 표 헤더 구분선은 들여쓰기와 스크롤바까지 한 줄에 들어간다 (색상 %s)", async color => {
+    open = harness({ width: 40, height: 12, color })
+    open.tui.writeLine("(나) | 이름 | 결과 |\n| --- | --- |\n| 한글 | 완료 |")
+    await sleep(40)
+    const ruleWidth = () => {
+      const line = open!.raw().split("\r\n").find(row => row.includes("────"))!
+      return Bun.stringWidth(line)
+    }
+    expect(ruleWidth()).toBe(40)
+    for (let i = 0; i < 12; i++) open.tui.writeLine("이전 내용")
+    open.tui.writeLine("(나) | 이름 | 결과 |\n| --- | --- |\n| 한글 | 완료 |")
+    await sleep(40)
+    expect(ruleWidth()).toBe(40)
+  })
+
+  test("표 구분선 아래 한글 두 번째 칸에서 드래그해도 같은 글자가 강조되고 화면은 밀리지 않는다", async () => {
+    const copied: string[] = []
+    open = harness({ width: 40, height: 12, writeClipboard: text => copied.push(text) })
+    for (let i = 0; i < 12; i++) open.tui.writeLine("이전 내용")
+    open.tui.writeLine("(나) | 이름 | 결과 |\n| --- | --- |\n| 한글 | 완료 |\n아래 문장")
+    await sleep(40)
+    const before = open.frame().split("\n")
+    const row = before.findIndex(line => line.includes("한글"))
+    expect(before[row - 1]).toContain("────")
+    const drag = (code: number, col: number, event: string) => open!.send(`\x1b[<${code};${col};${row + 1}${event}`)
+    drag(0, 4, "M")
+    drag(32, 6, "M")
+    await sleep(40)
+    expect(open.raw()).toContain("\x1b[7m한글\x1b[27m")
+    expect(open.frame().split("\n")[row]).toBe(before[row])
+    drag(0, 6, "m")
+    await sleep(40)
+    expect(copied).toEqual(["한글"])
+    expect(open.frame().split("\n")[row]).toBe(before[row])
+    expect(open.frame()).toContain("복사 완료")
+  })
+
   test("마크다운 표는 셀 구분선을 유지하고 헤더를 강조한다", async () => {
     open = harness({ color: true, width: 60 })
     open.tui.writeLine("| 이름 | 값 |\n| --- | --- |\n| 알파 | **베타** |")

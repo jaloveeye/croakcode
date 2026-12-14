@@ -1050,7 +1050,7 @@ export function createTui(
 
   const hintLine = (width: number) => {
     const { scrollHint, baseHint, noticeText } = hintParts()
-    const hint = truncate(`  ${noticeText || `${scrollHint}${baseHint}`}`, width)
+    const hint = truncate(`  ${noticeText || state.toast || `${scrollHint}${baseHint}`}`, width)
     const style = state.notice?.tone === "error" && state.color ? `${FG(state.theme.busy)}${BOLD}` : DIM
     return state.color ? `${style}${hint}${RESET}` : hint
   }
@@ -1115,8 +1115,8 @@ export function createTui(
         out += line.contents.map((content, index) => `${ESC}${line.first + index};1H${CLEAR_LINE}${content}`).join("")
         lastInputRow = line.stamp
       }
-      if (options.statusOnly && s.activity === "busy" && bodyHeight > (state.toast ? 1 : 0)) {
-        const row = bodyHeight - (state.toast ? 1 : 0)
+      if (options.statusOnly && s.activity === "busy" && bodyHeight > 0) {
+        const row = bodyHeight
         const activity = withSidebar(activityLine(mainWidth, elapsed), row)
         updateRow(row, activity)
         out += `${ESC}${row};1H${CLEAR_LINE}${activity}`
@@ -1209,8 +1209,7 @@ export function createTui(
         // 진행 중에는 입력창 바로 위에 고정 상태 줄을 한 줄 둔다. 로그를 스크롤해도
         // 응답/도구 실행 상태가 화면에서 사라지지 않는다.
         const activityRows = s.activity === "busy" && bodyHeight > 0 ? 1 : 0
-        const toastRows = state.toast && bodyHeight > activityRows ? 1 : 0
-        const logHeight = Math.max(0, bodyHeight - activityRows - toastRows)
+        const logHeight = Math.max(0, bodyHeight - activityRows)
         const preview = previewLines()
         const buildLog = (width: number) => {
           const base = state.log
@@ -1287,15 +1286,6 @@ export function createTui(
           rows.push(logRow(start, i))
         }
         if (activityRows > 0) rows.push(activityLine(mainWidth, elapsed))
-        if (toastRows > 0) {
-          const text = truncate(` ${state.toast}`, mainWidth)
-          if (state.color) {
-            const fill = " ".repeat(Math.max(0, mainWidth - displayWidth(text)))
-            rows.push(`${BG(state.theme.barBg)}${BOLD}${FG(state.theme.diffAdd)}${text}${fill}${RESET}`)
-          } else {
-            rows.push(text)
-          }
-        }
       }
       if (state.mention) {
         for (let i = 0; i < state.mention.items.length; i++) {
@@ -1470,7 +1460,7 @@ export function createTui(
   }
 
   let toastTimer: ReturnType<typeof setTimeout> | null = null
-  /** 복사 완료 같은 짧은 알림을 대화창 아래 토스트 줄로 띄운다. 입력창/상태줄은 건드리지 않는다. */
+  /** 복사 안내는 기존 힌트 줄에 표시해 선택한 대화 행이 밀리지 않게 한다. */
   const showToast = (text: string) => {
     state.toast = text
     if (toastTimer) clearTimeout(toastTimer)
@@ -3852,7 +3842,8 @@ function renderLine(
   const markChar =
     continuation && (role === "user" || role === "assistant") ? " ".repeat(displayWidth(roleMark)) : roleMark
   const markWidth = displayWidth(markChar)
-  const text = truncate(line, Math.max(0, width - prefixWidth - markWidth))
+  const textWidth = Math.max(0, width - prefixWidth - markWidth)
+  const text = truncate(line, textWidth)
   const styledMark = color && markChar ? `${FG(prefixColor)}${markChar}${RESET}` : markChar
   const styledPrefix = color && prefix ? `${FG(prefixColor)}${prefix}${RESET}` : prefix
   if (diff) {
@@ -3883,11 +3874,12 @@ function renderLine(
     case "tableHeader":
       rendered = renderTable(text, color, theme, true)
       break
-    case "tableRule":
-      rendered = color
-        ? `${DIM}${"─".repeat(Math.max(0, width - prefixWidth))}${RESET}`
-        : "─".repeat(Math.max(0, width - prefixWidth))
+    case "tableRule": {
+      // 이어지는 답변 줄의 들여쓰기까지 포함해 한 터미널 행을 넘지 않게 한다.
+      const rule = "─".repeat(textWidth)
+      rendered = color ? `${DIM}${rule}${RESET}` : rule
       break
+    }
     case "muted":
       rendered = color ? `${DIM}${text}${RESET}` : text
       break
@@ -3986,7 +3978,7 @@ function highlightColumns(text: string, from: number, to: number): string {
     const code = text.codePointAt(i) ?? 0
     const ch = String.fromCodePoint(code)
     const w = charWidth(ch)
-    if (!active && col >= from && col < to) {
+    if (!active && col + w > from && col < to) {
       out += REVERSE
       active = true
     }
