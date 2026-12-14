@@ -1,3 +1,4 @@
+import { shellVariants } from "./shell-history"
 import { firstAction, variants, order } from "./first-action"
 import { requestProfile } from "./request-profile"
 // Host bridge: never execute generated code here. The CLI and judge run in separate offline containers.
@@ -76,10 +77,14 @@ const independent = process.env.CROAK_EVAL_INDEPENDENT_REVIEW === "1"
 if (independent && (!parser || client !== "next" || requirementReview || thinking !== "off")) {
   throw new Error("Independent review requires Next parser, thinking off and requirement review disabled")
 }
-const probe = process.env.CROAK_EVAL_FIRST_ACTION === "1"
-if (probe && (!parser || client !== "next" || counterexample || filterTools || independent || thinking !== "off" || requestLimit < order.length))
-  throw new Error("First-action probe requires plain Next parser, thinking off and enough requests")
-let opening: ReturnType<typeof variants> | undefined
+const shellProbe = process.env.CROAK_EVAL_SHELL_HISTORY === "1"
+const firstProbe = process.env.CROAK_EVAL_FIRST_ACTION === "1"
+if (shellProbe && firstProbe) throw new Error("Select only one replay probe")
+const probe = shellProbe || firstProbe
+const warmup = shellProbe ? 3 : 0
+if (probe && (!parser || client !== "next" || counterexample || filterTools || independent || thinking !== "off" || requestLimit < order.length + warmup))
+  throw new Error("Replay probe requires plain Next parser, thinking off and enough requests")
+let replayInputs: ReturnType<typeof variants> | undefined
 const auditThinking = independent && process.env.CROAK_EVAL_AUDIT_THINKING === "1"
 const auth = client === "next" && process.env.CROAKAGENT_AUTH_DIR
 const signer = auth ? spawn("python3", ["-B", import.meta.dir + "/permit-bridge.py", resolve(auth)],
@@ -127,6 +132,7 @@ try {
       break
     }
     const permit = route === "/v1/execution-permits"
+    if (permit && shellProbe && ["edit", "write", "apply_patch"].includes(body.tool)) throw new Error("Unexpected edit during history capture")
     if (permit && (client !== "next" || !allowed.includes(body.tool) || (body.tool === "shell" && body.args !== allowedShell))) {
       denied.push(body.tool)
       child.stdin.write(JSON.stringify({status: 403, type: "application/json", data: "{}"}) + "\n")
@@ -188,9 +194,9 @@ try {
       body.chat_template_kwargs = { ...body.chat_template_kwargs, enable_thinking: enableThinking }
     }
     if (!permit && body.stream) body.stream_options = { ...body.stream_options, include_usage: true }
-    if (probe) {
-      if ((opening && body.tools?.length) || permit || route !== "/v1/chat/completions") throw new Error("Unexpected probe request")
-      opening ??= variants(body)
+    if (probe && !permit && requests >= warmup) {
+      if ((replayInputs && body.tools?.length) || route !== "/v1/chat/completions") throw new Error("Unexpected probe request")
+      replayInputs ??= shellProbe ? shellVariants(body) : variants(body)
       // Finish the offline worker with a synthetic answer before replaying the fixed input.
       const data = 'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
       child.stdin.write(JSON.stringify({ status: 200, type: "text/event-stream", data }) + "\n")
@@ -224,13 +230,13 @@ try {
 }
 if (await exited !== 0) process.exitCode = 1
 else if (probe) {
-  if (!opening) throw new Error("Missing opening request")
+  if (!replayInputs) throw new Error("Missing replay inputs")
   for (const condition of order) {
-    const payload = opening[condition]!
+    const payload = replayInputs[condition]!
     const response = await gate.post("/v1/chat/completions", payload, {sid: "fixture", rid: "fixture"}, 60000,
       undefined, AbortSignal.timeout(60000))
     if (!response.ok) throw new Error("First-action HTTP " + response.status)
-    console.log(JSON.stringify({ selected, condition, request: requests,
+    console.log(JSON.stringify({ selected, condition, request: requests, history: shellProbe ? "shell" : undefined,
       requestHash: createHash("sha256").update(JSON.stringify({ ...payload, model, max_tokens: maxTokens, temperature: 0 })).digest("hex").slice(0,16),
       ...firstAction(await response.text()) }))
   }

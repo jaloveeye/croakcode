@@ -1,0 +1,47 @@
+import { expect, test } from "bun:test"
+import { shellVariants } from "./shell-history"
+import { firstAction } from "./first-action"
+
+const assistant = (...names: string[]) => ({
+  role: "assistant", content: "", tool_calls: names.map(name => ({ function: { name } })),
+})
+const path = '"/tmp/tmp12345678/next-1/project/test_results.py"'
+const output = `exit=1\n${path}\n${path}\nRan 3 tests in 0.004s\n\nFAILED (failures=2)`
+const fixture = {
+  stream: true, tools: [{ function: { name: "read" } }],
+  messages: [{ role: "user", content: output }, assistant("repo_overview", "shell"),
+    { role: "tool", content: output }, assistant("glob"), assistant("read","read","read","read"),
+    { role: "tool", content: path }],
+}
+
+test("실패한 셸 결과에서 경로 두 곳과 시간만 독립적으로 변경한다", () => {
+  const cases = shellVariants(fixture)
+  expect(new Set(cases.map(c => JSON.stringify(c))).size).toBe(4)
+  for (const [i,c] of cases.entries()) {
+    const result = c.messages[2]!.content
+    expect(result).toBe(output.replaceAll("tmp12345678", i & 1 ? "tmpbetaabcd" : "tmpalfaabcd")
+      .replace("0.004s", i & 2 ? "0.001s" : "0.000s"))
+    expect({ ...c, messages: c.messages.with(2, fixture.messages[2]!) }).toEqual(fixture)
+  }
+  expect(fixture.messages[2]!.content).toBe(output)
+})
+
+test("작업 순서나 출력 형식이 달라진 표본은 거부한다", () => {
+  expect(() => shellVariants({ ...fixture, messages: fixture.messages.slice(0,4) })).toThrow()
+  for (const content of [output.replace(path,""),output.replace("Ran 3","Ran 4"),"exit=0"]) {
+    expect(() => shellVariants({ ...fixture, messages: fixture.messages.with(2,{role:"tool",content}) })).toThrow()
+  }
+})
+
+test("검색 인자의 직렬화 순서와 검색어 변화를 구분한다", () => {
+  const grep = (args: string) => firstAction("data: " + JSON.stringify({
+    choices: [{ delta: { tool_calls: [{ index: 0, function: { name: "grep", arguments: args } }] }, finish_reason: "tool_calls" }],
+    usage: { prompt_tokens: 10, completion_tokens: 10 },
+  })).actions[0]!
+  const first = grep('{"pattern":"SECRET","path":"."}')
+  const second = grep('{"path":".", "pattern":"SECRET"}')
+  expect(first.key).not.toBe(second.key)
+  expect(first.argsKey).toBe(second.argsKey)
+  expect(first.patternKey).not.toBe(grep('{"pattern":"different"}').patternKey)
+  expect(JSON.stringify(first)).not.toContain("SECRET")
+})

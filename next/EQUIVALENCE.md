@@ -1371,3 +1371,20 @@ bun test ./scripts/next-repeat-eval/first-action.test.ts ./scripts/next-repeat-e
 [실행기](../scripts/next-repeat-eval/live-cli.ts)는 격리 CLI의 첫 작업 요청을 메모리에 보관하고 모의 응답으로 CLI를 종료한다. 도구 없는 후속 요청은 비교에서 제외한다. [네 조건](../scripts/next-repeat-eval/first-action.ts)을 0132, 1203, 2310, 3021 순서로 전송해 각 조건이 각 위치에 한 번씩 오도록 했다. 실제 모델 응답은 CLI에 돌려주지 않는다.
 
 [16행 원표](./first-action-20261214.jsonl)의 requestHash는 공급자에 전송하는 JSON 본문, responseHash는 응답 본문 문자열과 인덱스 순으로 합친 함수 이름·인자에 대한 SHA-256 앞 16자리다. 응답 ID, 시각, 별도 추론 필드는 제외한다. 각 조건에서 두 해시가 각각 하나였고 전부 tool_calls로 끝났다. 계측 검사 5건이 통과했다. 제품 동작은 바꾸지 않았다.
+
+## 셸 실패 출력과 네 번째 요청
+
+2026-12-14. 이전 [첫 행동 실험](#고정-요청의-첫-행동-재현)과 동일한 Next 바이너리와 모델 별칭, 출력 상한, temperature 및 thinking 설정을 사용했다. [출력 표본 검사](../scripts/next-repeat-eval/shell-sample.py)는 매번 새 임시 프로젝트를 만들고 수정 전의 제공 테스트를 실행한다. 아래 명령으로 확인한 10회 모두 3건 중 2건이 실패했고 0.000s로 표시됐다. 각 실행에서 임시 디렉터리명 두 곳만 TMP로 바꾼 문자열의 SHA-256 앞 16자리는 모두 `2919d4e49eede40a`였다.
+
+```bash
+docker run --rm --network none --read-only --user node \
+  --tmpfs /tmp:rw,nosuid,nodev,size=128m --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/scripts/next-repeat-eval:/eval:ro" -w /eval node:22-bookworm python3 -B shell-sample.py
+CROAK_EVAL_SHELL_HISTORY=1 CROAK_EVAL_FIRST_ACTION=0 CROAK_EVAL_FILTER_TOOLS=0 \
+  CROAK_EVAL_THINKING=off bun scripts/next-repeat-eval/live-cli.ts next /tmp/croak-next-eval --parser
+bun test ./scripts/next-repeat-eval/{first-action,shell-history,request-profile}.test.ts
+```
+
+[실행기](../scripts/next-repeat-eval/live-cli.ts)는 초기 세 번의 모델 호출 동안 실제 격리 환경에서 허가한 탐색과 실패 재현을 진행한다. 쓰기 시도나 예상 밖 도구 순서가 나오면 비교를 중단한다. 네 번째 요청을 메모리에 잡고 모의 답변으로 CLI를 종료한다. [조건 생성기](../scripts/next-repeat-eval/shell-history.ts)는 실패한 셸 결과에서 두 traceback의 임시 경로와 실행 시간만 교체한다. 다른 메시지, 도구 정의와 모델 설정은 그대로 둔다. 경로 A는 `/tmp/tmpalfaabcd`, B는 `/tmp/tmpbetaabcd`다. 0.001s는 가상 조건이다. 두 경로 모두 실험용 대체값이다.
+
+한 번 수집한 이력에 네 조건을 0132, 1203, 2310, 3021 순서로 적용한다. 요청 4~19는 모두 동일 시점의 응답이며 앞선 응답을 다음 요청에 누적하지 않는다. 새 실행에서 초기 세 응답이나 호출 ID 등이 바뀌면 이력도 달라질 수 있으므로 조건 간 차이는 같은 실행 안에서 비교한다. 실제 수정, 테스트 재실행, 최종 성공 판정은 수행하지 않는다. 계측 테스트 8건과 평가기 자체 검사 통과.

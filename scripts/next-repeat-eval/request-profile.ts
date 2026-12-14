@@ -15,6 +15,7 @@ function action(fn: Fn) {
   const file = ["judge.py", "summarize.py", "test_results.py", "run.py"].find(f => f === path)
   const text = String(args?.newString ?? args?.content ?? args?.patchText ?? "")
   return { tool: label(fn.name), file, key: hash(fn.arguments ?? ""),
+    ...(fn.name === "grep" && args && typeof args === "object" ? { patternKey: hash(args.pattern ?? null), argsKey: hash(Object.entries(args).sort(([a],[b]) => a.localeCompare(b))) } : {}),
     ...(text ? { caller: text.includes("evaluate_checkout"), count: text.includes("test_count"),
       failure: text.includes("FAILED"), assertion: /assert/i.test(text) } : {}) }
 }

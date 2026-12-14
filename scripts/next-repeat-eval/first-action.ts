@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
 import { requestProfile } from "./request-profile"
 
-type Payload = {
-  messages: { role: string; content: string }[]
+export type Payload = {
+  messages: { role: string; content: string; tool_calls?: { function: { name: string } }[] }[]
   tools: { function: { name: string } }[]
   stream: boolean
 }
