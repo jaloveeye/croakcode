@@ -1585,18 +1585,45 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     expect(open.frame()).toContain("line 20")
 
-    open.send("\x1b[<0;1;2M") // 현재 화면 2행 시작
-    open.send("\x1b[<32;5;2M") // 5열까지 드래그
-    open.send("\x1b[<0;5;2m") // 놓기 → 복사
-    await sleep(30)
-    expect(copied).toEqual(["line"])
-
-    open.send("\x1b[<64;1;1M") // 선택을 남긴 채로 휠 업
-    await sleep(30)
-    expect(open.frame()).toContain("line 14")
+    const selected = open.frame().split("\n")[1]!.slice(0, 7)
+    const highlight = `\x1b[7m${selected}\x1b[27m`
+    // 마지막 부분 갱신만 검사한다. 과거 프레임이나 공통 접두사로 통과하면 안 된다.
+    const scroll = async (button: number) => {
+      const before = open!.screen().length
+      open!.send(`\x1b[<${button};1;1M`)
+      await sleep(40)
+      return open!.screen().slice(before)
+    }
+    open.send("\x1b[<0;1;2M\x1b[<32;7;2M\x1b[<0;7;2m")
+    await sleep(40)
+    expect(copied).toEqual([selected])
+    expect(open.raw()).toContain(highlight)
+    const moved = await scroll(64)
     expect(open.frame()).not.toContain("line 20")
-    // 스크롤해도 선택 강조는 사라지지 않는다.
-    expect(open.raw()).toContain("\x1b[7mline \x1b[27m")
+    expect(moved).toContain(highlight)
+    expect(moved.match(/\x1b\[7mline \d+/g)).toEqual([highlight.split("\x1b[27m")[0]!])
+    expect(await scroll(64)).not.toContain("\x1b[7mline ")
+    expect(await scroll(65)).toContain(highlight)
+    expect(copied).toEqual([selected])
+  })
+
+  test("여러 화면을 역방향으로 선택하면 스크롤로 다시 보이는 중간 줄도 강조한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    for (let i = 1; i <= 40; i++) open.tui.writeLine(`row-${i}`)
+    await sleep(40)
+    open.send("\x1b[<0;6;3M\x1b[<32;1;2M" + "\x1b[<64;1;2M".repeat(5) + "\x1b[<0;1;2m")
+    await sleep(40)
+    const before = open.screen().length
+    open.send("\x1b[<65;1;2M".repeat(2))
+    await sleep(40)
+    const visible = open.frame().split("\n").filter(row => row.startsWith("row-"))
+    expect(visible.length).toBeGreaterThan(3)
+    for (const row of visible) {
+      const label = row.slice(0, 6)
+      expect(copied[0]).toContain(label)
+      expect(open.screen().slice(before)).toContain(`\x1b[7m${label}`)
+    }
   })
 
   test("본문에서 선택이 끝나는 위치의 선과 블록 문자를 보존한다", async () => {

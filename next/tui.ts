@@ -187,7 +187,8 @@ type LogLine = {
 }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
 type Point = { row: number; col: number }
-type Selection = { start: Point; end: Point }
+// 드래그 중에는 화면 좌표, 대화 선택 확정 후에는 줄바꿈된 로그의 절대 좌표를 쓴다.
+type Selection = { start: Point; end: Point; logWidth?: number }
 
 const SIDEBAR_MAX = 42
 // 80칸 터미널에서도 본문 로그가 절반 이상 남도록 34칸을 상한으로 둔다.
@@ -639,7 +640,10 @@ export function createTui(
       if (gapBefore) state.logScroll += 1
       state.logScroll += wrapLogLine(entry, Math.max(1, state.width - sideWidth)).length
     }
-    if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
+    if (state.log.length > MAX_LOG) {
+      state.log.splice(0, state.log.length - MAX_LOG)
+      if (state.selection?.logWidth !== undefined) state.selection = null
+    }
     state.revision += 1
     schedule()
   }
@@ -1269,7 +1273,7 @@ export function createTui(
           const pad = Math.max(0, contentWidth - displayWidth(stripAnsi(rendered)))
           return rendered + " ".repeat(pad) + bar
         }
-        if (scrollBar && logHeight > 0) {
+        if (logHeight > 0) {
           const sides = state.sidebar ? sidebarLines() : []
           const offset = state.sidebarScroll
           logWindow = {
@@ -1328,30 +1332,33 @@ export function createTui(
     state.lastRows = visibleRows.slice()
     state.screenLines = visibleRows.map((row, index) => {
       const text = stripAnsi(row)
-      return (logWindow && index < logWindow.height ? text.slice(0, -1) : text).trimEnd()
+      return (logWindow?.max && index < logWindow.height ? text.slice(0, -1) : text).trimEnd()
     })
-    if (state.selection) {
-      const { start, end } = orderedSelection(state.selection)
-      for (let row = Math.max(0, start.row); row <= Math.min(height - 1, end.row); row++) {
-        const from = row === start.row ? start.col : 0
-        const to = row === end.row ? end.col + 1 : width
-        visibleRows[row] = highlightColumns(visibleRows[row] ?? "", from, to)
+    const selection = state.selection
+    if (selection) {
+      const log = selection.logWidth === undefined ? undefined : logWindow
+      if (selection.logWidth !== undefined && (!log || log.width !== selection.logWidth)) {
+        // 폭이 바뀌어 줄바꿈이 달라진 경우 다른 텍스트를 강조하지 않는다.
+        state.selection = null
+      } else {
+        const { start, end } = orderedSelection(selection)
+        const top = log?.top ?? 0
+        const left = log?.left ?? 0
+        const first = Math.max(0, start.row - top)
+        const last = Math.min((log?.height ?? height) - 1, end.row - top)
+        for (let row = first; row <= last; row++) {
+          const from = left + (top + row === start.row ? start.col : 0)
+          const to = left + (top + row === end.row ? end.col + 1 : log?.width ?? width)
+          visibleRows[row] = highlightColumns(visibleRows[row] ?? "", from, to)
+        }
       }
     }
-    // 대화 본문과 힌트를 갱신하고 작성 영역은 유지한다.
+    // 전체·부분 갱신 모두 같은 화면 좌표로 변환된 선택 영역을 그린다.
     if (options.logOnly && !state.viewer && !state.whichKey && !state.dialog && !homeVisible()) {
       const line = inputLine()
-      state.rowWork = rowWork.slice(0, height)
-      const sel = state.selection ? orderedSelection(state.selection) : null
       let body = ""
-      for (let i = 0; i < bodyHeight && i < rows.length; i++) {
-        let row = rows[i] ?? ""
-        if (sel && i >= sel.start.row && i <= sel.end.row) {
-          const from = i === sel.start.row ? sel.start.col : 0
-          const to = i === sel.end.row ? sel.end.col + 1 : width
-          row = highlightColumns(row, from, to)
-        }
-        body += `${ESC}${i + 1};1H${CLEAR_LINE}${row}`
+      for (let i = 0; i < bodyHeight && i < visibleRows.length; i++) {
+        body += `${ESC}${i + 1};1H${CLEAR_LINE}${visibleRows[i] ?? ""}`
       }
       const meta = inputMetaLine(now)
       if (meta.content !== lastMetaRow) {
@@ -2770,13 +2777,13 @@ export function createTui(
       case "messages_page_up":
         if (homeVisible()) return
         state.logScroll += Math.max(1, state.height - 3)
-        state.selection = null
+        if (state.selection?.logWidth === undefined) state.selection = null
         schedule({ logOnly: true })
         return
       case "messages_page_down":
         if (homeVisible()) return
         state.logScroll = Math.max(0, state.logScroll - Math.max(1, state.height - 3))
-        state.selection = null
+        if (state.selection?.logWidth === undefined) state.selection = null
         schedule({ logOnly: true })
         return
       case "completion_accept":
@@ -2957,7 +2964,7 @@ export function createTui(
       // 스크롤한 뒤에도 이어서 복사할 수 있게 한다. 선택을 지우는 건 화면이
       // 전환되거나 다른 영역을 조작할 때만 한다.
       const amount = 3
-      if (mouseDown?.log) {
+      if (mouseDown?.log?.max) {
         stopEdge()
         moveDrag(mouseDown, point(), button === 0 ? -amount : amount)
         return true
@@ -3004,16 +3011,13 @@ export function createTui(
       const selection = state.selection
       if (!selection) return true
       const log = down.log
-      // 복사할 때만 절대 로그 좌표로 변환한다. 화면 밖으로 나간 시작점도 포함한다.
+      // 복사와 이후 강조에 같은 절대 범위를 사용한다. 화면 밖의 끝점도 보존한다.
       let text: string
       if (log) {
         const absolute = (p: Point) => ({ row: p.row + log.top, col: p.col - log.left })
-        text = selectionText({ start: absolute(selection.start), end: absolute(selection.end) },
-          log.max + log.height, index => stripAnsi(log.content(index)))
-        if (selection.start.row < 0) selection.start = { row: 0, col: log.left }
-        if (selection.start.row >= log.height) {
-          selection.start = { row: log.height - 1, col: log.left + log.width - 1 }
-        }
+        const range = { start: absolute(selection.start), end: absolute(selection.end), logWidth: log.width }
+        text = selectionText(range, log.max + log.height, index => stripAnsi(log.content(index)))
+        state.selection = range
       } else {
         text = selectionText(selection, down.lines.length, index => down.lines[index] ?? "")
       }

@@ -294,6 +294,16 @@ def main():
         check("여러 줄을 빠짐없이 OSC 52로 복사", len(numbers) >= 20 and
               numbers == list(range(numbers[0], numbers[-1]+1)), numbers)
 
+        # Only inspect the redraw after release and wheel movement, not the old drag frames.
+        beta.send("\x1b[<64;1;4M")
+        moved = beta.read(0.5)
+        highlighted = []
+        for row in moved.split("\x1b[2K"):
+            if "\x1b[7m" in row:
+                highlighted.extend(int(n) for n in re.findall(r"item-(\d\d)", strip(row)))
+        check("선택 완료 후 휠로 이동해도 복사한 항목만 반전 표시",
+              bool(numbers) and highlighted == numbers, (highlighted, numbers))
+
         print("[4c] beta diff 뷰어")
         if git:
             beta.send("/diff --staged\r")
