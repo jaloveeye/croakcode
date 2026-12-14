@@ -212,7 +212,7 @@ def main():
         check("입력창 배경색 적용", "\x1b[48;5;235m" in beta.buf)
 
         print("[1b] alpha 사이드바")
-        alpha.send("\x02")  # Ctrl+B
+        alpha.send("\t")  # Tab
         time.sleep(0.4)
         alpha.read(0.3)
         side = alpha.screen()
@@ -222,8 +222,8 @@ def main():
         check("사이드바 LSP 섹션", "LSP" in side and "LSPs will activate" in side, side[-300:])
         # 좁은 사이드바는 개발 빌드의 접미사를 자를 수 있다. 전체 버전은 /status에서 검사한다.
         check("사이드바 하단 버전", f"CroakCode {version.partition('-')[0]}" in side, side[-300:])
-        check("사이드바 닫기 힌트", "ctrl+b 닫기" in side, side[-300:])
-        alpha.send("\x02")
+        check("사이드바 닫기 힌트", "tab 닫기" in side, side[-300:])
+        alpha.send("\t")
         time.sleep(0.3)
         alpha.read(0.2)
 

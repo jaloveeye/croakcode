@@ -56,6 +56,7 @@ OpenCode뿐 아니라 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/dee
 |---|---|
 | 기준일 | 2026-12-14 |
 | 도구 복구·진행·종료 점검 | 실패 원인별 복구 지침과 라운드별 안내를 적용하고, 편집 뒤 테스트 명령의 최신 결과를 [종료 전에 확인한다](./EQUIVALENCE.md#도구-복구와-진행-안내-및-종료-검증) |
+| TUI 선택 복사 | 선택 후 휠 스크롤과 Tab 사이드바 전환을 병합했다. 스크롤바가 있는 줄에서도 본문의 선 문자를 보존한다. |
 | 편집 후 코드 맥락 | 같은 턴에 전체를 읽은 큰 파일에서 편집 직후 함수 선언과 호출 후보를 제한적으로 보존한다. [적용 조건](./EQUIVALENCE.md#편집-후-같은-파일의-호출-위치-보존) |
 | 일반 턴 요구사항 대조 | 편집 뒤 셸 성공 시 현재 요청과 최신 근거를 대조한다. [상태 전환과 한계](./EQUIVALENCE.md#일반-턴에서-원래-요청과-최신-검증-근거-대조) |
 | 사용자 요청 보존 | 압축 대상의 첫 요청과 마지막 요청을 발췌한다. [보존 범위와 제한](./EQUIVALENCE.md#압축-후-사용자-요청-보존) |
@@ -226,8 +227,8 @@ OpenCode뿐 아니라 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/dee
 | `$EDITOR` 편집 | 지원 | 지원 — `$VISUAL`/`$EDITOR`로 현재 입력을 임시 `.md`에서 편집(Ctrl+X), TUI 화면·raw 입력을 잠시 해제 | 동등 | 편집기 argv는 공백 분리 |
 | 셸 모드 `!` | 지원 | 지원 — `!명령 [인자...]`을 argv로 파싱해 기존 셸 승인·permit 경로로 실행. 파이프·리다이렉션 없음 | 부분~동등 | 셸 연산자·변수 확장 없음 |
 | 승인 UI | 도구 실행 전 승인 | TUI 전용 승인 대화상자(도구·셸·MCP·플러그인, 한 번/세션 전체/프로젝트 전체/워크스페이스 전체/모든 프로젝트에서 항상 허용, 위임 권한은 한 번/거부, 기본 거부, 요청 큐, y/a/p/w/g/n), **Shift+Tab 자동 승인 토글**(대화상자 위에서도 동작, 켜면 대기 승인 즉시 once, 입력창 아래 자동 승인 표시, `/auto [on\|off]`), REPL 텍스트 승인, 게이트 permit(셸 임의 명령), 서버 `/permission`·웹 권한 배너·ACP `session/request_permission`(한 번/세션/프로젝트/워크스페이스/전역/거부 선택지)·`run --yes`. 프로젝트 전체 허용은 cwd별, 워크스페이스 허용은 워크스페이스 디렉터리별, 전역 허용은 `*` 범위로 `sessions.db`의 `approval_rules`에 저장되고 `/permissions [list\|remove <id>\|clear [project\|workspace\|global]]`로 관리하며 새 세션에도 적용된다(`next/tui.ts`, `next/session.ts`, `next/store.ts`, `next/permissions.ts`, `next/cli.ts`, 테스트) | 부분~동등 | deny 규칙 편집 UI 없음 |
-| 사이드바 | 있음 | 옛 croakcode 구성을 따른 대문자 구역(SESSION·CONTEXT·MCP·LSP·TODO·MODIFIED FILES)과 굵은 섹션 헤더+들여쓴 값(모델·에이전트·peers·thinking/hide·토큰·비용·MCP 상태·LSP·todo·수정 파일)을 그리고 하단에 `CroakCode <버전>`을 둔다. 최근 메시지 3개와 TUI 플러그인 `sidebar_content` 텍스트 슬롯을 위에 덧붙이고, 폭은 여유 레이아웃 34칸/그 외 42칸. `tui.json` `sidebar: true`로 기본 열기(`next/tui.ts`, `next/tui-legacy.ts`, `next/tui-config.ts`, 테스트) | 부분~동등 | 플러그인 JSX 슬롯은 렌더하지 않음, 라벨 현지화 없음 |
-| 에이전트 순환 | Tab으로 다음/이전 역할 | `agent_cycle` 키바인드(기본 미바인딩)로 subagent를 건너뛰고 primary/all 역할 순환. Tab은 입력 자동완성 수락에 쓰인다. `tui.json` `agentCycle: false`로 끈다 | 부분~동등 | 이전 역할 단축키 없음, 기본 키 없음 |
+| 사이드바 | 있음 | 옛 croakcode 구성을 따른 대문자 구역(SESSION·CONTEXT·MCP·LSP·TODO·MODIFIED FILES)과 굵은 섹션 헤더+들여쓴 값(모델·에이전트·peers·thinking/hide·토큰·비용·MCP 상태·LSP·todo·수정 파일)을 그리고 하단에 `CroakCode <버전>`을 둔다. 최근 메시지 3개와 TUI 플러그인 `sidebar_content` 텍스트 슬롯을 위에 덧붙이고, 폭은 여유 레이아웃 34칸/그 외 42칸. `tui.json` `sidebar: true`로 기본 열기. `Tab`(자동완성 메뉴가 닫혀 있을 때)으로 열고 닫는다. 배경은 어두운 중립색(`barBg: 236`), 굵은 헤더는 흰색(`barName: 231`), 회색 값은 `DIM` 없이 밝은 `barText(252)`로 그려 어두운 배경에서도 읽힌다(`next/tui.ts`, `next/tui-legacy.ts`, `next/tui-config.ts`, 테스트) | 부분~동등 | 플러그인 JSX 슬롯은 렌더하지 않음, 라벨 현지화 없음 |
+| 에이전트 순환 | Tab으로 다음/이전 역할 | `agent_cycle` 키바인드(기본 미바인딩)로 subagent를 건너뛰고 primary/all 역할 순환. Tab은 자동완성 메뉴가 열려 있으면 제안을 수락하고, 없으면 사이드바를 토글한다. `tui.json` `agentCycle: false`로 끈다 | 부분~동등 | 이전 역할 단축키 없음, 기본 키 없음 |
 | which-key | 있음 | `?`(빈 입력) 또는 Ctrl+Alt+K로 전체 키바인드 패널. `?`로 닫고, ↑/↓·j/k·PgUp/PgDn 스크롤 | 동등 | — |
 | 테마/키바인드 | `tui.json`, 테마 | 9개 내장 + 사용자 테마, 키바인드 교체, `launchpad`/`agentCycle`/`mouse`/`sidebar` on/off | 부분~동등 | — |
 | 플러그인 | `tui.json` `plugin` + `tui(api)` 훅 | `tui.json`/`tui.jsonc` 전역(데이터 디렉터리 `~/.local/share/croakcode-next`와 기존 `~/.croakcode`)·프로젝트 `plugin` 배열을 `tui-plugins` 로더가 import해 `keymap.registerLayer({commands})` 슬래시 명령을 실행하고 `slots.register`를 수집하며 `sidebar_content` 텍스트를 사이드바에 그린다. 세션이 직접 처리하는 이름(`/login`, `/whoami` 등)은 플러그인 명령보다 세션을 우선하고, 사이드바 슬롯은 세션마다 한 번만 평가한다. 런타임 API로 `api.kv`(플러그인 id별 JSON 영속), `api.event.on`(세션 이벤트 타입/`*` 구독), `api.state`(업스트림 TUI Message 모양의 메시지·Part·상태·todo·diff·permission·question·lsp·mcp), `api.client.session`(`children`/`abort`/`prompt(Async)`), `api.route`(current 세션 바인딩·register/navigate), `api.lifecycle.signal`·`onDispose` 해제, `api.ui.dialog` no-op을 제공한다. 세션의 idle/busy 전환·턴 오류·idle/deleted·메시지 이벤트를 전달한다. 프로젝트 플러그인은 `CROAKCODE_TRUST_PROJECT_PLUGINS=1` 옵트인, 중복 id는 한 번만 로드한다(`next/tui-plugins.ts`, `next/tui.ts`, `next/session.ts`, `next/cli.ts`, 테스트) | 부분~동등 | JSX 슬롯·프롬프트/footer 슬롯 렌더·커스텀 라우트 UI 없음. 플러그인 명령이 여는 JSX 다이얼로그는 그릴 수 없다. attach 원격 세션은 상태는 연결하지만 이벤트 전달은 로컬 세션 범위다 |
@@ -235,7 +236,7 @@ OpenCode뿐 아니라 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/dee
 | 프롬프트 stash | 있음 | Ctrl+S/P/O, JSONL 50개 | 부분~동등 | — |
 | 프롬프트 단축키 | 별도 비교 없음 | `tui.json`의 `promptShortcuts`에서 키와 문장을 연결한다. 현재 커서에 넣고 Enter 전에 편집할 수 있다. [설정 예시](../README.md) | 검증 완료 | 기본 키는 지정하지 않는다 |
 | 이미지 첨부 | 붙여넣기/파일 | `/image`, Ctrl+V, 이미지 경로 붙여넣기/드래그 — `C:\...`·`\\wsl$\...`·`file:///C:/...` 같은 경로를 `/mnt/c/...`·리눅스 경로로 바꿔 자동 첨부한다. cwd 밖 절대 경로도 사용자가 고른 이미지면 허용한다. 첨부하면 세션 알림(`이미지 첨부: … · 대기 N/4`)과 TUI 로그(`[이미지 첨부] … · 대기 N`)에 대기 수를 보여 주고, 입력 힌트 꼬리에 `대기 N`을 함께 표시한다. 모델 요청에는 최신 64장까지 전송한다. [요청 계약](./EQUIVALENCE.md#모델-요청-이미지-한도) | 부분 | 클립보드/포맷 세부 차이 |
-| 마우스/선택/복사 | 있음 | SGR 드래그 선택, 네이티브 클립보드(pbcopy/clip.exe/wl-copy/xclip/xsel) 우선·OSC 52는 지원 터미널에서만 폴백, WSL clip.exe는 UTF-16LE, 복사 뒤 선택 유지로 해제 시 깜빡임 없음 | 동등 이상 | — |
+| 마우스/선택/복사 | 있음 | SGR 드래그 선택, 네이티브 클립보드(pbcopy/clip.exe/wl-copy/xclip/xsel) 우선·OSC 52는 지원 터미널에서만 폴백, WSL clip.exe는 UTF-16LE, 복사 뒤 선택 유지로 해제 시 깜빡임 없음. 선택을 남긴 채 대화 로그 위 휠을 굴려도 선택을 지우지 않고 스크롤한다. 렌더링한 스크롤바만 복사에서 제외하고 본문의 `│`와 `█`는 보존한다 | 동등 이상 | — |
 | thinking 표시 | 추론·답변 스트리밍 | 로컬 TUI에서 응답 본문을 도착 즉시 그린다. 추론은 추론 중 표시로 구분하며 펼침 모드에서 스트리밍 본문을 표시하고 완료 후 작업 요약을 접고 펼칠 수 있다 | 부분~동등 | 원격 attach는 단계와 저장된 메시지를 받고 답변 텍스트 델타는 받지 않는다 |
 | 메시지 뷰어/타임라인/복사 | 대화상자·메시지 액션 | `/view`, `/timeline`, `/copy [last\|all]` — 마지막 assistant 메시지나 전체 마크다운 트랜스크립트를 클립보드로 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다. `/fork [메시지 번호]`는 그 지점까지의 이력을 새 세션으로 복제하고, `/revert`는 사용자 턴 목록에서 고른 턴까지만 남긴다(`next/tui.ts`, `next/session.ts`, 테스트) | 부분~동등 | revert는 TUI/REPL 명령만 지원 |
 | 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI. `/compact`, 이미지, `/undo`/ `/redo`, 승인 대화상자를 지원한다. SSE로 단계·시작 시각을 받아 입력 정보와 대화 진행 줄을 갱신한다 | 부분~동등 | 원격 답변 델타, 답변별 소요 시간 분해, 일부 세션 대화상자 및 카탈로그 메타데이터는 미지원 |
@@ -418,6 +419,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-14 | `a95b7db` 병합 | 선택 끝의 본문 문자 보존 회귀 추가, 실제 스크롤바 위치만 제외 | Next 1,045건 및 Linux PTY 44건 통과 |
 | 2026-12-14 | 하네스 연구 목표 | 실제 작업 완수에 기여하는 하네스 동작과 적용 조건을 규명하는 목표를 추가했다 | [조사 질문과 기록 기준](./HARNESS-SELECTION.md#하네스-동작을-이해하기-위한-질문) |
 | 2026-12-14 | `0c03c23` | 평가기 수정 실모델 10회 재측정 | [기본 1/5, 공개 반례 4/5 및 비용](./EQUIVALENCE.md#다섯-가지-개선-후-평가기-수정-재측정) |
 | 2026-12-14 | `65b6913` 기반 | 도구 실패 복구, 진행 안내 축소, 테스트 명령별 종료 점검 | Next 1,041건 통과. [모의 회귀 검사와 범위](./EQUIVALENCE.md#도구-복구와-진행-안내-및-종료-검증) |
@@ -425,6 +427,8 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 | 2026-12-14 | `7e9c145` 기반 작업본 | 일반 편집 턴에서 사용자 목록 행 참조, 재편집·셸 실패 후 근거 갱신, 한도 정리 반영 | [대조 회귀](./EQUIVALENCE.md#일반-턴에서-원래-요청과-최신-검증-근거-대조), 채팅 62건 및 Next 전체 1,025건 통과, 실패 0건 |
 | 2026-12-14 | `7e9c145` 기반 작업본 | 세션 압축과 턴 내 복구에서 과거 사용자 요청을 발췌하고 이후 정정을 우선하도록 표시 | [보존 회귀](./EQUIVALENCE.md#압축-후-사용자-요청-보존), bun run test:next 1,017건 통과, 0건 실패 |
 | 2026-12-14 | `7e9c145` 기반 | parser-compare.py와 공개 실패 반례 추가 | parser-self.py 통과. [동일 모델 20회](./EQUIVALENCE.md#공개-반례와-평가기-수정-성공률), 기본 과제 목표 미달 |
+| 2026-12-14 | fix/chat-selection-scroll | 대화창 텍스트를 선택해 복사할 때 오른쪽 끝에 붙는 스크롤바 선(`│`/`█`)이 함께 복사되던 문제를 고친다. 원인: 로그가 화면을 넘으면 각 줄 끝에 스크롤바 한 칸이 붙고, `selectionText`가 화면 줄을 그대로 잘라 복사했다. 복사 시 각 줄의 끝 스크롤바(`│`/`█`)를 떼고 뒤따르는 패딩 공백을 정리한다(`next/tui.ts`, `next/tui.test.ts`) | `bun test next/tui.test.ts` 162 pass / 2 fail(작업 경로 길이로 상태줄이 잘리는 환경성 실패, `croakcode` 이름 디렉터리에서는 통과), `bun run build:next` 통과 |
+| 2026-12-14 | fix/chat-selection-scroll | 대화창 텍스트를 선택한 뒤 휠로 스크롤할 때 스크롤이 먹지 않고 선택만 사라지던 문제를 고친다. 원인: 마우스 휠 처리(`handleMouse`)가 로그 스크롤 전에 `state.selection = null`로 선택을 지웠다. 휠 이벤트에서 선택을 지우지 않고 로그를 스크롤하도록 바꾼다. 함께 사이드바 단축키를 Ctrl+B에서 Tab으로 바꾸고(자동완성 메뉴가 없을 때만 토글), 사이드바 배경을 어두운 중립색(`barBg 236`)으로, 회색 글자는 `DIM`을 빼고 밝은 `barText(252)`로 그려 잘 읽히게 한다(`next/tui.ts`, `next/tui-config.ts`, `next/tui.test.ts`, `next/e2e-tui.py`) | `bun test next/tui.test.ts`·`tui-config.test.ts`·`tui-plugins.test.ts` 197 pass / 0 fail(`croakcode` 이름 디렉터리에서 실행; 작업 경로가 길면 P0 상태줄 테스트 2건이 경로 때문에 실패하는 환경성 차이), `bun run build:next` 통과 |
 | 2026-12-14 | `0e872f4` + `42cd759` | 로그인 전파와 맥락 복구 병합. 장기 턴은 live-context.ts, 합성 이력은 live-context-history.ts로 분리 | bun run test:next 1015건 통과, 평가기 두 개 빌드 성공 |
 | 2026-12-12 | f710036 기반 작업본 | scripts/next-repeat-eval/independent-review.ts·cli-worker.py·live-cli.ts 읽기 전용 검토와 사전/사후 채점 | [실모델 검토 10회](./EQUIVALENCE.md#독립-검토-전후-비교). 검토 thinking off 종합 1/5, on 3/5이나 후자는 전부 판정 불가. 기본 비활성 |
 | 2026-12-12 | f710036 기반 작업본 | next/chat.ts·session.ts 선택적 검증 계획과 요구사항 대조, 평가 CLI 계측 | [Qwen 두 방식 각 5회](./EQUIVALENCE.md#요구사항-대조-실험). 채팅 53건·Linux 1011건 통과, 정확도 개선 미확인 |

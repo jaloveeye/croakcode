@@ -316,7 +316,7 @@ TUI는 질문·선택지·직접 입력 줄을 대화상자에 보여 주며 답
 | 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI 전용 승인 대화상자에 명령 argv와 한 번 허용/세션 전체 허용/프로젝트 전체 허용/워크스페이스 전체 허용/모든 프로젝트에서 항상 허용/거부를 보여 주고(기본 거부, y/a/p/w/g/n 단축키, 요청 큐), 승인한 경우에만 permit 후 실행한다. 프로젝트 전체 허용은 cwd별, 워크스페이스 허용은 `ws:<디렉터리>` 범위, 전역 허용은 `*` 범위로 `approval_rules`에 저장돼 새 세션·ACP에도 적용된다. 승인 대화상자의 프로젝트/워크스페이스/전역 항상 거부는 같은 범위의 `deny` 규칙으로 저장하고, `/permissions [list\|remove <id>\|clear [project\|workspace\|global]]`와 `/permissions deny <권한> <패턴> [--project\|--workspace\|--global]`로 관리한다. REPL은 `[y/N]` 텍스트 승인으로 되돌아가며 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다. TUI Shift+Tab 자동 승인 토글은 실행 중 세션 스위치(`setAutoApprove`)와 연결되고, 원격 attach는 TUI가 once로 응답한다 | △ 세부 규칙 차이 |
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
 | `$EDITOR` | Ctrl+X(설정 가능)로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 되돌린다. 실행 중 화면·raw 입력을 해제하고 종료 후 복구한다 | ✅ |
-| 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫고 `tui.json` `sidebar: true`로 기본 열 수 있다. 옛 croakcode 구성대로 대문자 구역(SESSION·CONTEXT·MCP·LSP·TODO·MODIFIED FILES)과 굵은 섹션 헤더+들여쓴 값(모델·에이전트·수신 규칙·피어·thinking, 마지막 턴 토큰/맥락 비율·누적 비용(USD), MCP 서버 상태, 연결된 LSP 목록, 할 일, 도구가 고친 파일 누적 추가/삭제 줄 수)을 위에 최근 메시지 3개·플러그인 `sidebar_content`를 덧붙여 그리고 하단에 `CroakCode <버전>`을 둔다. 폭은 여유 레이아웃 34칸/그 외 42칸이고 상태 변경을 즉시 반영하며 왼쪽 패널 위 휠로 사이드바를 스크롤한다(`next/tui.ts`, `next/tui-legacy.ts`, `next/tui-config.ts`) | ✅ |
+| 사이드바 | Tab(자동완성 메뉴가 있을 때는 수락, 없을 때 토글, 설정 가능)로 왼쪽 패널을 열고 닫고 `tui.json` `sidebar: true`로 기본 열 수 있다. 옛 croakcode 구성대로 대문자 구역(SESSION·CONTEXT·MCP·LSP·TODO·MODIFIED FILES)과 굵은 섹션 헤더+들여쓴 값(모델·에이전트·수신 규칙·피어·thinking, 마지막 턴 토큰/맥락 비율·누적 비용(USD), MCP 서버 상태, 연결된 LSP 목록, 할 일, 도구가 고친 파일 누적 추가/삭제 줄 수)을 위에 최근 메시지 3개·플러그인 `sidebar_content`를 덧붙여 그리고 하단에 `CroakCode <버전>`을 둔다. 폭은 여유 레이아웃 34칸/그 외 42칸이고 상태 변경을 즉시 반영하며 왼쪽 패널 위 휠로 사이드바를 스크롤한다(`next/tui.ts`, `next/tui-legacy.ts`, `next/tui-config.ts`) | ✅ |
 | which-key | `?`(빈 입력) 또는 Ctrl+Alt+K(설정 가능)로 모든 키바인드와 설명을 전체화면 패널에 표시. ↑/↓·j/k·PgUp/PgDn 스크롤, `?`/q/esc/토글 키로 닫기 | ✅ |
 | diff 뷰어 | `/diff [--staged] [경로...]` — git diff를 전체화면 뷰어로 열고 추가/삭제/헌크 줄에 색상 적용 | △ |
 | 편집 컨텍스트 | `write`·`edit`·`apply_patch` 결과에 파일 경로·요약과 바뀐 줄 앞뒤 3줄 unified diff(최대 120줄/64KiB)를 붙이고 TUI에 추가/삭제 색상으로 표시 | △ |
@@ -957,7 +957,7 @@ python3 -B scripts/next-repeat-eval/summarize.py "$EVAL_RUNS"
    `tui.json` 테마/키바인드 설정, `themes/*.json` 사용자 테마(업스트림 `defs`+`theme` 형식),
    마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(`?`/Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`),
    런치패드 시작 안내(80×24 이상 여유 레이아웃: 왼쪽 정렬 카드·croakcode 스타일 `┃` 입력창·커서 위치·사용자 `>`/AI `●`/도구 `·`/오류 `!` 표식, 이어지는 줄 들여쓰기·`Worked for` 접힘/펼침, 라벨 텍스트 없음. 80칸 미만 44×14 이상은 밀도 레이아웃 위에 개구리 4줄, 40×10은 텍스트만. 첫 글자 입력으로는 홈을 지우지 않고 제출·대화 로그·busy 전환 시 숨김), busy 요청/응답/도구 단계·Esc 중단, 인라인 `/` 명령 메뉴,
-   사이드바(Ctrl+B)·Context(토큰/맥락 비율·누적 비용)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤, 마우스 드래그 선택/복사, 메시지 복사(`/copy`·키바인드)까지 완료.
+   사이드바(Tab)·Context(토큰/맥락 비율·누적 비용)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤, 마우스 드래그 선택/복사, 메시지 복사(`/copy`·키바인드)까지 완료.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/
    permission.ask/command/tool 훅, experimental.compacting/autocontinue, messages/system transform, tool.definition,
@@ -1332,3 +1332,7 @@ python3 -B scripts/next-repeat-eval/parser-compare.py /tmp/croak-next-eval /tmp/
 시간·요청·토큰은 실패 포함 중앙값이다. 모든 요청에 사용량이 보고됐다. 기본 과제의 회차별 요청 수는 25, 17, 29, 15, 16이며 3회차만 통과했다. 공개 반례는 32, 22, 31, 27, 18이며 1회차만 실패했고 요청 한도에 도달했다. 입력 중앙값은 각각 3.5%, 10.7% 증가했다. 조건별 5회이고 변경을 함께 적용해 개별 개선 효과를 분리할 수 없다.
 
 실패 5건의 첫 독립 채점 오류는 모두 [case-2:count](../scripts/next-repeat-eval/parser_grade.py)였다. 9건 성공 뒤 4건을 실행하고 실패한 로그에서 passed_tests는 None을 돌려줬지만 evaluate_checkout의 test_count가 4와 달랐다. 기본 과제 실패 4회 모두 세션 내 자체 테스트는 통과했다. 다음 비교에서는 호출자가 실패 때도 반환해야 하는 값을 회귀 테스트가 직접 확인했는지 기록한다. 숨은 입력은 모델에 제공하지 않는다.
+
+## 대화창 선택 복사 병합 검증
+
+2026-12-14. `311e9e9`와 `a95b7db` 병합 후 렌더링 시 기록한 스크롤바 위치만 복사용 줄에서 비운다. 본문 `alpha│█omega`에서 `alpha│█`까지 선택하는 회귀 검사를 추가했다. `bun run test:next` 1,045건, 병합본으로 빌드한 CLI의 `next/e2e-tui.py` Linux PTY 검사 44건이 통과했다.
