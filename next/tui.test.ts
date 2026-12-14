@@ -1534,6 +1534,27 @@ describe("tui 마우스/로그 스크롤", () => {
     expect(open.raw()).toContain("\x1b[7mline \x1b[27m")
   })
 
+  test("대화창을 복사할 때 오른쪽 스크롤바 선은 포함하지 않는다", async () => {
+    const copied: string[] = []
+    open = harness({ width: 40, height: 10, writeClipboard: (text) => copied.push(text) })
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`alpha ${i}`)
+    open.tui.writeLine("beta one")
+    open.tui.writeLine("beta two")
+    await sleep(30)
+    // 로그가 화면을 넘어 오른쪽 스크롤바(│/█)가 그려진 상태를 확인한다.
+    const rows = open.frame().split("\n")
+    expect(rows.some((row) => row.endsWith("│") || row.endsWith("█"))).toBe(true)
+
+    // 두 줄을 가로질러 선택하고 복사한다.
+    open.send("\x1b[<0;1;2M")
+    open.send("\x1b[<32;6;3M")
+    open.send("\x1b[<0;6;3m")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).not.toContain("│")
+    expect(copied[0]).not.toContain("█")
+  })
+
   test("답변 중 상태 변경 슬래시 명령은 입력을 유지하고 거부한다", async () => {
     open = harness({ width: 80, height: 24 })
     open.tui.setStatus({ activity: "busy", phase: "responding" })

@@ -3872,7 +3872,10 @@ function selectionText(selection: Selection, lines: string[]): string {
     const line = lines[row] ?? ""
     const from = row === start.row ? start.col : 0
     const to = row === end.row ? end.col + 1 : Number.MAX_SAFE_INTEGER
-    picked.push(sliceColumns(line, from, to).replace(/[ \t]+$/, ""))
+    // 로그가 화면을 넘으면 대화창 오른쪽 끝에 스크롤바(│/█) 한 칸이 붙는다.
+    // 이 선은 화면 장식이라 복사 텍스트에서 빼고, 뒤따르는 패딩 공백도 정리한다.
+    const text = sliceColumns(line, from, to).replace(/[│█]$/, "").replace(/[ \t]+$/, "")
+    picked.push(text)
   }
   return picked.join("\n").replace(/\n+$/, "")
 }

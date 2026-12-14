@@ -226,7 +226,7 @@ OpenCode뿐 아니라 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/dee
 | 프롬프트 stash | 있음 | Ctrl+S/P/O, JSONL 50개 | 부분~동등 | — |
 | 프롬프트 단축키 | 별도 비교 없음 | `tui.json`의 `promptShortcuts`에서 키와 문장을 연결한다. 현재 커서에 넣고 Enter 전에 편집할 수 있다. [설정 예시](../README.md) | 검증 완료 | 기본 키는 지정하지 않는다 |
 | 이미지 첨부 | 붙여넣기/파일 | `/image`, Ctrl+V, 이미지 경로 붙여넣기/드래그 — `C:\...`·`\\wsl$\...`·`file:///C:/...` 같은 경로를 `/mnt/c/...`·리눅스 경로로 바꿔 자동 첨부한다. cwd 밖 절대 경로도 사용자가 고른 이미지면 허용한다. 첨부하면 세션 알림(`이미지 첨부: … · 대기 N/4`)과 TUI 로그(`[이미지 첨부] … · 대기 N`)에 대기 수를 보여 주고, 입력 힌트 꼬리에 `대기 N`을 함께 표시한다. 모델 요청에는 최신 64장까지 전송한다. [요청 계약](./EQUIVALENCE.md#모델-요청-이미지-한도) | 부분 | 클립보드/포맷 세부 차이 |
-| 마우스/선택/복사 | 있음 | SGR 드래그 선택, 네이티브 클립보드(pbcopy/clip.exe/wl-copy/xclip/xsel) 우선·OSC 52는 지원 터미널에서만 폴백, WSL clip.exe는 UTF-16LE, 복사 뒤 선택 유지로 해제 시 깜빡임 없음. 선택을 남긴 채 대화 로그 위 휠을 굴려도 선택을 지우지 않고 스크롤한다 | 동등 이상 | — |
+| 마우스/선택/복사 | 있음 | SGR 드래그 선택, 네이티브 클립보드(pbcopy/clip.exe/wl-copy/xclip/xsel) 우선·OSC 52는 지원 터미널에서만 폴백, WSL clip.exe는 UTF-16LE, 복사 뒤 선택 유지로 해제 시 깜빡임 없음. 선택을 남긴 채 대화 로그 위 휠을 굴려도 선택을 지우지 않고 스크롤한다. 로그가 화면을 넘어 생기는 오른쪽 스크롤바(`│`/`█`)는 복사 텍스트에서 제외한다 | 동등 이상 | — |
 | thinking 표시 | 추론·답변 스트리밍 | 로컬 TUI에서 응답 본문을 도착 즉시 그린다. 추론은 추론 중 표시로 구분하며 펼침 모드에서 스트리밍 본문을 표시하고 완료 후 작업 요약을 접고 펼칠 수 있다 | 부분~동등 | 원격 attach는 단계와 저장된 메시지를 받고 답변 텍스트 델타는 받지 않는다 |
 | 메시지 뷰어/타임라인/복사 | 대화상자·메시지 액션 | `/view`, `/timeline`, `/copy [last\|all]` — 마지막 assistant 메시지나 전체 마크다운 트랜스크립트를 클립보드로 복사하고 `messages_copy`/`session_copy` 키바인드(기본 `none`)를 지원한다. `/fork [메시지 번호]`는 그 지점까지의 이력을 새 세션으로 복제하고, `/revert`는 사용자 턴 목록에서 고른 턴까지만 남긴다(`next/tui.ts`, `next/session.ts`, 테스트) | 부분~동등 | revert는 TUI/REPL 명령만 지원 |
 | 원격 attach TUI | 전체 TUI | 원격 어댑터 TUI. `/compact`, 이미지, `/undo`/ `/redo`, 승인 대화상자를 지원한다. SSE로 단계·시작 시각을 받아 입력 정보와 대화 진행 줄을 갱신한다 | 부분~동등 | 원격 답변 델타, 답변별 소요 시간 분해, 일부 세션 대화상자 및 카탈로그 메타데이터는 미지원 |
@@ -409,6 +409,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-14 | fix/chat-selection-scroll | 대화창 텍스트를 선택해 복사할 때 오른쪽 끝에 붙는 스크롤바 선(`│`/`█`)이 함께 복사되던 문제를 고친다. 원인: 로그가 화면을 넘으면 각 줄 끝에 스크롤바 한 칸이 붙고, `selectionText`가 화면 줄을 그대로 잘라 복사했다. 복사 시 각 줄의 끝 스크롤바(`│`/`█`)를 떼고 뒤따르는 패딩 공백을 정리한다(`next/tui.ts`, `next/tui.test.ts`) | `bun test next/tui.test.ts` 162 pass / 2 fail(작업 경로 길이로 상태줄이 잘리는 환경성 실패, `croakcode` 이름 디렉터리에서는 통과), `bun run build:next` 통과 |
 | 2026-12-14 | fix/chat-selection-scroll | 대화창 텍스트를 선택한 뒤 휠로 스크롤할 때 스크롤이 먹지 않고 선택만 사라지던 문제를 고친다. 원인: 마우스 휠 처리(`handleMouse`)가 로그 스크롤 전에 `state.selection = null`로 선택을 지웠다. 휠 이벤트에서 선택을 지우지 않고 로그를 스크롤하도록 바꾼다. 함께 사이드바 단축키를 Ctrl+B에서 Tab으로 바꾸고(자동완성 메뉴가 없을 때만 토글), 사이드바 배경을 어두운 중립색(`barBg 236`)으로, 회색 글자는 `DIM`을 빼고 밝은 `barText(252)`로 그려 잘 읽히게 한다(`next/tui.ts`, `next/tui-config.ts`, `next/tui.test.ts`, `next/e2e-tui.py`) | `bun test next/tui.test.ts`·`tui-config.test.ts`·`tui-plugins.test.ts` 197 pass / 0 fail(`croakcode` 이름 디렉터리에서 실행; 작업 경로가 길면 P0 상태줄 테스트 2건이 경로 때문에 실패하는 환경성 차이), `bun run build:next` 통과 |
 | 2026-12-14 | `0e872f4` + `42cd759` | 로그인 전파와 맥락 복구 병합. 장기 턴은 live-context.ts, 합성 이력은 live-context-history.ts로 분리 | bun run test:next 1015건 통과, 평가기 두 개 빌드 성공 |
 | 2026-12-12 | f710036 기반 작업본 | scripts/next-repeat-eval/independent-review.ts·cli-worker.py·live-cli.ts 읽기 전용 검토와 사전/사후 채점 | [실모델 검토 10회](./EQUIVALENCE.md#독립-검토-전후-비교). 검토 thinking off 종합 1/5, on 3/5이나 후자는 전부 판정 불가. 기본 비활성 |
