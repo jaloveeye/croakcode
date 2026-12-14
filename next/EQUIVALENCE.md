@@ -1406,3 +1406,5 @@ bun test ./scripts/next-repeat-eval/{first-action,shell-history,request-profile}
 
 - [단위 검사](./tui.test.ts)에서 양방향 이동과 정지, 여러 화면을 넘는 복사, 새 응답이 들어오는 상황, 버튼 해제 및 리사이즈를 확인했다. Next 1,049건 통과.
 - [Linux PTY 검사](./e2e-tui.py)에서 90개 파일을 나열한 대화 화면으로 SGR 마우스 입력을 보내 위쪽 경계 연속 이동, 누른 채 휠 3줄 이동, OSC 52 복사 데이터에서 20줄 이상 연속 번호를 확인했다. 47건 통과. 실제 Windows Terminal의 마우스 이벤트 전달과 OS 클립보드 사용은 별도 확인이 필요하다.
+
+WSL의 `croakcode`를 `0.7.19-dev.aff612b4881c`로 갱신했다. 설치용 빌드도 PTY 47건 통과 후 교체했고 SHA-256 `4dd8680c46e19f3eaca7a5af98048091d2961d0fcb55b5d0424e7157cbd46c78`, 버전과 도움말을 확인했다. 직전 설치본은 `~/.local/share/croakcode/croakcode.bak-wsl-20261214-135911`에 백업했다.
