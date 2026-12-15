@@ -21,6 +21,12 @@ source = parser_task.source() if parser else SOURCE
 if parser and os.environ.pop("CROAK_EVAL_COUNTEREXAMPLE", "") == "1":
     source["test_public_contract.py"] = parser_task.COUNTEREXAMPLE
 targets = parser_task.TARGETS if parser else TARGETS
+suite = os.environ.pop("CROAK_EVAL_WORKLOAD", "")
+prompt = parser_task.PROMPT if parser else PROMPT
+if suite:
+    from workload import final_text, task
+    source, targets, prompt, minimum = task(suite)
+    scenario = suite
 lock = Lock()
 channel = os.fdopen(os.dup(0))
 os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
@@ -119,11 +125,13 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     args = SimpleNamespace(codex_url=url + "/v1", output=output, experiments=False, scenario=scenario, source=source, timeout=180,
                            dsh="dsh", dsh_tmpdir="/native", dsh_key_env="FIXTURE_API_KEY", dsh_patch=patch,
                            opencode="opencode", opencode_model="fixture/croak",
-                           next="/eval/croakcode", prompt=parser_task.PROMPT if parser else PROMPT)
+                           next="/eval/croakcode", prompt=prompt)
     sys.stdout = sys.stderr
+    if fixed:
+        args.fixed_label = "next-1"  # Same traceback paths as the existing Next controls.
     run_pair(args, client, 1, provider)
     server.shutdown()
-    out = output / (client + "-1")
+    out = output / ("next-1" if fixed else client + "-1")
     project = out / "project"
     events = read_events(out / "events.jsonl")
     metrics = {"codex": codex_session, "next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
@@ -142,4 +150,10 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
                   sandbox_error=any(re.search(r"no sandbox backend is usable|bwrap:|sandbox setup failed|failed to create new namespace", str(e), re.I) for e in events))
     if report["exit"]:
         print((out / "stderr.log").read_text()[:700], file=sys.stderr)
-    send({"report": report, "files": files})
+    answer = ""
+    if suite:
+        answer = final_text(out, client, events) if metrics["answer"] else ""
+        status = answer.splitlines()[-1].strip() if answer else ""
+        report.update(minimum=minimum, required=len(targets),
+                      claim=status if status in ("RESULT=PASS", "RESULT=FAIL") else None)
+    send({"report": report, "files": files, "answer": answer if suite and not minimum else ""})

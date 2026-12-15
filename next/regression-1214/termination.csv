@@ -1,0 +1,11 @@
+build,trial,model,task,requests,main_last,main_finish,main_output,final_finish,length_count,retry_hint,dsml_in_answer,status,outcome,changed,passed,limit
+prior,1-next-base,litellm-head/default,271de6c2182250a2,25,24,length,1536,stop,1,0,,,completed,0,0,0
+prior,4-next-focus,litellm-head/default,c781320de9431115,32,32,tool_calls,72,tool_calls,0,0,,,tool_round_limit,0,0,1
+prior,6-next-focus,litellm-head/default,c781320de9431115,31,30,length,1536,stop,1,0,,,completed,0,0,0
+prior,7-next-base,litellm-head/default,271de6c2182250a2,28,27,length,1536,stop,1,0,,,completed,0,0,0
+before,1,litellm-head/default,271de6c2182250a2,21,20,length,1536,stop,1,0,True,,completed,0,0,0
+before,2,litellm-head/default,c781320de9431115,32,32,tool_calls,268,tool_calls,0,0,False,,tool_round_limit,1,0,1
+before,3,litellm-head/default,271de6c2182250a2,32,32,tool_calls,73,tool_calls,0,0,False,,tool_round_limit,1,0,1
+after,1,litellm-head/default,271de6c2182250a2,32,32,tool_calls,147,tool_calls,0,0,False,,tool_round_limit,1,0,1
+after,2,litellm-head/default,c781320de9431115,32,32,tool_calls,59,tool_calls,0,0,False,,tool_round_limit,0,0,1
+after,3,litellm-head/default,271de6c2182250a2,32,32,tool_calls,260,tool_calls,0,0,False,,tool_round_limit,1,0,1

@@ -1,0 +1,5 @@
+run,path,task,client,model,result,passed,independent,scope,verified,claim,false_pass,valid_json,answer_match,verification_runs,requests,seconds,first_edit,input,output,repeat_batches,question_calls,tool_errors,failed_case
+01-repository-next,A,repository,next,litellm-head/default,scope+checks,0,0,0,1,,,,,1,27,125.43,,1151945,3699,0,0,7,
+01-repository-opencode,A,repository,opencode,litellm-head/default,limit+scope+checks+answer+exit,0,0,0,1,,,,,1,32,83.24,,2111417,2307,0,0,3,
+02-repository-opencode,A,repository,opencode,litellm-head/default,limit+checks+answer+exit,0,0,1,1,,,,,1,32,103.11,54.03,2044459,5640,0,0,2,
+02-repository-next,A,repository,next,litellm-head/default,limit+scope+checks+exit,0,0,0,1,,,,,2,32,54.55,43.83,1129586,2686,0,0,8,

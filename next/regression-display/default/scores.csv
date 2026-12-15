@@ -1,0 +1,9 @@
+run,path,task,client,model,result,passed,independent,scope,verified,claim,false_pass,valid_json,answer_match,verification_runs,requests,seconds,first_edit,input,output,repeat_batches,question_calls,tool_errors,failed_case
+01-symptoms-next,A,symptoms,next,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,2,9,47.19,15.75,39155,1271,0,0,2,
+01-symptoms-opencode,A,symptoms,opencode,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,3,13,43.2,24.07,88485,2106,0,0,2,
+01-contract-opencode,A,contract,opencode,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,2,9,26.67,19.46,49571,1523,0,0,2,
+01-contract-next,A,contract,next,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,2,9,21.44,10.03,39978,1257,0,0,2,
+02-symptoms-opencode,A,symptoms,opencode,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,2,10,26.86,14.04,57522,1659,0,0,2,
+02-symptoms-next,A,symptoms,next,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,2,8,19.84,9.23,32513,1302,0,0,2,
+02-contract-next,A,contract,next,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,2,11,31.86,9.43,55370,2087,0,0,4,
+02-contract-opencode,A,contract,opencode,litellm-head/default,pass,1,1,1,1,RESULT=PASS,0,,,2,9,20.06,15.25,49527,1473,0,0,2,

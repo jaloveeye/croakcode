@@ -1452,3 +1452,55 @@ done
 ```
 
 [집계](./HARNESS-SELECTION.md#실패-로그-정리와-읽기-안내). 첫 블록의 조건별 경로 편중을 두 번째 블록에서 반대로 배정했다. 시간대 효과는 남는다. 초기 이력 해시는 16회 모두 6089c0bf5878cc7e, 정리한 첫 실패 로그는 8회 모두 c0e9e1eee38f2e91이었다. 두 개입을 합친 4회 모두 profiles[3:25]에서 glob+grep/읽기 인자와 결과가 11주기 동일했다. 결과 해시는 각각 7737779c6276140c, cb6ba6de16c2c2ac, 49c9a4e222363023이다. 계측 테스트 11건과 parser-self.py 통과. 기존 경로명 CSV 재집계도 일치했다.
+
+## 복합 조회 11주기 재생
+
+[첫 블록](./interventions-20261214.csv)과 [경로 교환 블록](./mirror-20261214.csv)의 both 네 건에서 처음 24개 배치가 모두 repo_overview+shell, read 세 건, 이후 glob+grep과 read 교대 11주기였다. [chat.test.ts](./chat.test.ts)의 복합 조회 테스트는 같은 도구 순서에 합성 인자와 고정 결과, 실패한 최초 셸, 편집 가능 도구 목록과 32라운드를 사용한다. 실제 모델을 호출하지 않고 마지막에 종료 응답을 공급했다.
+
+도구 결과 38개, 일반 탐색 안내는 요청 6에 한 번, 반복 탐색 안내는 0회였다. 첫 배치에 셸이 있어 탐색 연속 횟수는 두 번째 배치부터 누적된다. 단계 안내를 끈 조건에서 편집 전 셸 실패가 진단 단계로 전환시키지 않는다. [네 하네스 비교](./HARNESS-SELECTION.md#네-하네스의-반복-판단과-실제-평가-경로). 2026-12-14 저장소 루트에서 `bun test ./next/chat.test.ts` 70건, 단언 343개 통과. 과거 요청 전문이나 타 제품의 실제 반응은 재현하지 않았다.
+
+## 전체 경로를 맞춘 교차 실행
+
+2026-12-14 · [집계](./HARNESS-SELECTION.md#같은-하네스-재실행과-하네스-교체). [기존 공급자와 이미지 설정](#압축-후-사용자-요청-보존) 바로 위의 환경 변수 3개를 사용했다. Next 4ebd7c5 빌드와 설치 OpenCode의 SHA-256 앞 16자는 364f871eed3d083f와 0b4d2d56cc1b2b09였다. 이전 0c03c23 바이너리와 합산하지 않는다.
+
+```bash
+E=scripts/next-repeat-eval
+D=$(mktemp -d)
+bun build --compile next/cli.ts --outfile "$D/next"
+python3 -B "$E/path-compare.py" "$D/next" "$D/trials" --paired
+python3 -B "$E/path-summary.py" "$D/trials" --paired > "$D/paired.csv"
+```
+
+두 클라이언트에 /tmp/{tmpalfaabcd,tmpbetaabcd}/next-1/project 경로를 사용했다. litellm-head/default, thinking off 요청, 출력 1,536토큰, 모델 요청 32회, 180초, 매회 새 격리 환경. 재실행 짝은 1–8, 2–7, 3–6, 4–5이고 교체 짝은 1–2, 3–4, 5–6, 7–8이다. 도구 순서는 후속 요청 이력에서 복원한 제안이며 실행 성공을 뜻하지 않는다. 프로필 수와 사용량 보고가 모두 요청 수와 일치했다. 시간 초과와 격리 오류는 없었다. DSH와 Codex는 이 표본에 포함하지 않았다. parser-self.py 및 chat, shell-history, first-action, request-profile 테스트 81건 통과.
+
+## 작업 완수 평가 v1
+
+2026-12-15 · [판정 규칙과 재현](./BENCHMARK.md) · [36건](./benchmark-v1/scores.csv). 4ebd7c5의 Next CLI와 설치 OpenCode를 Docker의 네트워크 차단 작업 공간에서 비교했다. 작업물은 별도 오프라인 컨테이너에서 실행했고 과제별 답변과 검사 코드를 모델 입력에 추가하지 않았다. 실행기와 이미지, 두 바이너리 해시는 [매니페스트](./benchmark-v1/manifest.json)에 보관했다.
+
+정식 실행 전 18건은 JSON 형식 구분과 체인 위임 검사 보완 이전 자료여서 제외했다. 정식 자료의 평가기 파일 해시를 다시 확인하고 로컬 개별 보고서에서 CSV를 재생성해 바이트 단위 일치를 확인했다. Python workload_test.py 6건, compare_test.py 2건, judge-self.py, parser-self.py, results-self.py 및 Bun chat·shell-history·first-action·request-profile·independent-review 83건을 통과했다. 누락·중복·다른 경로 거부와 가상 회귀 검출을 확인했다. 제품의 기능 등급은 유지한다.
+
+## TUI 회귀 발췌 평가
+
+2026-12-15 · [대조 조건과 결과](./BENCHMARK.md#실제-회귀-사례-01--답변-표-구분선과-한글-선택). 격리한 독립 검사에서 9aac9c9는 공개·비공개 모두 실패하고 616ac18은 모두 통과했다. [기본 매니페스트](./regression-display/default/manifest.json)와 [조회 허용 매니페스트](./regression-display/overview/manifest.json)의 Next는 4ebd7c5 빌드다. litellm-head/default, 추론 off 요청, 모델 요청 32회, 응답당 1,536토큰, 경로 A에서 16회 통과했다. 한 증상의 부분 재현이다. 제품 동작과 동등성 등급은 유지한다.
+
+## 실제 모듈 탐색과 회귀 테스트 작성
+
+2026-12-15 · [실험 조건과 판정](./BENCHMARK.md#모델-교체와-실제-모듈-탐색). 4ebd7c5 Next와 설치 OpenCode에서 사용자 보고 1214로 발췌 재실행 8회와 모듈 탐색 4회를 진행했다. [발췌 기록](./regression-1214/display/steps.csv)과 [탐색 기록](./regression-1214/repository/steps.csv)을 분리했다. 격리 대조에서 기존 소스와 기존 테스트 조합은 독립 검사 실패, 수정 소스만 적용하면 회귀 테스트 누락으로 실패, 소스와 테스트를 모두 수정하면 통과했다. 제품 코드는 유지했다.
+
+## 대형 파일 탐색 계측
+
+2026-12-15 · 4ebd7c5 Next, 실제 모듈 과제 4회. [관찰 결과와 한계](./BENCHMARK.md#next의-첫-편집-전-탐색-범위). [실행기](../scripts/next-regression/explore.py)가 임시 평가기에만 관찰기를 붙인다. range-profile.test.ts 2건과 range_test.py 1건에서 응답 순서, 검색 오류, 파일 구간과 중복 집계, 편집 경계를 검증했다. 제품 코드는 유지했다.
+
+## 증상별 안내 교차 실행
+
+2026-12-15 · 4ebd7c5 Next와 OpenCode에 같은 실제 모듈 과제와 rg를 제공했다. [교차 비교와 외부 관찰](./BENCHMARK.md#증상별-수정-안내와-비교군의-실행-가능성). 각 하네스의 사용자 본문 조건별 해시, 시스템·도구 해시, 별칭과 실행 순서를 확인했다. 8건 모두 독립 검사 실패다. DSH 한도 종료와 Codex HTTP 404는 별도 기록했다. 제품 동작은 유지한다.
+
+## 출력 잘림 판정과 제한된 재시도
+
+2026-12-15 · [chat.ts](./chat.ts)의 chatTurn은 도구 호출 없이 length로 끝난 부분 답변을 보존하고 미완료를 명시한다. 일반 종료 상태는 error, 라운드 한도 종료는 기존 tool_round_limit을 유지한다. 도구가 제공된 일반 턴에서 잘린 본문에 DSML calls와 invoke 시작이 연이어 있으면 턴당 한 번만 정식 도구 형식을 재요청한다. 본문 인자를 재전송하거나 실행하지 않는다. stop으로 끝나는 예시는 그대로 남긴다. [테스트](./chat.test.ts)에서 재요청 성공·반복 잘림·일반 부분 답변·예시·도구 없는 요청을 포함해 75건 통과했다. [실제 과제 재측정](./BENCHMARK.md#작업-응답-잘림과-종료-판정)은 수정 전후 0/3씩이다.
+
+초기 전체 검사는 소켓 권한 제한과 MCP·탭 제목 검사 실패가 있었다. 소켓이 가능한 환경에서 전용 임시 경로와 TERM=xterm-256color를 지정해 bun run test:next를 다시 실행한 결과 48개 파일 1,059건 통과, 실패 0건이다.
+
+## 응답 한도별 실측
+
+2026-12-15 · [1,536·4,096 교차 8회](./BENCHMARK.md#응답당-출력-한도-교차-비교). 수정된 Next와 OpenCode에서 동일 과제 각각 4회, 요청 256건의 한도·온도·추론 요청과 첫 작업 입력 해시를 확인했다. 독립 검사 통과와 작업 응답 잘림 모두 0회다. 제품 설정은 유지했다.

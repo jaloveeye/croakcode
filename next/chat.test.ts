@@ -1255,3 +1255,58 @@ test.each([
   expect(!!audit).toBe(steps.includes("edit"))
   expect(JSON.stringify(audit ?? {})).not.toContain("private-path")
 })
+
+test("복합 조회 11주기 재생 시 일반 탐색 안내와 반복 탐색 안내를 구분한다", async () => {
+  // d74b409의 both 네 건에서 첫 편집 전까지 공통인 호출 순서. 인자와 결과는 합성한다.
+  const batches = [["repo_overview", "shell"], ["read", "read", "read"],
+    ...Array.from({ length: 11 }, () => [["glob", "grep"], ["read"]]).flat()]
+  const notices: number[] = []
+  const repeats: number[] = []
+  let posted = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const batch = batches[posted++]
+      const request = JSON.stringify(raw)
+      if (request.includes("[croakcode 탐색 안내]")) notices.push(posted)
+      if (request.includes("[croakcode 반복 탐색 안내]")) repeats.push(posted)
+      return batch ? batchResponse(batch) : sseResponse([{ content: "done", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
+    ["repo_overview", "shell", "read", "glob", "grep", "edit"].map(name => ({ type: "function", function: { name } })),
+    async call => call.function.name === "shell" ? "exit=1\nfailed" : "same", 32)
+  expect(notices).toEqual([6])
+  expect(repeats).toEqual([])
+  expect(turn.messages.filter(m => m.role === "tool")).toHaveLength(38)
+})
+
+const truncatedMarkup = '작업 중\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="write">\nprivate-fragment'
+
+test.each(["retry", "repeat", "prose", "example", "disabled"])("본문에 잘린 호출이 있어도 직접 실행하지 않는다 %s", async mode => {
+  const requests: string[] = []
+  const executed: string[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      requests.push(JSON.stringify(raw))
+      if (mode === "retry" && requests.length === 2) return batchResponse(["read"])
+      if (mode === "retry" && requests.length === 3) return sseResponse([{ content: "done", finish: "stop" }])
+      return sseResponse([{ content: mode === "prose" ? "부분 답변" : truncatedMarkup,
+        finish: mode === "example" ? "stop" : "length" }])
+    },
+  }
+  const result = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "check" }],
+    mode === "disabled" ? [] : [{ type: "function", function: { name: "read" } }],
+    async call => { executed.push(call.function.name); return "file" }, 8)
+  expect(executed).toEqual(mode === "retry" ? ["read"] : [])
+  expect(requests.length).toBe(mode === "retry" ? 3 : mode === "repeat" ? 2 : 1)
+  if (requests.length > 1) {
+    expect(requests[1]).toContain("[croakcode 도구 호출 안내]")
+    expect(requests[1]).not.toContain("private-fragment")
+  }
+  const complete = mode === "retry" || mode === "example"
+  expect(result.outcome).toBe(complete ? "completed" : "error")
+  expect(result.text.includes("[미완료]")).toBe(!complete)
+  if (mode === "prose") expect(result.text).toContain("부분 답변")
+})

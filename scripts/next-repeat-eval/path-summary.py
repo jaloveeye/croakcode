@@ -82,6 +82,48 @@ def summarize(directory, names=False, interventions=False, mirror=False):
                            ("initial","shell","normalized","fourth","tools","argument_hashes")}, file=sys.stderr)
 
 
+def paired_summary(directory):
+    rows = []
+    for path in sorted(directory.glob("[0-9][0-9].json")):
+        data = json.loads(path.read_text())
+        report = data["report"]
+        profiles = data["profiles"]
+        item = row(path, True)
+        # A title request can precede the first tool-bearing request.
+        main = next(i for i, p in enumerate(profiles) if p["tools"])
+        first = profiles[main]
+        if (not item["fixed"] or data["thinking"] != "off" or data["maxTokens"] != 1536
+                or data["requestLimit"] != 32 or data.get("intervention") or report["sandbox_error"]):
+            raise ValueError(f"Unexpected configuration for {path.name}")
+        for field in ("fourth", "first_result_input", "first_tools_hash", "options_hash", "initial",
+                      "shell", "normalized"):
+            del item[field]
+        item.update(client=report["kind"], main_request=main + 1, system=first["system"],
+                    task=first["task"], schema=first["schema"], options=first["options"],
+                    exposed=len(first["tools"]), main_input=data["timings"][main]["input"],
+                    tests=int(bool((data["judge"] or {}).get("tests"))), limit=int(data["limitReached"]),
+                    timeout=int(report["timeout"]), first_results="")
+        # Proposed replacement text only. This does not establish that an edit persisted.
+        item["judge_caller_count"] = int(any(
+            a.get("file") == "judge.py" and a.get("caller") and a.get("count")
+            for profile in profiles for a in profile["actions"]))
+        first_batch = next((p for p in profiles if p["actions"]), None)
+        if first_batch:
+            item["first_results"] = "+".join(r["key"] for r in first_batch["results"])
+        rows.append(item)
+    expected = [(i, v, "opencode" if i in (1, 4, 5, 8) else "next")
+                for i, v in enumerate("AABBBBAA", 1)]
+    if [(r["trial"], r["variant"], r["client"]) for r in rows] != expected or len({r["model"] for r in rows}) != 1:
+        raise ValueError("Expected eight matched path trials on one model")
+    for label, pairs in (("rerun", [(0, 7), (1, 6), (2, 5), (3, 4)]),
+                         ("swap", [(0, 1), (2, 3), (4, 5), (6, 7)])):
+        for key in ("passed", "independent", "tools", "argument_hashes"):
+            print(label, key, sum(rows[i][key] != rows[j][key] for i, j in pairs), "/4", file=sys.stderr)
+    writer = csv.DictWriter(sys.stdout, fieldnames=rows[0], lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -89,5 +131,9 @@ if __name__ == "__main__":
     group.add_argument("--interventions", action="store_true")
     group.add_argument("--names", action="store_true", help="summarize the three fixed names")
     group.add_argument("--mirror", action="store_true", help="swap paths for the second intervention block")
+    group.add_argument("--paired", action="store_true")
     args = parser.parse_args()
+    if args.paired:
+        paired_summary(args.directory)
+        sys.exit(0)
     summarize(args.directory, args.names, args.interventions or args.mirror, args.mirror)

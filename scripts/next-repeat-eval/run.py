@@ -114,7 +114,7 @@ console.log(JSON.stringify([model, JSON.stringify({provider:{[id]:p}, enabled_pr
 
 def run_pair(args, kind, number, provider, experiment=None):
     label = f"{kind}-{experiment}-{number}" if args.experiments else f"{kind}-{number}"
-    out = args.output / label
+    out = args.output / (getattr(args, "fixed_label", None) or label)
     project = out / "project"
     project.mkdir(parents=True)
     source = getattr(args, "source", SOURCE)

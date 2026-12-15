@@ -159,7 +159,7 @@ export type ChatTraceEvent =
       type: "model_error"
       round: number
       attempt: number
-      reason: "permit_repair" | "retry" | "empty_retry" | "context_overflow_retry" | "context_overflow" | "context_summary_retry"
+      reason: "permit_repair" | "truncated_tool_retry" | "retry" | "empty_retry" | "context_overflow_retry" | "context_overflow" | "context_summary_retry"
         | "cancelled" | "timeout" | "login_required" | "error"
       httpStatus?: number
     }
@@ -871,6 +871,7 @@ export async function chatTurn(
   let reasoningText = ""
   let repairedTool: string | undefined
   let emptyRetried = false
+  let retriedTruncatedTool = false
   const lengthRecovery: { state: "none" | "waiting" | "ready" | "spent" } = { state: "none" }
   const promptOverrides = new Map<Message, Message>()
   const largeReads = new Map<string, Message[]>()
@@ -1233,6 +1234,19 @@ export async function chatTurn(
               }
             : undefined,
         })
+        // A truncated DSML fragment in prose is never executable. Retry through
+        // the normal structured tool path once per turn, without replaying arguments.
+        if (!finalizing && !retriedTruncatedTool && tools.length && !result.calls.length &&
+            result.finishReason === "length" &&
+            /<｜DSML｜\s*calls>\s*<｜DSML｜\s*invoke\s+name=/.test(result.text)) {
+          throwIfAborted(signal)
+          retriedTruncatedTool = true
+          const hint = "[croakcode 도구 호출 안내] 직전 응답은 출력 한도로 잘렸고 본문에 적은 도구 호출은 실행되지 않았다. 본문에 호출 문법을 쓰지 말고 제공된 도구 호출 형식으로 작은 작업 한 건만 요청한다."
+          requestInstruction = requestInstruction ? requestInstruction + "\n\n" + hint : hint
+          onPreview?.({ text: "", reasoning: "" })
+          trace({ type: "model_error", round: round + 1, attempt, reason: "truncated_tool_retry" })
+          continue
+        }
         const retryAfterProgress = result.finishReason === "length" && deadline !== undefined &&
           lengthRecovery.state === "ready"
         if (!finalizing && (!emptyRetried || retryAfterProgress) && result.calls.length === 0 && !result.text.trim()) {
@@ -1368,6 +1382,8 @@ export async function chatTurn(
     let text = finalizing && !result.text.trim()
       ? summaryUnavailable
       : finalAtLimit ? `${limitNotice}\n\n${result.text}` : result.text
+    const truncated = !result.calls.length && result.finishReason === "length"
+    if (truncated && result.text.trim()) text += "\n\n[미완료] 출력 한도에 도달해 답변이 중간에 끊겼습니다."
     if (discoveryTurn && !result.calls.length) {
       const counts = audit()
       if (counts) trace({ type: "verification", round: round + 1, ...counts })
@@ -1384,7 +1400,7 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) {
-      const outcome = limitReached ? "tool_round_limit" : result.text.trim() ? "completed" : "error"
+      const outcome = limitReached ? "tool_round_limit" : !truncated && result.text.trim() ? "completed" : "error"
       return { text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool, outcome }
     }
     const calls = remainingCalls === undefined ? result.calls : result.calls.slice(0, remainingCalls)

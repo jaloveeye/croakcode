@@ -14,6 +14,8 @@ import { createHash } from "node:crypto"
 import { canonicalJson } from "../../next/gate"
 
 const parser = Bun.argv.includes("--parser")
+const suite = process.env.CROAK_EVAL_WORKLOAD
+if (suite && (parser || !/^[a-z-]+$/.test(suite))) throw new Error("Invalid workload")
 const counterexample = process.env.CROAK_EVAL_COUNTEREXAMPLE === "1"
 if (counterexample && !parser) throw new Error("Public counterexample requires --parser")
 const maxTokens = Number(process.env.CROAK_EVAL_MAX_TOKENS ?? 1536)
@@ -68,12 +70,12 @@ function recordUsage(data: string) {
 const permits: string[] = []
 const allowed = ["read", "edit", "write", "apply_patch", "glob", "grep", "shell"]
 const denied: string[] = []
-const fixedPath = parser && client === "next" ? process.env.CROAK_EVAL_FIXED_PATH || "0" : "0"
+const fixedPath = (parser || suite) && ["next", "opencode"].includes(client) ? process.env.CROAK_EVAL_FIXED_PATH || "0" : "0"
 if (!["0", "1", "A", "B", "C"].includes(fixedPath)) throw new Error("Unknown evaluation path")
 const filterTools = parser && client === "next" && process.env.CROAK_EVAL_FILTER_TOOLS === "1"
 const intervention = parser && client === "next" ? process.env.CROAK_EVAL_INTERVENTION : undefined
 let applied = 0
-const profiles = parser && ["next", "opencode"].includes(client) && process.env.CROAK_EVAL_PROFILE === "1"
+const profiles = (suite || (parser && process.env.CROAK_EVAL_PROFILE === "1")) && ["next", "opencode"].includes(client)
   ? [] as ReturnType<typeof requestProfile>[] : undefined
 const gate = liveGate(allowed, () => requests++, maxTokens, profiles ? payload => profiles.push(requestProfile(payload)) : undefined)
 const requirementReview = client === "next" && process.env.CROAKCODE_REQUIREMENT_REVIEW === "1"
@@ -109,13 +111,14 @@ let audit: { reasoning: boolean; verdict: Verdict; ms: number; input: number; ou
 const child = spawn("docker", [
   "run", "--rm", "-i", "--network", "none", "--read-only", "--user", "node",
   "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+  ...(suite ? ["-e", "CROAK_EVAL_WORKLOAD=" + suite] : []),
   ...(fixedPath !== "0" ? ["-e", `CROAK_EVAL_FIXED_PATH=${fixedPath}`] : []),
   ...(counterexample ? ["-e", "CROAK_EVAL_COUNTEREXAMPLE=1"] : []),
   ...(independent ? ["-e", "CROAK_EVAL_INDEPENDENT_REVIEW=1"] : []),
   ...(requirementReview ? ["-e", "CROAKCODE_REQUIREMENT_REVIEW=1"] : []),
   ...(phaseHints ? ["-e", "CROAKCODE_PHASE_HINTS=1"] : []),
   "--pids-limit", "160", "--memory", "2g", "--cpus", "2",
-  ...["run.py", "judge.py", "summarize.py", "cli-worker.py", "parser_task.py"].flatMap(name =>
+  ...["workload.py", "run.py", "judge.py", "summarize.py", "cli-worker.py", "parser_task.py"].flatMap(name =>
     ["-v", import.meta.dir + "/" + name + ":/eval/" + name + ":ro"]),
   ...(client === "next" ? ["-v", resolve(binary!) + ":/eval/croakcode:ro"] : []),
   ...(client === "codex" ? ["-v", resolve(codexBin!) + ":/usr/local/bin/codex:ro"] : []),
@@ -128,15 +131,22 @@ const exited = new Promise<number | null>(resolve => child.once("exit", resolve)
 let passed = false
 try {
   for await (const line of createInterface({ input: child.stdout })) {
-    const { report, files, route, body, snapshot } = JSON.parse(line)
+    const { report, files, answer, route, body, snapshot } = JSON.parse(line)
     if (report) {
       if (probe) break
       const beforeReview = original ? check(original.files, "parser") : undefined
-      const judge = Object.keys(files).length === (parser ? 3 : 4) ? check(files, parser ? "parser" : "judge") : null
+      const judge = suite ? (Object.keys(files).length === report.required
+        ? check({ name: suite, files, answer }, "workload") : null)
+        : Object.keys(files).length === (parser ? 3 : 4) ? check(files, parser ? "parser" : "judge") : null
+      const verified = suite ? (report.minimum === 0
+        ? !report.test_runs.length && !profiles?.some(p => p.actions.some(a => ["shell", "bash", "write", "edit", "apply_patch"].includes(a.tool)))
+        : report.test_runs.at(-1) >= report.minimum && (client !== "next" || permits.includes("shell"))
+          && (suite !== "parser" || (report.test_runs.length >= 2 && report.test_runs[0] === null)))
+        : (parser ? report.test_runs.at(-1) >= 5 : report.test_runs.some((n: number) => n >= 4)) && (client !== "next" || permits.includes("shell"))
       passed = !!(!limitReached && requests && report.exit === 0 && !report.timeout && report.answer && report.scope &&
         report.outcome === (client === "opencode" ? "stop" : "completed") &&
-        (parser ? report.test_runs.at(-1) >= 5 : report.test_runs.some((n: number) => n >= 4)) && judge?.passed && (client !== "next" || permits.includes("shell")))
-      console.log(JSON.stringify({ intervention, applied: intervention ? applied : undefined, filterTools: filterTools || undefined, profiles, selected, counterexample, maxTokens, thinking, budgetMs, independent, auditThinking, audit, beforeReview, phaseHints, requirementReview, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
+        verified && judge?.passed)
+      console.log(JSON.stringify({ verified, intervention, applied: intervention ? applied : undefined, filterTools: filterTools || undefined, profiles, selected, counterexample, maxTokens, thinking, budgetMs, independent, auditThinking, audit, beforeReview, phaseHints, requirementReview, requestLimit, limitReached, requests, usage, finishes, timings, permits, denied, croakagentSigner: !!signer, report, judge, passed }))
       break
     }
     const permit = route === "/v1/execution-permits"
