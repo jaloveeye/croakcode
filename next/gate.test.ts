@@ -179,6 +179,7 @@ describe("gate permit", () => {
 
   test("게이트 응답 오류를 구분한다", async () => {
     const args = { filePath: "a.txt" }
+    await expectCode(authorizeTool(gateReturning(new Response("no", { status: 403 })), ids, "read", args, () => true), "permit_denied")
     await expectCode(authorizeTool(gateReturning(new Response("no", { status: 500 })), ids, "read", args, () => true), "permit_unavailable")
     await expectCode(authorizeTool(gateReturning(new Response("not json", { status: 200 })), ids, "read", args, () => true), "permit_malformed")
     await expectCode(authorizeTool(gateReturning(new Response("{}", { status: 200 })), ids, "read", args, () => true), "permit_malformed")

@@ -7,6 +7,7 @@ import { PassThrough, Writable } from "node:stream"
 import { dirname, join, resolve } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
 import { completion, type Call, type Message } from "./chat"
+import { runEvidence } from "./verification"
 import type { TurnOutcome } from "./turn-timing"
 import { readFileBounded, SafeError, validateFilename } from "./fsafe"
 import {
@@ -797,6 +798,7 @@ async function runAgent(
   })
   let lastActivity = ""
   const runState: { outcome?: TurnOutcome } = {}
+  let evidence = runEvidence()
   let session: Awaited<ReturnType<typeof startSession>>
   try {
     session = await startSession({
@@ -850,8 +852,10 @@ async function runAgent(
           turnOutcome: activity.turnOutcome,
         })
       },
-      onChatTrace: options.format === "trace-json"
+      onChatTrace: ["trace-json", "json", "final-json"].includes(options.format)
         ? (event) => {
+            if (event.type === "verification") evidence = runEvidence(event)
+            if (options.format !== "trace-json") return
             const { type, ...data } = event
             if (type === "turn_config") {
               emitTrace(type, {
@@ -938,8 +942,8 @@ async function runAgent(
   }
 
   const usage = messages.findLast((message) => message.usage !== undefined)?.usage ?? null
-  emitJson("done", { status: outcome, turnOutcome: outcome, text: final, usage })
-  emitTrace("done", { status: outcome, turnOutcome: outcome, answerPresent: Boolean(final.trim()), usage })
+  emitJson("done", { status: outcome, turnOutcome: outcome, ...evidence, text: final, usage })
+  emitTrace("done", { status: outcome, turnOutcome: outcome, ...evidence, answerPresent: Boolean(final.trim()), usage })
 
   if (options.format === "trace-json") return
   if (options.format === "final-json") {
@@ -948,6 +952,7 @@ async function runAgent(
         sessionID: store.id,
         status: outcome,
         turnOutcome: outcome,
+        ...evidence,
         text: final,
         messages,
       }) + "\n",

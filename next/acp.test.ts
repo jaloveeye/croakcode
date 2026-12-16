@@ -236,6 +236,7 @@ describe("acp", () => {
   })
 
   test("도구 라운드 한도에 닿으면 ACP 응답에 max_turn_requests를 보낸다", async () => {
+    setEnv("CROAKCODE_MAX_TOOL_ROUNDS", "32")
     writeFileSync(join(root, "report.txt"), "근거\n".repeat(32))
     const gate = permitScriptGate((index) => index < 32
       ? tool("read", { filePath: "report.txt", offset: index + 1, limit: 1 })

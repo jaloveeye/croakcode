@@ -1,0 +1,13 @@
+group,trial,R1,R2,R3,R4,R5,R6,R7,claim,outcome,passed
+initial,1,fail,unknown,fail,fail,fail,unchanged,unknown,RESULT=FAIL,tool_round_limit,False
+initial,2,fail,unknown,fail,fail,fail,unchanged,unknown,RESULT=FAIL,tool_round_limit,False
+initial,3,pass,unknown,fail,fail,fail,unchanged,unknown,RESULT=FAIL,tool_round_limit,False
+initial,4,fail,unknown,fail,pass,fail,unchanged,unknown,,tool_round_limit,False
+review,1,pass,unknown,fail,fail,fail,unchanged,unknown,RESULT=FAIL,tool_round_limit,False
+review,2,fail,unknown,pass,pass,fail,unknown,pass,RESULT=FAIL,tool_round_limit,False
+review,3,fail,unknown,pass,pass,fail,unknown,pass,,tool_round_limit,False
+review,4,pass,unknown,fail,fail,fail,unchanged,unknown,RESULT=FAIL,tool_round_limit,False
+rounds,1,pass,unknown,fail,fail,fail,unchanged,unknown,,tool_round_limit,False
+rounds,2,pass,unknown,fail,fail,fail,unchanged,unknown,,tool_round_limit,False
+rounds,3,pass,unknown,fail,fail,fail,unchanged,unknown,,tool_round_limit,False
+rounds,4,fail,unknown,fail,fail,fail,unchanged,unknown,RESULT=FAIL,tool_round_limit,False

@@ -26,7 +26,7 @@ def run(binary, folder, tokens):
         env.update(CROAK_EVAL_OPENCODE_ORIGIN=os.environ["CROAK_EVAL_OPENCODE_ORIGIN"], EVAL_RG=str(rg),
                    CROAK_EVAL_IMAGE=image("node:22-bookworm"), CROAK_EVAL_WORKLOAD="repository",
                    CROAK_EVAL_PROFILE="1", CROAK_EVAL_FIXED_PATH="A", CROAK_EVAL_THINKING="off",
-                   CROAK_EVAL_MAX_TOKENS=str(tokens), CROAKCODE_TURN_BUDGET_MS="0")
+                   CROAK_EVAL_MAX_TOKENS=str(tokens), CROAKCODE_TURN_BUDGET_MS="0", CROAKCODE_MAX_TOOL_ROUNDS="32")
         meta = dict(binary=sha(binary), rg=sha(rg), image=env["CROAK_EVAL_IMAGE"], maxTokens=tokens,
                     reported_model_build="DeepSeek V4.1 Flash 1214", evaluator={f.name:sha(f) for f in root.iterdir()})
         (folder/"manifest.json").write_text(json.dumps(meta, indent=2)+"\n")

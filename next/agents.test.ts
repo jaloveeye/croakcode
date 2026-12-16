@@ -225,6 +225,11 @@ describe("custom agents", () => {
       JSON.stringify({ agent: { rounds: { description: "설정", maxToolRounds: 201 } } }),
     )
     expect(resolveAgent("rounds", root).maxToolRounds).toBe(4)
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { rounds: { description: "설정", maxToolRounds: 0 } } }),
+    )
+    expect(resolveAgent("rounds", root).maxToolRounds).toBe(0)
   })
 
   test("croakcode.json agent 정의도 역할로 읽고 파일 정의보다 우선한다", () => {

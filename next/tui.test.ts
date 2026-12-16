@@ -2992,6 +2992,25 @@ describe("tui P0 orientation", () => {
     expect(open.session.lines).toEqual([message + "\n둘째 줄\n셋째 줄"])
   })
 
+  test("응답 대기와 추론 수신을 구분하고 진행 중인 작업만 펼친다", async () => {
+    open = harness({ width: 100, height: 20,
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), display_thinking: "ctrl+t" } } })
+    open.tui.setStatus({ activity: "busy", phase: "requesting" })
+    await sleep(40)
+    expect(open.frame()).toContain("모델 응답을 기다리고 있습니다")
+    open.tui.setStatus({ phase: "reasoning" })
+    open.tui.setTurnPreview?.({ text: "", reasoning: "샘플본문" })
+    await sleep(40)
+    expect(open.frame()).toContain("추론 데이터 4자 수신")
+    expect(open.frame()).not.toContain("샘플본문")
+    open.send("\x14")
+    await sleep(45)
+    expect(open.frame()).toContain("샘플본문")
+    open.tui.setStatus({ activity: "idle" })
+    await sleep(40)
+    expect(open.frame()).not.toContain("샘플본문")
+  })
+
   test("스트리밍 응답을 한 번만 그린 뒤 확정 응답으로 바꾼다", async () => {
     open = harness({ width: 80, height: 20 })
     open.tui.setStatus({ activity: "busy", phase: "responding" })
@@ -3049,4 +3068,23 @@ describe("tui P0 orientation", () => {
     expect(open.frame()).not.toContain("/model")
     expect(open.session.aborts).toBe(0)
   })
+})
+
+test("진행 중 스트림 수신이 멎으면 경과 시간과 수신 대기를 구분한다", async () => {
+  const open = harness({ width: 100, height: 20 })
+  const now = Date.now
+  try {
+    open.tui.setStatus({ activity: "busy", phase: "reasoning" })
+    open.tui.setTurnPreview?.({ text: "", reasoning: "a" })
+    Date.now = () => now() + 301000
+    await sleep(100)
+    expect(open.frame()).toContain("수신 대기 301초")
+    open.tui.setTurnPreview?.({ text: "", reasoning: "ab" })
+    await sleep(100)
+    expect(open.frame()).not.toContain("수신 대기")
+    expect(open.frame()).toContain("추론 데이터 2자 수신")
+  } finally {
+    Date.now = now
+    open.tui.close()
+  }
 })

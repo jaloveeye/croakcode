@@ -625,7 +625,7 @@ croakcode의 첫 두 `write`는 `report/index.html`을 대상으로 호출했으
 
 `python3 scripts/evaluate-next-report.py --artifact <HTML 파일> --events <NDJSON 파일>`은 정적 HTML 구조, 답변 존재, 턴 종료 상태를 독립적으로 판정한다. `--http-url`에 루프백 주소를 지정하면 HTTP 200과 파일·응답 본문 일치도 확인한다. 브라우저 렌더링은 별도 Chromium 검사로 판정한다. 12월 10일 원본 리포트와 그 세션의 종료 기록을 넣으면 HTML과 답변은 확인되고 턴은 `tool_round_limit`으로 판정된다.
 
-- 역할 Markdown 및 JSON 설정의 `maxToolRounds`는 1~200 정수다. 환경의 `CROAKCODE_MAX_TOOL_ROUNDS`는 주 작업에서 설정된 역할 예산의 상한으로 적용된다. 위임 작업은 역할별 값 또는 기본 16라운드를 쓴다. [역할 로더](agents.ts) · [실행 경로](session.ts)
+- 역할 Markdown 및 JSON 설정의 `maxToolRounds`는 0(상한 없음) 또는 1~200 정수다. 주 작업과 하위 위임의 기본값은 상한 없음(`DEFAULT_MAIN_MAX_ROUNDS`·`CHILD_MAX_ROUNDS`=Infinity)이다. 환경의 `CROAKCODE_MAX_TOOL_ROUNDS`(0=상한 없음, 1~200)는 턴 시작 때 읽어 역할 예산과 기본값의 상한으로 적용한다. `turn_config.maxToolRounds`는 상한이 없으면 `null`이다. [역할 로더](agents.ts) · [실행 경로](session.ts) · [설정](config.ts)
 - 프로젝트 설정에서 전면 거부한 도구의 내장·플러그인 정의를 모델 요청에서 제외한다. 인자별 예외가 있으면 노출하고 기존 권한 검사에서 최종 판정한다. [권한 판정](permissions.ts) · [도구 목록](session.ts)
 - CLI·TUI·HTTP·ACP는 완료한 도구 라운드의 메시지를 다음 모델 요청 전에 한 SQLite 트랜잭션에 저장한다. HTTP 회귀는 다음 모델 요청을 대기시키고 메시지 API에서 쓰기 결과의 완료 상태와 본문을 조회한다. ACP 회귀는 같은 시점에 SQLite의 호출 ID와 결과를 대조한다. HTTP는 턴이 끝날 때 정규화된 메시지를 SSE로 발행한다. 미완료 라운드의 외부 효과는 재개 시 확인할 방법이 남아 있다. [체크포인트](chat.ts) · [영속화](store.ts) · [HTTP 회귀](server.test.ts) · [ACP 회귀](acp.test.ts)
 - 모의 게이트로 파일을 쓰고 다음 모델 요청을 대기시킨 뒤 프로세스를 `SIGKILL`했다. 재개 프로세스가 읽은 SQLite 이력에 사용자·도구 호출·도구 결과가 각각 한 건씩 남았고 파일도 일치했다. 모델에는 저장된 쓰기 결과가 전달됐고 추가 쓰기 호출은 없었다. CLI 회귀는 게이트 permit 복구 뒤의 정규화된 도구 결과가 NDJSON에 한 번 나오는지도 확인한다. [세션 체크포인트](session.test.ts) · [CLI 회귀](cli.test.ts)
@@ -1504,3 +1504,13 @@ python3 -B "$E/path-summary.py" "$D/trials" --paired > "$D/paired.csv"
 ## 응답 한도별 실측
 
 2026-12-15 · [1,536·4,096 교차 8회](./BENCHMARK.md#응답당-출력-한도-교차-비교). 수정된 Next와 OpenCode에서 동일 과제 각각 4회, 요청 256건의 한도·온도·추론 요청과 첫 작업 입력 해시를 확인했다. 독립 검사 통과와 작업 응답 잘림 모두 0회다. 제품 설정은 유지했다.
+
+## 대화창 진행 표시 로컬 배포
+
+2026-12-16 · 작업 트리를 포함한 0.7.19-dev.0f502542520e.progress1 빌드로 교체했다. 전체 테스트 50개 파일 1,071건과 터미널 E2E 48건이 통과했다. 5분간 새 데이터가 없는 상황은 모의 시간으로 검증했다. 실제 장시간 요청의 지연 원인은 확인되지 않았다.
+
+WSL에서 기존 실행 파일을 ~/.local/share/croakcode/croakcode.bak-wsl-20261216-130136에 보관했다. 교체 후 croakcode --version과 설치 파일의 SHA-256이 검증한 빌드와 일치했다. 실행 중인 프로세스에는 다음 시작부터 적용된다.
+
+### 당일 426 장애와 재배포
+
+최초 설치본의 추가 접미사 .progress1은 게이트웨이의 개발 버전 형식인 X.Y.Z-dev.<소문자 16진수>를 위반했다. 최소 0.6.15로 gateway/auth/client_version.py의 check를 실행해 최초 설치본 426, 수정본 200을 재현했다. 진행 표시 코드를 유지한 0.7.19-dev.0f502542520e로 교체하고 빈 임시 디렉터리에서 설치된 croakcode run으로 실제 채팅 응답 OK와 종료 코드 0을 확인했다. 이후 로컬 배포 시 바이너리의 --version 출력에 게이트웨이 판정 검사를 적용하고 설치 후 채팅까지 확인한다.

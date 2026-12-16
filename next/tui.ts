@@ -380,6 +380,8 @@ export function createTui(
     status: { ...initial } as Status,
     /** 대화 진행 줄과 입력 메타가 쓰는 턴 시작 시각. */
     busyStartedAt: 0,
+    lastProgressAt: 0,
+    expandLive: undefined as boolean | undefined,
     /** 첫 입력 전 시작 안내. 세션 시작 로그만 있는 동안 유지되고 제출하면 사라진다. */
     home: options.launchpad !== false && config.launchpad !== false,
     /** Shift+Tab 자동 승인 모드. 켜면 승인 대화상자 없이 once로 응답한다. */
@@ -542,10 +544,21 @@ export function createTui(
 
   const previewLines = (): LogLine[] => {
     const preview = state.preview
+    const expanded = state.expandLive ?? state.status.thinking === "show"
+    if (state.status.activity === "busy" && !preview?.text && !expanded && state.status.phase === "reasoning") {
+      const count = preview?.reasoning.length ?? 0
+      return [{ role: "system", diff: false, text: L(
+        `모델이 응답을 준비하고 있습니다. 추론 데이터 ${count}자 수신 · ${keybinds.display_thinking} 펼치기`,
+        `Preparing a response. Received ${count} reasoning characters · ${keybinds.display_thinking} to expand`,
+      ) }]
+    }
+    if (!preview?.text && state.status.activity === "busy" && state.status.phase === "requesting") {
+      return [{ role: "system", diff: false, text: L("모델 응답을 기다리고 있습니다.", "Waiting for the model to respond.") }]
+    }
     if (!preview) return []
     const clean = (text: string) => text.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "").replaceAll("[REDACTED]", "")
     const lines: LogLine[] = []
-    if (state.status.thinking === "show" && preview.reasoning.trim()) {
+    if (expanded && preview.reasoning.trim()) {
       for (const line of clean(preview.reasoning).split("\n")) lines.push({ text: line, role: "workDetail", diff: false })
     }
     if (preview.text) {
@@ -1066,7 +1079,12 @@ export function createTui(
   }
 
   const activityLine = (width: number, elapsed: number): string => {
-    const text = truncate(` ${activityText(width < 60)} · ${formatElapsed(elapsed)}`, width)
+    const silent = Date.now() - state.lastProgressAt
+    const waiting = state.lastProgressAt && silent >= 15000 &&
+      ["reasoning","requesting","responding","tool-call"].includes(state.status.phase ?? "")
+    const seconds = Math.floor(silent / 1000)
+    const gap = waiting ? L(`수신 대기 ${seconds}초`, `No data for ${seconds}s`) : ""
+    const text = truncate(` ${activityText(width < 60)} · ${gap ? gap + " · " : ""}${formatElapsed(elapsed)}`, width)
     return state.color ? `${FG(state.theme.busy)}${text}${RESET}` : text
   }
 
@@ -1790,6 +1808,11 @@ export function createTui(
   }
 
   const toggleWork = () => {
+    if (state.status.activity === "busy" && state.preview?.reasoning.trim()) {
+      state.expandLive = !(state.expandLive ?? state.status.thinking === "show")
+      schedule({ logOnly: true })
+      return
+    }
     const works = state.log.filter((line) => line.role === "work")
     if (works.length === 0) {
       notice(L("접을 작업 내역이 없다.", "No work log to toggle."))
@@ -3586,6 +3609,7 @@ export function createTui(
     setStatus(patch: Partial<Status>) {
       const sessionChanged = patch.sessionId !== undefined && patch.sessionId !== state.status.sessionId
       if (sessionChanged) {
+        state.expandLive = undefined
         state.lastTurnMs = null
         state.busyStartedAt = 0
         state.preview = null
@@ -3597,6 +3621,8 @@ export function createTui(
       if (wasBusy && patch.activity === "idle" && state.busyStartedAt) {
         state.lastTurnMs = patch.turnElapsedMs ?? Date.now() - state.busyStartedAt
       }
+      const phaseChanged = keys.includes("phase")
+      if (phaseChanged || (!wasBusy && patch.activity === "busy")) state.lastProgressAt = Date.now()
       Object.assign(state.status, patch)
       if (patch.turnElapsedMs !== undefined) state.lastTurnMs = patch.turnElapsedMs
       if (patch.activity === "busy" && patch.turnStartedAt !== undefined) {
@@ -3609,15 +3635,17 @@ export function createTui(
         state.recentSel = -1
       } else if (patch.activity === "idle") {
         state.busyStartedAt = 0
+        state.expandLive = undefined
         state.status.phase = undefined
         state.status.phaseDetail = undefined
         state.preview = null
       }
       // 단계나 시간만 바뀌면 메타와 진행 줄을 갱신한다. 활동 전환이나 사이드바 변경은 레이아웃을 갱신한다.
       const footerKeys = new Set(["name", "activity", "phase", "phaseDetail", "turnStartedAt", "turnElapsedMs", "turnOutcome", "peers", "inbound", "todos", "cwd", "model", "reasoning", "defaultReasoning"])
-      schedule({ statusOnly: !sessionChanged && wasBusy === (state.status.activity === "busy") && keys.length > 0 && keys.every((key) => footerKeys.has(key)) })
+      schedule({ statusOnly: !phaseChanged && !sessionChanged && wasBusy === (state.status.activity === "busy") && keys.length > 0 && keys.every((key) => footerKeys.has(key)) })
     },
     setTurnPreview(preview) {
+      if (preview) state.lastProgressAt = Date.now()
       state.preview = preview
       state.revision += 1
       // 스크롤 중에도 현재 답변이 보이도록 항상 다시 그린다. draw가 앵커를 보정한다.

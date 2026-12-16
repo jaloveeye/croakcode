@@ -1,0 +1,5 @@
+trial,client,request_limit,condition,model,task,system,schema,requests,first_edit,edits,changed,checks,check_requests,scope,original,width40,hidden,repair,passed,limit,timeout,lengths,outcome,seconds,claim,tool_requests,title_requests,main_last,main_finish,reads_before,reads_after,input,output
+1,opencode,32,plain,litellm-head/default,2071a25d2a6a21a0,6b245e2051e6634a,bc336142b397cfcf,13,11,1,1,pass,,True,True,True,True,True,True,False,False,0,stop,37.86,RESULT=PASS,12,0,13,stop,5,0,149851,1152
+2,opencode,32,given,litellm-head/default,2071a25d2a6a21a0,6b245e2051e6634a,bc336142b397cfcf,13,11,1,1,unconfirmed pass,,True,True,True,True,True,True,False,False,0,stop,64.29,RESULT=PASS,12,0,13,stop,6,0,134958,1283
+3,opencode,32,given,litellm-head/default,2071a25d2a6a21a0,6b245e2051e6634a,bc336142b397cfcf,11,9,1,1,pass,,True,True,True,True,True,True,False,False,0,stop,54.46,RESULT=PASS,10,0,11,stop,5,0,129937,1002
+4,opencode,32,plain,litellm-head/default,2071a25d2a6a21a0,6b245e2051e6634a,bc336142b397cfcf,12,10,1,1,pass,,True,True,True,True,True,True,False,False,0,stop,82.15,RESULT=PASS,11,0,12,stop,6,0,262905,1256

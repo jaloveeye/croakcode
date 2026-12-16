@@ -217,6 +217,7 @@ export type ToolUnrunCode =
   | "approval_denied"
   | "approval_unavailable"
   | "policy_denied"
+  | "permit_denied"
   | "permit_unavailable"
 
 export type ToolExecutionResult = string | { unrun: string; code?: ToolUnrunCode }
@@ -1067,10 +1068,11 @@ export async function chatTurn(
     requestRetries = 0
     onPhase?.("requesting")
     const finalCheck = remainingCalls !== undefined && (remainingCalls === 0 || round === maxRounds - 1)
-    const finalAtLimit = round >= maxRounds
+    const limited = Number.isFinite(maxRounds)
+    const finalAtLimit = limited && round >= maxRounds
     const finalizing = finalCheck || finalAtLimit
     const limitReached = finalAtLimit && !finalCheck
-    const remainingRounds = maxRounds - round
+    const remainingRounds = limited ? maxRounds - round : Infinity
     const timeLeft = deadline === undefined ? undefined : deadline - performance.now()
     let requestInstruction: string | undefined
     if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
@@ -1130,6 +1132,7 @@ export async function chatTurn(
       const actions = [
         codes.has("invalid_arguments") && "도구 정의에 맞게 인자를 고친다.",
         (codes.has("approval_denied") || codes.has("policy_denied")) && "거부된 작업은 재시도하거나 우회하지 않는다.",
+        codes.has("permit_denied") && "게이트가 해당 호출을 거절했다. 같은 요청을 반복하거나 우회하지 말고 미실행으로 보고한다. 허용된 다른 작업은 계속한다.",
         (codes.has("approval_unavailable") || codes.has("permit_unavailable")) && "승인·허가를 확인할 수 없는 작업은 보류하고 미실행으로 보고한다.",
       ].filter(Boolean)
       const hint = `[croakcode 도구 미실행 사유] ${listed}. ${actions.join(" ")}`

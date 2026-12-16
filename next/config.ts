@@ -126,10 +126,11 @@ function configAgent(value: unknown): ConfigAgent | null {
   }
 }
 
-/** 에이전트 도구 라운드 상한(1~200 정수)을 읽는다. 숫자가 아니거나 범위를 벗어나면 undefined. */
+/** 에이전트 도구 라운드 상한(0은 상한 없음, 1~200 정수)을 읽는다. 숫자가 아니거나 범위를 벗어나면 undefined. */
 export function parseAgentToolRounds(value: unknown): number | undefined {
   if (typeof value !== "number") return undefined
   if (!Number.isSafeInteger(value)) return undefined
+  if (value === 0) return 0
   if (value < 1 || value > 200) return undefined
   return value
 }

@@ -1,0 +1,66 @@
+{
+  "toast": {
+    "second": true,
+    "symptoms": {
+      "rule": false,
+      "select": false,
+      "toast": true,
+      "coordinate": false
+    },
+    "tests": true,
+    "hidden": false,
+    "catches": true,
+    "added": true,
+    "preserved": true,
+    "baseline": true,
+    "passed": false
+  },
+  "rule": {
+    "second": true,
+    "symptoms": {
+      "rule": true,
+      "select": false,
+      "toast": false,
+      "coordinate": true
+    },
+    "tests": true,
+    "hidden": false,
+    "catches": true,
+    "added": true,
+    "preserved": true,
+    "baseline": true,
+    "passed": false
+  },
+  "select": {
+    "second": true,
+    "symptoms": {
+      "rule": false,
+      "select": true,
+      "toast": false,
+      "coordinate": false
+    },
+    "tests": true,
+    "hidden": false,
+    "catches": true,
+    "added": true,
+    "preserved": true,
+    "baseline": true,
+    "passed": false
+  },
+  "full": {
+    "second": true,
+    "symptoms": {
+      "rule": true,
+      "select": true,
+      "toast": true,
+      "coordinate": true
+    },
+    "tests": true,
+    "hidden": true,
+    "catches": true,
+    "added": true,
+    "preserved": true,
+    "baseline": true,
+    "passed": true
+  }
+}

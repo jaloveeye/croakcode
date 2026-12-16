@@ -36,7 +36,8 @@ def run(binary, folder):
         env = {k:v for k,v in os.environ.items() if not k.startswith(("CROAKCODE_", "CROAK_EVAL_", "EVAL_RG"))}
         env.update(CROAK_EVAL_OPENCODE_ORIGIN=os.environ["CROAK_EVAL_OPENCODE_ORIGIN"],
                    CROAK_EVAL_IMAGE=image, CROAK_EVAL_WORKLOAD="repository", CROAK_EVAL_PROFILE="1",
-                   CROAK_EVAL_FIXED_PATH="A", CROAK_EVAL_THINKING="off", CROAKCODE_TURN_BUDGET_MS="0")
+                   CROAK_EVAL_FIXED_PATH="A", CROAK_EVAL_THINKING="off", CROAKCODE_TURN_BUDGET_MS="0",
+                   CROAKCODE_MAX_TOOL_ROUNDS="32")
         for i, enabled in enumerate([False, True, True, False], 1):
             trial = subprocess.run(["bun", str(bridge), "next", str(binary.resolve())], text=True,
                                    env={**env, **({"EVAL_RG":str(rg)} if enabled else {})}, stdout=subprocess.PIPE)

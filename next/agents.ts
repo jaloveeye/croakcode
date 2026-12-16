@@ -24,7 +24,7 @@ export type AgentDefinition = {
   /** 사용자 승인이 필요한 도구. `next/`에서는 게이트 permit이 승인 역할을 한다. */
   ask: string[]
   prompt: string
-  /** 도구 라운드 상한(1~200). 생략하면 실행 경로의 기본값을 쓴다. */
+  /** 도구 라운드 상한(0은 상한 없음, 1~200). 생략하면 실행 경로의 기본값을 쓴다. */
   maxToolRounds?: number
 }
 

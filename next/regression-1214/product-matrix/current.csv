@@ -1,0 +1,7 @@
+client,task,exit,timeout,scope,judge,verified,passed,requests,seconds,first,input,output,denied,test_runs,claim
+next,bug,0,False,True,True,True,True,7,12.03,4.22,20836,613,0,[1],RESULT=PASS
+next,feature,0,False,True,True,True,True,7,10.22,4.21,21102,576,0,"[1, 1]",RESULT=PASS
+next,refactor,0,False,True,True,True,True,7,10.42,4.71,20614,411,0,[1],RESULT=PASS
+next,tests,0,False,True,True,True,True,6,12.34,6.53,17673,711,0,[4],RESULT=PASS
+next,multi-file,0,False,True,True,True,True,7,16.64,8.93,25986,1161,0,[4],RESULT=PASS
+next,parser,0,False,True,True,True,True,28,90.27,11.45,420089,5578,0,"[null, null, 7, 7, 9, 9]",RESULT=PASS

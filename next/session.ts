@@ -6,7 +6,7 @@ import { createInterface } from "node:readline"
 import { existsSync, statSync } from "node:fs"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
+import { PermitDeniedError, authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
 import { ChatTimeoutError, chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage, type ToolUnrunCode } from "./chat"
@@ -76,6 +76,7 @@ import {
   type FileSnapshot,
   type TurnSnapshot,
 } from "./snapshot"
+import { turnProgress } from "./turn-progress"
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { parseShellInput, runShellArgv, validateShellRequest } from "./shell"
@@ -205,17 +206,42 @@ import { toLocalPath, type Inbound } from "./paths"
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_NAME_LEN = 64
 const MAX_DIFF_BYTES = 1024 * 1024
-const CHILD_MAX_ROUNDS = 16
+/** 하위 위임의 기본 도구 라운드 상한. 상한 없음이며 역할별 `maxToolRounds`로 제한할 수 있다. */
+const CHILD_MAX_ROUNDS = Infinity
 const CHECK_MAX_ROUNDS = 4
 const CHECK_MAX_TOOL_CALLS = 8
 const CHECK_TOOLS = new Set(["read", "glob", "grep", "repo_overview"])
-/** 한 턴에서 도구 실행을 허용하는 라운드 수. 한도 뒤에는 답변만 요청한다. */
-const DEFAULT_MAIN_MAX_ROUNDS = 32
-/** 환경 변수로 지정한 라운드 상한. 없거나 범위를 벗어나면 undefined. */
-const ENV_MAX_ROUNDS = (() => {
-  const raw = Number(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
+/** 한 턴에서 도구 실행을 허용하는 기본 라운드 수. 상한 없음이며 설정·환경 변수로 제한할 수 있다. */
+const DEFAULT_MAIN_MAX_ROUNDS = Infinity
+/** 환경 변수로 지정한 라운드 상한. 0은 상한 없음(Infinity), 없거나 범위를 벗어나면 undefined. */
+export function parseEnvToolRounds(value: string | undefined): number | undefined {
+  const text = value?.trim()
+  const raw = text ? Number(text) : NaN
+  if (raw === 0) return Infinity
   return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : undefined
-})()
+}
+/** 턴을 시작할 때 환경 변수를 다시 읽는다. */
+export function envMaxToolRounds(): number | undefined {
+  return parseEnvToolRounds(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
+}
+
+/**
+ * 역할·환경 예산을 합쳐 주 작업의 라운드 상한을 정한다.
+ * 0은 상한 없음, undefined는 기본값(상한 없음)이다. 환경 값은 역할 예산의 상한이자 기본값의 대체값이다.
+ */
+export function resolveMainToolRounds(
+  roleRounds?: number,
+  envRounds?: number,
+): { rounds: number; source: "role" | "environment" | "default" } {
+  const role = roleRounds === 0 ? Infinity : roleRounds
+  const env = envRounds === 0 ? Infinity : envRounds
+  const base = role ?? env ?? DEFAULT_MAIN_MAX_ROUNDS
+  const rounds = Math.min(base, env ?? Infinity)
+  const source = role !== undefined && role <= (env ?? Infinity)
+    ? "role"
+    : env !== undefined ? "environment" : "default"
+  return { rounds, source }
+}
 const MCP_LIST_LINES = 50
 
 /** 기본 도구별 authorizeTool 경로에서 이미 permit을 받는 도구. */
@@ -397,7 +423,7 @@ export type SessionOptions = {
       | {
           type: "turn_config"
           agent: string
-          maxToolRounds: number
+          maxToolRounds: number | null
           reasoningSource: "explicit" | "session" | "default"
           budgetSource: "role" | "environment" | "default" | "check"
         },
@@ -2483,9 +2509,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         )
         permitVerified = true
         if (taskId) auditChildPermit(taskId, agent.name, name, permit)
-      } catch {
+      } catch (error) {
         auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permit")
-        return { unrun: "오류: 게이트 실행 허가를 받지 못했다", code: "permit_unavailable" }
+        return { unrun: "오류: 게이트 실행 허가를 받지 못했다", code: error instanceof PermitDeniedError ? "permit_denied" : "permit_unavailable" }
       }
     }
     if (taskId) {
@@ -3101,7 +3127,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", modelArgs ?? { command, args }, claimNonce)
       onPermit?.(permit)
     } catch (error) {
-      onUnrun?.("permit_unavailable")
+      onUnrun?.(error instanceof PermitDeniedError ? "permit_denied" : "permit_unavailable")
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
@@ -3331,7 +3357,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         [{ role: "system", content: childSystem }, ...prior, { role: "user", content: task.prompt }],
         childTools,
         runTool(child, depth + 1, signal, task.id),
-        child.maxToolRounds ?? CHILD_MAX_ROUNDS,
+        child.maxToolRounds === 0 ? Infinity : (child.maxToolRounds ?? CHILD_MAX_ROUNDS),
         undefined,
         undefined,
         pluginContext(child),
@@ -3553,6 +3579,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     let currentPhase: TurnPhase | undefined
     let currentDetail: string | undefined
     const durations = new Map<TurnPhase, number>()
+    const progressLines = options.tui ? turnProgress() : undefined
     let previewText = ""
     const recordPhase = (now: number) => {
       if (currentPhase) durations.set(currentPhase, (durations.get(currentPhase) ?? 0) + Math.max(0, now - phaseStartedAt))
@@ -3673,16 +3700,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         )
         return answer.trim() === "계속" || /^(y|yes|예|continue)$/i.test(answer.trim()) ? "continue" : "stop"
       }
-      const roleRounds = activeAgent.maxToolRounds
-      const mainRounds = Math.min(roleRounds ?? DEFAULT_MAIN_MAX_ROUNDS, ENV_MAX_ROUNDS ?? Infinity)
+      const { rounds: mainRounds, source: mainBudgetSource } =
+        resolveMainToolRounds(activeAgent.maxToolRounds, envMaxToolRounds())
       const effectiveRounds = check ? Math.min(mainRounds, CHECK_MAX_ROUNDS) : mainRounds
-      const budgetSource: "role" | "environment" | "default" | "check" = check && CHECK_MAX_ROUNDS < mainRounds
-        ? "check"
-        : roleRounds !== undefined && roleRounds <= (ENV_MAX_ROUNDS ?? Infinity)
-          ? "role"
-          : ENV_MAX_ROUNDS !== undefined
-            ? "environment"
-            : "default"
+      const budgetSource: "role" | "environment" | "default" | "check" =
+        check && CHECK_MAX_ROUNDS < mainRounds ? "check" : mainBudgetSource
       const reasoningSource: "explicit" | "session" | "default" = reasoning === undefined
         ? "default"
         : options.reasoning !== undefined
@@ -3693,7 +3715,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           options.onChatTrace({
             type: "turn_config",
             agent: activeAgent.name,
-            maxToolRounds: effectiveRounds,
+            maxToolRounds: Number.isFinite(effectiveRounds) ? effectiveRounds : null,
             reasoningSource,
             budgetSource,
           })
@@ -3739,8 +3761,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           toolBudget: check ? CHECK_MAX_TOOL_CALLS : undefined,
           onToolBegin: options.toolJournal?.beginToolAttempt,
           onPartial: persistPartial,
-          onCheckpoint: options.onCheckpoint
-            ? (messages, repaired) => saveProgress(messages, repaired, "checkpoint")
+          onCheckpoint: options.onCheckpoint || progressLines
+            ? (messages, repaired) => {
+                if (options.onCheckpoint) saveProgress(messages, repaired, "checkpoint")
+                if (progressLines && options.tui) {
+                  previewText = ""
+                  options.tui.setTurnPreview?.(null)
+                  for (const line of progressLines(messages)) options.tui.writeLine(line)
+                }
+              }
             : undefined,
           onTrace: options.onChatTrace,
           onImageLimit: (omitted) => emit(`(이미지) 이전 이미지 ${omitted}개를 모델 요청에서 생략했다. 필요하면 다시 첨부해 주세요.`),
@@ -5617,7 +5646,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         ],
         agentTools(child, 1, false),
         runTool(child, 1, controller.signal),
-        CHILD_MAX_ROUNDS,
+        child.maxToolRounds === 0 ? Infinity : (child.maxToolRounds ?? CHILD_MAX_ROUNDS),
         model,
         model === activeModel ? (activeReasoning ?? undefined) : undefined,
         pluginContext(child),

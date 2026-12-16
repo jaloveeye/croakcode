@@ -17,7 +17,11 @@ export function rangeProfile(payload: any, files: string[]) {
     if (text.startsWith("오류:")) return { kind, file, status: text.includes("ripgrep(rg)") ? "no_rg" : "error" }
     if (kind === "grep") {
       const matches = [...text.matchAll(/^([^:\n]+):(\d+): /gm)]
-      return { kind, hits: matches.length, tui: matches.filter(m => m[1] === "tui.ts").map(m => Number(m[2])),
+      const locations = matches.flatMap(m => {
+        const name = m[1].replace(/^(?:\.\/|\/tmp\/tmpalfaabcd\/next-1\/project\/)/, "")
+        return files.includes(name) ? [[name, Number(m[2])]] : []
+      })
+      return { kind, locations, hits: matches.length, tui: matches.filter(m => m[1] === "tui.ts").map(m => Number(m[2])),
         status: matches.length ? "hits" : text.startsWith("일치 항목이 없다") ? "empty" : "unknown" }
     }
     if (kind !== "read") return { kind, file }

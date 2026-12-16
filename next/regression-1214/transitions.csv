@@ -1,0 +1,13 @@
+group,trial,condition,batches,first_attempt,last_attempt,changed,lookup_before,lookup_after_last,test_batches,test_after_first,test_after_last,same_as_last,test_pass,added,passed
+initial,1,base,32,,,,31,,14,,,,True,False,False
+initial,2,track,32,32,32,,31,0,,False,False,False,False,False,False
+initial,3,track,32,25,25,tui.ts,24,7,,False,False,False,False,False,False
+initial,4,base,32,32,32,tui.ts,29,0,15,False,False,False,True,False,False
+review,1,track,32,25,31,tui.ts,24,1,,False,False,False,False,False,False
+review,2,review,32,18,32,tui.ts,16,0,,False,False,False,False,True,False
+review,3,review,32,18,32,tui.ts,16,0,32,True,False,True,False,True,False
+review,4,track,32,23,23,tui.ts,22,9,,False,False,False,False,False,False
+rounds,1,32,32,32,32,tui.ts,29,0,15,False,False,False,True,False,False
+rounds,2,64,64,64,64,tui.ts,61,0,15,False,False,False,True,False,False
+rounds,3,64,64,31,31,tui.ts,29,33,15,False,False,False,True,False,False
+rounds,4,32,32,,,,31,,15,,,,True,False,False

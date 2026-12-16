@@ -1,0 +1,5 @@
+task,trial,condition,model,prompt,system,schema,trigger,hint,at_trigger,first_check,intervening,reads_after_change,reads_after_check,last_edit,permits,counts,runs,aligned,partial_pass,full_pass,evidence,exit,required,changed,scope,independent,claim,passed,outcome,requests,limit,timeout,seconds,input,output
+multi-file,1,base,litellm-head/default,5b810f5bd6d41c0c,4fdf508ecf0f564b,e4d9c244789babc4,4,,1,6,2,4,4,5,6@4,4,pass,True,False,True,True,0,4,4,True,True,RESULT=PASS,True,completed,9,False,False,31.25,35659,1912
+multi-file,2,hint,litellm-head/default,5b810f5bd6d41c0c,4fdf508ecf0f564b,e4d9c244789babc4,4,4,1,4,0,0,0,5,4@1 6@4,2 4,pass pass,True,True,True,True,0,4,4,True,True,RESULT=PASS,True,completed,8,False,False,23.95,29278,1850
+multi-file,3,hint,litellm-head/default,5b810f5bd6d41c0c,4fdf508ecf0f564b,e4d9c244789babc4,4,4,1,4,0,0,0,5,4@1 6@4,2 4,pass pass,True,True,True,True,0,4,4,True,True,RESULT=PASS,True,completed,8,False,False,22.94,29278,1850
+multi-file,4,base,litellm-head/default,5b810f5bd6d41c0c,4fdf508ecf0f564b,e4d9c244789babc4,4,,1,7,3,5,4,6,7@4,4,pass,True,False,True,True,0,4,4,True,True,RESULT=PASS,True,completed,10,False,False,18.83,40142,1907

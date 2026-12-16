@@ -1,0 +1,5 @@
+trial,client,first_edit,reads,tui_ranges,unknown_tui,tests_reads,reads_after,first_check_after,explicit_limits,lines,unique,repeated,target,read_bytes,searches,grep_bytes,grep_target,shell_categories,shell_bytes,avoid_tiny
+1,next,18,16,11,0,4,8,25,15,935,925,10,4,59866,7,10393,2,other test,154,False
+2,opencode,13,7,5,0,1,1,14,6,635,634,1,5,33253,3,3203,4,other,347,True
+3,opencode,13,7,5,0,1,1,14,6,635,634,1,5,33253,3,3203,4,other,347,True
+4,next,19,16,13,0,2,3,22,15,1145,1113,32,4,69262,8,3785,4,other test other,206,False

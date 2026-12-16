@@ -1528,6 +1528,8 @@ describe("tool round limit", () => {
     const bodies: CapturedBody[] = []
     const appended: Message[] = []
     const out: string[] = []
+    const previousEnv = process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    process.env.CROAKCODE_MAX_TOOL_ROUNDS = "32"
     writeFileSync(join(root, "source.txt"), "프로젝트 정보\n".repeat(32))
     const gate = permitScriptGate(bodies, (body, index) => {
       if (body.tool_choice === "none") return textEvents("report.html을 생성했다. 브라우저 검증은 남았다.")
@@ -1537,25 +1539,55 @@ describe("tool round limit", () => {
     })
     const session = await openWith("tool-round-limit", out, { gate, onAppend: (message) => appended.push(message) })
 
-    await session.handleLine("이 프로젝트 분석해서 리포트를 로컬 웹으로 만들어")
+    try {
+      await session.handleLine("이 프로젝트 분석해서 리포트를 로컬 웹으로 만들어")
 
-    expect(bodies).toHaveLength(33)
-    expect(bodies[0]?.messages[0]?.content).toContain("구현과 핵심 검증을 일찍 시작한다")
-    expect(bodies[24]?.messages.at(-1)?.content).toContain("라운드가 8회 남았다")
-    expect(bodies[31]?.messages.at(-1)?.content).toContain("라운드가 1회 남았다")
-    expect(bodies.filter(b => b.messages.at(-1)?.content?.includes("[croakcode 진행 안내]"))).toHaveLength(2)
-    expect(bodies[32]?.tool_choice).toBe("none")
-    expect(bodies[32]?.messages.at(-2)?.content).toContain("report.html")
-    expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>프로젝트 분석</h1>")
-    expect(appended.filter((message) => message.role === "user")).toHaveLength(1)
-    expect(appended.filter((message) => message.role === "tool")).toHaveLength(32)
-    expect(appended.at(-1)?.content).toContain("브라우저 검증은 남았다")
-    expect(out.join("")).toContain("도구 실행 한도에 도달했습니다 (32라운드)")
+      expect(bodies).toHaveLength(33)
+      expect(bodies[0]?.messages[0]?.content).toContain("구현과 핵심 검증을 일찍 시작한다")
+      expect(bodies[24]?.messages.at(-1)?.content).toContain("라운드가 8회 남았다")
+      expect(bodies[31]?.messages.at(-1)?.content).toContain("라운드가 1회 남았다")
+      expect(bodies.filter(b => b.messages.at(-1)?.content?.includes("[croakcode 진행 안내]"))).toHaveLength(2)
+      expect(bodies[32]?.tool_choice).toBe("none")
+      expect(bodies[32]?.messages.at(-2)?.content).toContain("report.html")
+      expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>프로젝트 분석</h1>")
+      expect(appended.filter((message) => message.role === "user")).toHaveLength(1)
+      expect(appended.filter((message) => message.role === "tool")).toHaveLength(32)
+      expect(appended.at(-1)?.content).toContain("브라우저 검증은 남았다")
+      expect(out.join("")).toContain("도구 실행 한도에 도달했습니다 (32라운드)")
 
-    await session.handleLine("검증을 이어서 해")
+      await session.handleLine("검증을 이어서 해")
 
-    expect(bodies[33]?.messages.at(-2)?.content).toBe(appended.at(-3)?.content)
-    expect(bodies[33]?.messages.at(-1)?.content).toBe("검증을 이어서 해")
+      expect(bodies[33]?.messages.at(-2)?.content).toBe(appended.at(-3)?.content)
+      expect(bodies[33]?.messages.at(-1)?.content).toBe("검증을 이어서 해")
+    } finally {
+      if (previousEnv === undefined) delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
+      else process.env.CROAKCODE_MAX_TOOL_ROUNDS = previousEnv
+    }
+  })
+
+  test("기본은 라운드 상한이 없어 32라운드를 넘겨도 계속 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const previousEnv = process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    writeFileSync(join(root, "source.txt"), "프로젝트 정보\n".repeat(32))
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index < 40) return tool("read", { filePath: "source.txt", offset: index + 1, limit: 1 })
+      return textEvents("작업을 마쳤다")
+    })
+    const session = await openWith("tool-round-unlimited", out, { gate })
+
+    try {
+      await session.handleLine("계속 조사해")
+
+      expect(bodies).toHaveLength(41)
+      expect(bodies.some((body) => body.tool_choice === "none")).toBe(false)
+      expect(out.join("")).toContain("작업을 마쳤다")
+      expect(out.join("")).not.toContain("도구 실행 한도에 도달했습니다")
+    } finally {
+      if (previousEnv === undefined) delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
+      else process.env.CROAKCODE_MAX_TOOL_ROUNDS = previousEnv
+    }
   })
 })
 
@@ -3053,7 +3085,9 @@ describe("shell approval", () => {
       expect(instruction.match(/shell: policy_denied/g)).toHaveLength(1)
       expect(instruction).toContain("우회하지 않는다")
       expect(instruction).toContain("미실행으로 보고한다")
-      expect(instruction).toContain("shell: permit_unavailable")
+      expect(instruction).toContain("shell: permit_denied")
+      expect(instruction).not.toContain("shell: permit_unavailable")
+      expect(instruction).toContain("같은 요청을 반복하거나 우회하지")
       expect(instruction).not.toContain("PRIVATE_ARGV_MARKER")
       expect(instruction).not.toContain("gate-rejected")
       expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>Report</h1>")
@@ -4463,6 +4497,17 @@ describe("task delegation", () => {
 
   test("위임 라운드 한도는 실패 상태로 요약과 재개 이력을 보존한다", async () => {
     const bodies: CapturedBody[] = []
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({
+      agent: {
+        explorer: {
+          description: "조사",
+          mode: "all",
+          prompt: "EXPLORER PROMPT",
+          maxToolRounds: 16,
+          deny: ["write", "edit", "apply_patch", "shell", "task", "repo_clone", "mcp"],
+        },
+      },
+    }))
     const gate = permitScriptGate(bodies, (_body, index) => {
       if (index === 0) return tool("task", { description: "긴 조사", prompt: "계속 조사", subagent_type: "explorer" })
       if (index <= 16) return tool("glob", { pattern: `source-${index}*` })

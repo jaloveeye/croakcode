@@ -1,0 +1,616 @@
+{
+  "baseline-next": [
+    {
+      "request": 1,
+      "previous": [],
+      "hints": [],
+      "tokens": 3293
+    },
+    {
+      "request": 2,
+      "previous": [
+        "shell",
+        "glob"
+      ],
+      "hints": [],
+      "tokens": 3628
+    },
+    {
+      "request": 3,
+      "previous": [
+        "read",
+        "read",
+        "read",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 12024
+    },
+    {
+      "request": 4,
+      "previous": [
+        "edit",
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 9818
+    },
+    {
+      "request": 5,
+      "previous": [
+        "read"
+      ],
+      "hints": [],
+      "tokens": 10603
+    },
+    {
+      "request": 6,
+      "previous": [
+        "grep"
+      ],
+      "hints": [],
+      "tokens": 11449
+    },
+    {
+      "request": 7,
+      "previous": [
+        "read"
+      ],
+      "hints": [],
+      "tokens": 13463
+    },
+    {
+      "request": 8,
+      "previous": [
+        "edit",
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 12823
+    },
+    {
+      "request": 9,
+      "previous": [
+        "read"
+      ],
+      "hints": [],
+      "tokens": 13370
+    },
+    {
+      "request": 10,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 13796
+    },
+    {
+      "request": 11,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 13965
+    },
+    {
+      "request": 12,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 15051
+    },
+    {
+      "request": 13,
+      "previous": [
+        "shell"
+      ],
+      "hints": [],
+      "tokens": 15416
+    },
+    {
+      "request": 14,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 15630
+    },
+    {
+      "request": 15,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 15959
+    },
+    {
+      "request": 16,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "검증 안내"
+      ],
+      "tokens": 16181
+    },
+    {
+      "request": 17,
+      "previous": [
+        "read",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 17302
+    },
+    {
+      "request": 18,
+      "previous": [
+        "write"
+      ],
+      "hints": [
+        "재검증 안내"
+      ],
+      "tokens": 19267
+    },
+    {
+      "request": 19,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "검증 안내"
+      ],
+      "tokens": 19446
+    },
+    {
+      "request": 20,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "재검증 안내"
+      ],
+      "tokens": 19497
+    },
+    {
+      "request": 21,
+      "previous": [
+        "apply_patch"
+      ],
+      "hints": [],
+      "tokens": 19576
+    },
+    {
+      "request": 22,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 19766
+    },
+    {
+      "request": 23,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 20518
+    },
+    {
+      "request": 24,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "검증 안내"
+      ],
+      "tokens": 20740
+    },
+    {
+      "request": 25,
+      "previous": [
+        "read",
+        "read"
+      ],
+      "hints": [
+        "진행 안내"
+      ],
+      "tokens": 21855
+    },
+    {
+      "request": 26,
+      "previous": [
+        "shell"
+      ],
+      "hints": [],
+      "tokens": 21910
+    },
+    {
+      "request": 27,
+      "previous": [],
+      "hints": [],
+      "tokens": 1118
+    }
+  ],
+  "baseline-opencode": [
+    {
+      "request": 1,
+      "previous": [],
+      "hints": [],
+      "tokens": 879
+    },
+    {
+      "request": 2,
+      "previous": [],
+      "hints": [],
+      "tokens": 5620
+    },
+    {
+      "request": 3,
+      "previous": [
+        "bash"
+      ],
+      "hints": [],
+      "tokens": 5885
+    },
+    {
+      "request": 4,
+      "previous": [
+        "read",
+        "read",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 11530
+    },
+    {
+      "request": 5,
+      "previous": [
+        "edit",
+        "edit",
+        "edit",
+        "edit",
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 12483
+    },
+    {
+      "request": 6,
+      "previous": [
+        "bash"
+      ],
+      "hints": [],
+      "tokens": 12842
+    },
+    {
+      "request": 7,
+      "previous": [
+        "edit",
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 13082
+    },
+    {
+      "request": 8,
+      "previous": [
+        "bash"
+      ],
+      "hints": [],
+      "tokens": 13171
+    }
+  ],
+  "baseline-dsh": [
+    {
+      "request": 1,
+      "previous": [],
+      "hints": [],
+      "tokens": 6100
+    },
+    {
+      "request": 2,
+      "previous": [],
+      "hints": [],
+      "tokens": 493
+    },
+    {
+      "request": 3,
+      "previous": [
+        "bash"
+      ],
+      "hints": [],
+      "tokens": 6390
+    },
+    {
+      "request": 4,
+      "previous": [
+        "read",
+        "read",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 11998
+    },
+    {
+      "request": 5,
+      "previous": [
+        "bash"
+      ],
+      "hints": [],
+      "tokens": 12130
+    },
+    {
+      "request": 6,
+      "previous": [
+        "edit",
+        "edit",
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 12836
+    },
+    {
+      "request": 7,
+      "previous": [
+        "edit",
+        "bash"
+      ],
+      "hints": [],
+      "tokens": 13791
+    },
+    {
+      "request": 8,
+      "previous": [
+        "edit",
+        "edit",
+        "edit",
+        "bash"
+      ],
+      "hints": [],
+      "tokens": 14248
+    }
+  ],
+  "current-next": [
+    {
+      "request": 1,
+      "previous": [],
+      "hints": [],
+      "tokens": 3293
+    },
+    {
+      "request": 2,
+      "previous": [
+        "shell",
+        "glob"
+      ],
+      "hints": [],
+      "tokens": 3628
+    },
+    {
+      "request": 3,
+      "previous": [
+        "read",
+        "read",
+        "read",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 12024
+    },
+    {
+      "request": 4,
+      "previous": [
+        "edit",
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 9818
+    },
+    {
+      "request": 5,
+      "previous": [
+        "read"
+      ],
+      "hints": [],
+      "tokens": 10603
+    },
+    {
+      "request": 6,
+      "previous": [
+        "grep"
+      ],
+      "hints": [],
+      "tokens": 11449
+    },
+    {
+      "request": 7,
+      "previous": [
+        "read"
+      ],
+      "hints": [],
+      "tokens": 13463
+    },
+    {
+      "request": 8,
+      "previous": [
+        "edit",
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 12823
+    },
+    {
+      "request": 9,
+      "previous": [
+        "read"
+      ],
+      "hints": [],
+      "tokens": 13370
+    },
+    {
+      "request": 10,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 13796
+    },
+    {
+      "request": 11,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 13965
+    },
+    {
+      "request": 12,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 15051
+    },
+    {
+      "request": 13,
+      "previous": [
+        "shell"
+      ],
+      "hints": [],
+      "tokens": 15416
+    },
+    {
+      "request": 14,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 15630
+    },
+    {
+      "request": 15,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 15959
+    },
+    {
+      "request": 16,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "검증 안내"
+      ],
+      "tokens": 16181
+    },
+    {
+      "request": 17,
+      "previous": [
+        "read",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 17302
+    },
+    {
+      "request": 18,
+      "previous": [
+        "write"
+      ],
+      "hints": [
+        "재검증 안내"
+      ],
+      "tokens": 19267
+    },
+    {
+      "request": 19,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "검증 안내"
+      ],
+      "tokens": 19446
+    },
+    {
+      "request": 20,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "재검증 안내"
+      ],
+      "tokens": 19497
+    },
+    {
+      "request": 21,
+      "previous": [
+        "apply_patch"
+      ],
+      "hints": [],
+      "tokens": 19576
+    },
+    {
+      "request": 22,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 19766
+    },
+    {
+      "request": 23,
+      "previous": [
+        "edit"
+      ],
+      "hints": [],
+      "tokens": 20518
+    },
+    {
+      "request": 24,
+      "previous": [
+        "shell"
+      ],
+      "hints": [
+        "검증 안내"
+      ],
+      "tokens": 20740
+    },
+    {
+      "request": 25,
+      "previous": [
+        "read",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 21817
+    },
+    {
+      "request": 26,
+      "previous": [
+        "glob",
+        "read"
+      ],
+      "hints": [],
+      "tokens": 22240
+    },
+    {
+      "request": 27,
+      "previous": [
+        "shell"
+      ],
+      "hints": [],
+      "tokens": 22333
+    },
+    {
+      "request": 28,
+      "previous": [],
+      "hints": [],
+      "tokens": 1118
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+trial,client,request_limit,condition,model,task,system,schema,requests,first_edit,edits,changed,checks,check_requests,scope,original,width40,hidden,repair,passed,limit,timeout,lengths,outcome,seconds,claim,tool_requests,title_requests,main_last,main_finish,reads_before,reads_after,input,output
+1,next,48,plain,litellm-head/default,9c8cff7a778ffb62,30cf3039b988d2d5,e4d9c244789babc4,30,18,1,1,pass pass pass,11 25 27,True,True,True,True,True,True,False,False,0,completed,39.46,RESULT=PASS,29,1,29,stop,16,8,536826,3417
+2,opencode,48,plain,litellm-head/default,2071a25d2a6a21a0,6b245e2051e6634a,bc336142b397cfcf,16,13,1,1,pass,,True,True,True,True,True,True,False,False,0,stop,19.62,RESULT=PASS,15,0,16,stop,7,1,182715,1502
+3,opencode,48,plain,litellm-head/default,2071a25d2a6a21a0,6b245e2051e6634a,bc336142b397cfcf,16,13,1,1,pass,,True,True,True,True,True,True,False,False,0,stop,21.34,RESULT=PASS,15,0,16,stop,7,1,182719,1523
+4,next,48,plain,litellm-head/default,9c8cff7a778ffb62,30cf3039b988d2d5,e4d9c244789babc4,28,19,1,1,pass pass,,True,True,True,True,True,True,False,False,1,completed,61.23,RESULT=PASS,27,1,27,stop,16,3,461555,4728

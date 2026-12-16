@@ -24,3 +24,12 @@ test("전체 파일, 불완전한 구간, 검색 위치를 구분하고 알 수 
   expect(results[2]).toMatchObject({hits:2,tui:[15]})
   expect(JSON.stringify(results)).not.toContain("private")
 })
+
+test("검색 결과는 허용 파일의 위치만 보존한다", () => {
+  const messages = [{role:"assistant",tool_calls:[{id:"x",function:{name:"grep",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"x",content:"./tui.ts:42: secret\nother.ts:5: secret\ntui.test.ts:7: secret"}]
+  const result = rangeProfile({messages}, ["tui.ts","tui.test.ts"])
+  expect(result[0].locations).toEqual([["tui.ts",42],["tui.test.ts",7]])
+  expect(JSON.stringify(result)).not.toContain("secret")
+  expect(JSON.stringify(result)).not.toContain("other.ts")
+})

@@ -117,6 +117,7 @@ const child = spawn("docker", [
   ...(independent ? ["-e", "CROAK_EVAL_INDEPENDENT_REVIEW=1"] : []),
   ...(requirementReview ? ["-e", "CROAKCODE_REQUIREMENT_REVIEW=1"] : []),
   ...(phaseHints ? ["-e", "CROAKCODE_PHASE_HINTS=1"] : []),
+  ...(process.env.CROAKCODE_MAX_TOOL_ROUNDS ? ["-e", "CROAKCODE_MAX_TOOL_ROUNDS=" + process.env.CROAKCODE_MAX_TOOL_ROUNDS] : []),
   "--pids-limit", "160", "--memory", "2g", "--cpus", "2",
   ...["workload.py", "run.py", "judge.py", "summarize.py", "cli-worker.py", "parser_task.py"].flatMap(name =>
     ["-v", import.meta.dir + "/" + name + ":/eval/" + name + ":ro"]),

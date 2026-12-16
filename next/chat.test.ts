@@ -627,6 +627,28 @@ test("한도 뒤 정리 요청에서 모델이 도구를 보내도 실행하지 
   expect(turn.text).toContain("모델이 진행 상황을 정리하지 못했습니다")
 })
 
+test("라운드 상한이 없으면 도구를 계속 실행하고 경고 없이 완료한다", async () => {
+  const bodies: Message[][] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const body = raw as { messages: Message[] }
+      bodies.push(body.messages)
+      if (bodies.length <= 40) return sseResponse([{ tool: true, filePath: `f-${bodies.length}.txt` }, { finish: "tool_calls" }])
+      return sseResponse([{ content: "끝", finish: "stop" }])
+    },
+  }
+  let executed = 0
+  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "계속" }],
+    [{ type: "function", function: { name: "read" } }],
+    async () => { executed += 1; return `결과 ${executed}` }, Infinity)
+  expect(executed).toBe(40)
+  expect(turn.outcome).toBe("completed")
+  expect(turn.text).toBe("끝")
+  expect(bodies.every((messages) => !messages.some((message) =>
+    typeof message.content === "string" && message.content.includes("라운드가")))).toBe(true)
+})
+
 test("갱신할 수 없는 게이트 세션은 인증 오류 코드와 로그인 안내를 남긴다", async () => {
   const trace: ChatTraceEvent[] = []
   const gate = {
@@ -1310,3 +1332,41 @@ test.each(["retry", "repeat", "prose", "example", "disabled"])("본문에 잘린
   expect(result.text.includes("[미완료]")).toBe(!complete)
   if (mode === "prose") expect(result.text).toContain("부분 답변")
 })
+
+for (const rounds of [1, 2]) {
+  test.each(["verified", "failed", "stale", "partial"])(
+    `검사 근거와 종료 사유를 분리한다 (허용 ${rounds}라운드) %s`, async mode => {
+      const events: ChatTraceEvent[] = []
+      const files = new Set<string>()
+      let requests = 0
+      const gate = {
+        publicKey: generateKeyPairSync("ed25519").publicKey,
+        async post() {
+          if (++requests === 1) {
+            const names = mode === "stale" ? ["edit", "shell", "edit"] : ["edit", "shell"]
+            return batchResponse(names, ["a.ts", "", "a.ts"], [[], ["bun", "test"], []])
+          }
+          return sseResponse([{ content: "RESULT=PASS", finish: "stop" }])
+        },
+      }
+      const targets = mode === "partial" ? ["a.ts", "b.ts"] : ["a.ts"]
+      const turn = await chatTurn(gate, { sid: "s", rid: "r" },
+        [{ role: "user", content: targets.map(file => "- " + file + " 수정").join("\n") }],
+        ["edit", "shell"].map(name => ({ type: "function", function: { name } })),
+        async call => {
+          if (call.function.name === "shell") return mode === "failed" ? "exit=1" : "exit=0"
+          files.add(JSON.parse(call.function.arguments).filePath)
+          return "edited"
+        }, rounds, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        { onTrace: e => events.push(e) })
+      expect(requests).toBe(2)
+      expect(turn.text).toContain("RESULT=PASS")
+      expect(turn.outcome).toBe(rounds === 1 ? "tool_round_limit" : "completed")
+      const audit = events.find(e => e.type === "verification")
+      expect(audit).toMatchObject({
+        zero: Number(mode === "verified" || mode === "partial"),
+        failed: Number(mode === "failed"), stale: Number(mode === "stale"), unknown: 0,
+      })
+      expect(targets.every(file => files.has(file))).toBe(mode !== "partial")
+    })
+}

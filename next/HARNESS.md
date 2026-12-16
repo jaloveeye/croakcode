@@ -14,7 +14,7 @@ CroakCode Next의 하네스는 모델의 제안을 실제 작업으로 바꾸고
 
 ## 진행과 예산
 
-역할의 `maxToolRounds`는 JSON·Markdown에서 읽고 주 작업·위임에 적용한다. 도구 라운드가 소진되면 도구 사용을 끈 마지막 요청으로 진행 상황을 정리한다. `run`은 정리 답변과 산출물을 보존하고 `tool_round_limit` 및 종료 코드 1을 반환한다. 쓰기 도구가 노출된 일반 턴에서는 `read`, `glob`, `grep`, `repo_overview`, `lsp`만 호출한 라운드가 4회 연속되면 방향 전환을 한 번 안내한다. 네 라운드는 실험 기준이다. 첫 산출물까지의 라운드와 검증 성공률을 함께 측정해 기준이 적절한지 확인한다. [agents.ts](./agents.ts) · [session.ts](./session.ts) · [chat.ts](./chat.ts) · [cli.ts](./cli.ts)
+역할의 `maxToolRounds`는 JSON·Markdown에서 읽고 주 작업·위임에 적용한다. 기본값은 상한 없음이고 `maxToolRounds: 0`이나 `CROAKCODE_MAX_TOOL_ROUNDS=0`도 상한 없음을 뜻한다. 유한 상한을 명시했을 때만 도구 라운드가 소진되면 도구 사용을 끈 마지막 요청으로 진행 상황을 정리한다. `run`은 정리 답변과 산출물을 보존하고 `tool_round_limit` 및 종료 코드 1을 반환한다. 쓰기 도구가 노출된 일반 턴에서는 `read`, `glob`, `grep`, `repo_overview`, `lsp`만 호출한 라운드가 4회 연속되면 방향 전환을 한 번 안내한다. 네 라운드는 실험 기준이다. 첫 산출물까지의 라운드와 검증 성공률을 함께 측정해 기준이 적절한지 확인한다. [agents.ts](./agents.ts) · [session.ts](./session.ts) · [chat.ts](./chat.ts) · [cli.ts](./cli.ts)
 
 ## 권한과 운영체제 실행 경계
 
@@ -149,3 +149,28 @@ OpenCode의 한 메시지 첨부 수와 전체 모델 요청의 이미지 수가
 - 한계
 
 각 기록에는 확인한 결과와 남은 한계를 남긴다. 우선순위는 [GOAL.md](./GOAL.md), 상세 증거는 [EQUIVALENCE.md](./EQUIVALENCE.md)에 연결한다.
+
+### 2026-12-16 · run 결과에서 검증 근거 읽기
+
+`run --format json`과 `trace-json`의 마지막 `done` 이벤트, `final-json` 결과에 아래 필드가 추가된다. 기존 종료 코드, status, turnOutcome과 일반 텍스트 출력은 유지한다.
+
+```json
+{
+  "status": "tool_round_limit",
+  "turnOutcome": "tool_round_limit",
+  "verification": {"status":"passed","zero":1,"failed":0,"unknown":0,"stale":0},
+  "requirements": "unassessed"
+}
+```
+
+이 예시는 도구 라운드를 소진했고 마지막 편집 이후 관찰한 테스트 명령 한 종류가 정상 종료된 경우다. 요구사항을 모두 충족했는지는 외부에서 확인해야 한다. 요구사항을 자동 채점하지 않으므로 requirements는 현재 항상 unassessed다.
+
+- 이번 턴에서 인식한 편집 도구와 테스트 명령을 대상으로 한다. 같은 명령과 인자 조합은 최신 결과만 센다. 셸로 직접 변경한 파일, 임의의 스크립트 내부 동작, 이전 턴의 테스트는 포괄하지 않는다.
+- 상태 우선순위는 failed(실패), unknown(종료 코드 미확인), stale(최신 편집 이전 결과만 존재), passed(최신 편집 뒤 정상 종료만 확인), unverified(사용 가능한 근거 없음) 순이다. 여러 명령의 상태가 섞이면 개별 건수도 확인한다.
+- 편집 없는 조회나 검사만 수행한 턴에는 편집 후 검증 근거가 없어 unverified가 될 수 있다. 오류로 done 자체가 없으면 기존 오류 이벤트와 프로세스 종료 코드를 확인한다.
+
+### 로컬 TUI에서 작업 진행 확인
+
+- 응답 대기 중에는 대화창에 대기 안내가 나타난다. 추론 데이터가 도착하면 접힌 상태에서 수신량을 표시한다. 진행 중인 내용은 display_thinking 단축키(기본 Ctrl+R)로 펼치거나 접을 수 있다. 공급자가 보내지 않은 내용은 표시할 수 없다.
+- 응답 스트림의 새 조각이 15초 이상 없으면 진행 줄에 수신 대기 시간과 전체 경과 시간을 함께 표시한다. 도구 실행 및 사용자 승인 대기는 별도 단계다.
+- 도구 묶음이 끝나면 모델이 함께 보낸 공개 설명을 남긴다. 첫 조회와 이후 누적 조회 5회마다 읽기·검색 수를 표시한다. 편집과 셸 명령 결과도 알려 준다. 테스트 정상 종료는 전체 요구 충족을 의미하지 않는다. 진행 요약은 화면용이며 모델 대화 이력이나 CLI 출력에 추가되지 않는다.
