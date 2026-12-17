@@ -120,7 +120,7 @@ OpenCode뿐 아니라 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/dee
 | 공개 하네스 비교 | [평가 준비](./EQUIVALENCE.md#공개-하네스-평가-준비): OpenCode 설정 선택·모의 실행 확인. [도구 연속 호출 검증](./EQUIVALENCE.md#로컬-모의-게이트) 확인. Next·OpenCode는 테스트 실행, DSH는 셸 거부. [실모델 복구 과제](./EQUIVALENCE.md#실모델-설정-복구-과제)에서도 동일한 제한을 확인했다 |
 | 게이트 대조 | [croakagent 41db048 정적 확인](./EQUIVALENCE.md#게이트-저장소-대조). 실서버 미검증 |
 | 이번 작업 검증 | [독립 검토 10회](./EQUIVALENCE.md#독립-검토-전후-비교): 사전 채점 실패 5건 중 통과 전환 0건. 검토 모듈 2건·평가기 자체 검사 5종 통과. 이전: [요구사항 대조](./EQUIVALENCE.md#요구사항-대조-실험) 및 Linux 전체 1011건 통과. 이전 검증: 바이너리 빌드와 Linux PTY 검사 44개 통과. 실제 PTY에서 Alt+1로 문구를 넣고 이어서 편집했다. [요약과 요청 검증](./EQUIVALENCE.md#도구-결과를-줄인-뒤에도-넘치는-턴의-요약) · [TUI 검증](./EQUIVALENCE.md#프롬프트-단축키-검증) |
-| WSL 로컬 설치 | `croakcode`에서 [표 구분선 수정판](./EQUIVALENCE.md#표-헤더-구분선과-마우스-좌표) `0.7.19-dev.616ac181574c` 사용. TUI E2E 48건, SHA-256, 버전과 도움말을 확인했다. 기존 실행 세션은 재시작 시 적용된다. |
+| WSL 로컬 설치 | WSL의 `croakcode` 실행 경로에 `0.7.19-dev.74d2302a632b` 설치. 기본 32라운드 제한이 있던 `0f50254` 빌드를 백업했다. 기본 설정 40라운드 완료와 명시적 32라운드 상한 회귀 테스트, Linux TUI E2E 및 설치 파일 체크섬 확인. 실행 중인 세션은 다시 열면 적용된다. |
 | WSL 리포트 1차 재현 | 동일 `dev-main`·`high`로 순차 실행했다. 첫 파일은 croakcode 11분 21초, OpenCode 7분 40초. 둘 다 Chromium 렌더링을 확인했다. croakcode는 11분 53초에 게이트 403, OpenCode는 12분 31초까지 최종 답변 미확인. 정상 종료 보조 검사에서는 두 TUI의 실시간 표시·종료 후 유지·재열기 복원을 확인했다. [재현 결과](./EQUIVALENCE.md#wsl-리포트-1차-재현-결과-2026-12-10) |
 | 승인 거부 뒤 턴 유지 | 로컬 정책·사용자 승인·게이트 permit 거부와 쓰기 사전 검사 오류는 permit 세션에서 첫 요청부터 게이트 계약의 미실행 결과로 제출한다. 실제 게이트의 `pwd` 거부 → 읽기 → 최종 답변에서 이전 WSL 빌드는 403 복구 1회, 수정본은 0회였다. 리포트 전체 재실행은 미검증이다 |
 | `next` 테스트 기록 | 930 pass / 0 fail (`bun test ./next --only-failures`, 48개 파일, 2026-12-09). `bun run build:next` 통과. Linux PTY E2E 42개 검사 통과(무인자 홈·탭 제목·홈 스크롤·`/status`·종료 resume 안내·로컬/원격 TUI). 별도 PTY 비교에서 `none` 턴의 로컬 SSH가 Esc 후 26ms에 닫히고 142ms에 중단 표시를 확인했다. 세션/run CLI 표면·run JSON 이벤트·usage/cache 계산·스트림 상한·좁은 화면 표 접기·스트리밍 스크롤 앵커·모델 내부 스트림·doom loop·스트림 idle/compaction 예외·부분 답변 보존·모델별 추론 수준 저장·밀리초 진행 갱신·멀티라인 입력·resume 이전 대화 복원·질문 대화상자·403 permit 복구·전체 명령 메뉴·다음 행동 Tab 제안·실행 중 셸 취소·큰 파일 부분 읽기·상태 확인 예산·permit 복구 뒤 run 이벤트·ripgrep 정규식 검색·중단 부분 저장·출력 원문 보관·5xx 재시도·read_before_write/read_dedup 테스트 포함 |
@@ -457,6 +457,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-17 | WSL 로컬 설치 | `74d2302`에서 빌드한 기본 상한 해제판으로 로컬 바이너리 교체 | 기본 설정 40라운드 완료, 명시 32라운드 제한 확인, TUI E2E 통과, 설치 체크섬 일치. |
 | 2026-12-17 | 작업 트리 | [자체 수정 실험](BENCHMARK.md#2026-12-17--croakcode에-자체-개선-작업-맡기기) | [격리 실행기](../scripts/next-regression/self_trial.py)로 세 번 실행. 보완 후보 추가 반례 통과, 제품 적용 보류. |
 | 2026-12-17 | 작업 트리 | DSH 첫 편집 대조·Next 요청 분기 | [23번째 요청 비교](regression-1214/locations/decisions.json) 실제 실행 두 건 모두 변경 없음. |
 | 2026-12-17 | 작업 트리 | [실행 경로 대조](BENCHMARK.md#한글-선택-과제의-실행-결과) | [DSH 2건과 Next·OpenCode 각 1건](regression-1214/locations/peers.json). 마지막 편집 뒤 테스트 구분. |
