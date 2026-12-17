@@ -55,6 +55,7 @@ OpenCode뿐 아니라 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/dee
 | 항목 | 값 |
 |---|---|
 | 기준일 | 2026-12-17 |
+| 자체 개발 | [자체 수정 실험](BENCHMARK.md#2026-12-17--croakcode에-자체-개선-작업-맡기기) 순차 예시 조건에서 구현·검증·완료. 한글 선택 개선 미확인. |
 | 요구 재확인 | [23번째 요청 비교](regression-1214/locations/decisions.json) 두 쌍 모두 기본·안내에서 즉시 편집 없음. |
 | 한글 선택 비교 | [실행 경로 대조](BENCHMARK.md#한글-선택-과제의-실행-결과) DSH만 독립 검사 통과. 네 실행 모두 종합 미완료. |
 | 탐색과 편집 | [한글 선택 위치 비교](BENCHMARK.md#위치를-읽은-시점과-최초-편집) 기본 조건은 요청 13까지 두 위치 반환, 편집 없음. |
@@ -114,7 +115,7 @@ OpenCode뿐 아니라 [DSH(DeepSeek Harness)](https://github.com/deepseek-ai/dee
 | 턴 내 텍스트 맥락 복구 | 큰 도구 결과를 줄인 뒤에도 넘치면 오래된 이력을 작업 요약으로 줄여 같은 라운드를 이어 간다. 현재 요청과 최신 도구 호출·결과의 ID는 모델에 그대로 전달한다. 실제 읽기 1회와 SQLite의 원문·최종 답변을 모의 게이트로 검증했다. [맥락 요약 회귀](./EQUIVALENCE.md#도구-결과를-줄인-뒤에도-넘치는-턴의-요약) |
 | 요청 구성 실험 | 같은 모델에서 기본·도구 지연·고정 접두부가 각각 3/3 완료됐다. 도구 지연의 첫 입력은 3,010→1,910토큰이다. 고정 접두부는 변동 안내가 달라져도 첫 시스템 메시지를 유지한다. [같은 모델의 요청 측정](./EQUIVALENCE.md#같은-모델의-요청-구성-실험) |
 | 평가기 버그 과제 | [실제 모듈 복사본 비교](./EQUIVALENCE.md#평가기-버그-수정-과제). 1,536토큰에서 모두 수정 전 종료. 4,096토큰에서는 결과물 3/3 통과, 180초 내 완료 0/3. 장기 작업 재개는 미검증 |
-| Linux CLI 실모델 비교 | [23번째 요청 비교](regression-1214/locations/decisions.json) 안내 추가 보류. [실행 경로 대조](BENCHMARK.md#한글-선택-과제의-실행-결과) Next·OpenCode 편집 없음. [한글 선택 위치 비교](BENCHMARK.md#위치를-읽은-시점과-최초-편집) 좌표 제공 시 독립 검사만 통과. [이력 기반 4과제](regression-1214/history-pair/scores.csv) 각 1/4, 셀당 1회. [6개 수정 과제](regression-1214/product-matrix/current.csv) 최신 Next 6/6. 파서 비용 원인 미확인. [동일 과제 각 3회](./EQUIVALENCE.md#linux-cli-실모델-비교): 결과물은 모두 통과. 자체 테스트 포함 Next·OpenCode 각 3/3, DSH 0/3(셸 격리 미지원). 운영 게이트 로그인 미검증 |
+| Linux CLI 실모델 비교 | [자체 수정 실험](BENCHMARK.md#2026-12-17--croakcode에-자체-개선-작업-맡기기) 두 후보 모두 한글 선택 미완료. [23번째 요청 비교](regression-1214/locations/decisions.json) 안내 추가 보류. [실행 경로 대조](BENCHMARK.md#한글-선택-과제의-실행-결과) Next·OpenCode 편집 없음. [한글 선택 위치 비교](BENCHMARK.md#위치를-읽은-시점과-최초-편집) 좌표 제공 시 독립 검사만 통과. [이력 기반 4과제](regression-1214/history-pair/scores.csv) 각 1/4, 셀당 1회. [6개 수정 과제](regression-1214/product-matrix/current.csv) 최신 Next 6/6. 파서 비용 원인 미확인. [동일 과제 각 3회](./EQUIVALENCE.md#linux-cli-실모델-비교): 결과물은 모두 통과. 자체 테스트 포함 Next·OpenCode 각 3/3, DSH 0/3(셸 격리 미지원). 운영 게이트 로그인 미검증 |
 | 실제 로컬 추론 | [Qwen 다중 파일 과제](./EQUIVALENCE.md#실모델-다중-파일-과제) 3/3 성공, 평균 12.45초. [Next chatTurn 실모델 읽기](./EQUIVALENCE.md#실제-로컬-모델-읽기-검증) 3/3 성공. 임시 서명 허가 사용, 운영 게이트 미검증 |
 | 공개 하네스 비교 | [평가 준비](./EQUIVALENCE.md#공개-하네스-평가-준비): OpenCode 설정 선택·모의 실행 확인. [도구 연속 호출 검증](./EQUIVALENCE.md#로컬-모의-게이트) 확인. Next·OpenCode는 테스트 실행, DSH는 셸 거부. [실모델 복구 과제](./EQUIVALENCE.md#실모델-설정-복구-과제)에서도 동일한 제한을 확인했다 |
 | 게이트 대조 | [croakagent 41db048 정적 확인](./EQUIVALENCE.md#게이트-저장소-대조). 실서버 미검증 |
@@ -456,6 +457,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-17 | 작업 트리 | [자체 수정 실험](BENCHMARK.md#2026-12-17--croakcode에-자체-개선-작업-맡기기) | [격리 실행기](../scripts/next-regression/self_trial.py)로 세 번 실행. 보완 후보 추가 반례 통과, 제품 적용 보류. |
 | 2026-12-17 | 작업 트리 | DSH 첫 편집 대조·Next 요청 분기 | [23번째 요청 비교](regression-1214/locations/decisions.json) 실제 실행 두 건 모두 변경 없음. |
 | 2026-12-17 | 작업 트리 | [실행 경로 대조](BENCHMARK.md#한글-선택-과제의-실행-결과) | [DSH 2건과 Next·OpenCode 각 1건](regression-1214/locations/peers.json). 마지막 편집 뒤 테스트 구분. |
 | 2026-12-17 | 작업 트리 | 탐색 좌표·반복 재생 | [한글 선택 위치 비교](BENCHMARK.md#위치를-읽은-시점과-최초-편집) 3건. 반복 안내 후보 미채택. |

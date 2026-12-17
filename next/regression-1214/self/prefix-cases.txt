@@ -1,0 +1,18 @@
+
+test.each(["xab ab", "xabc abc", "xabcde ab ab", "xabcde abc abc", "xabcde abcd abcd"])("prefix %s", async segments => {
+  const paths = segments.replaceAll(" ", "")
+  let calls = 0
+  const notices: number[] = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, body: unknown) {
+      const filePath = paths[calls++]
+      if (JSON.stringify(body).includes("[croakcode 반복 탐색 안내]")) notices.push(calls)
+      return filePath ? sseResponse([{tool:true,filePath},{finish:"tool_calls"}])
+        : sseResponse([{content:"done",finish:"stop"}])
+    },
+  }
+  await chatTurn(gate,{sid:"s",rid:"r"},[{role:"user",content:"fix"}],
+    ["read","edit"].map(name => ({type:"function",function:{name}})), async () => "same", 24)
+  expect(notices).toEqual([paths.length + 1])
+})

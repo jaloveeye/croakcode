@@ -688,3 +688,34 @@ DSH 설치본 dsh-tool-fs/lib/index.js:1455–1481은 방금 만들거나 편집
 안내는 두 경우 입력 247토큰을 추가했다. 즉시 편집 제안은 양쪽 모두 0/2였다. 두 실행 모두 파일 변경과 독립 통과가 없었다. 별도 요청은 각 1회로 실제 도구 실행에 포함하지 않았다. 출력된 도구 종류만 비교하며 같은 grep도 인자 동일성은 알 수 없다. 최초 요구 재제시와 수정 지시를 묶은 한 조건의 결과이며 각 요소의 효과를 분리할 수 없다.
 
 사후 검색(12월 17일) “site:arxiv.org coding agent reminders interference interventions repeated search loops software engineering trajectories agent scaffolding”. [Deterministic Anchoring](https://arxiv.org/abs/2606.26979)은 검색과 읽기를 반복하는 흐름에서 구조적 관계를 다룬다. 이 검색 범위에서 이번 안내의 효과를 직접 검증한 논문은 확인하지 못했다. 안내는 제품에 반영하지 않는다. 다음은 일반 안내 없이 이미 읽은 곳의 함수명·줄 범위를 함께 제시하는 조건과 같은 길이의 위치 없는 조건을 비교한다. 정답 위치나 숨긴 검사 정보는 입력하지 않는다.
+
+### 2026-12-17 · CroakCode에 자체 개선 작업 맡기기
+
+사전 검색 “site:arxiv.org Darwin Godel Machine self improving coding agents evaluation held out”. [Darwin Gödel Machine](https://arxiv.org/abs/2505.22954)은 에이전트가 작성한 변경을 별도 코딩 과제로 검증한다. 여기서는 9dda8b5의 Next 바이너리와 소스를 분리하고 단일 개발 요청 수행 능력부터 본다. 대상은 일반 탐색 안내 후에도 같은 단일 조회가 2~4개 주기로 반복되는 현상이다. 기존 chat 테스트 보존, 새 테스트의 원본 실패·수정본 통과, 비공개 재생 통과, 수정 후 테스트 실행과 완료 보고를 각각 확인한다. 모델에는 기존 후보 패치와 채점 코드를 제공하지 않는다. 후보가 통과하면 별도 빌드에서 한글 선택 실사용 과제를 검증한다. 테스트 통과만으로 제품에 채택하지 않는다.
+
+첫 실행 후 추가한 진단 조건은 새로운 원본 복사본에 순차 read 예시와 테스트 추가 방식만 명확히 한다. 첫 실행은 단일 조회의 주기를 병렬 배치 문제로 해석했다. 안내 두 부분이 함께 달라지고 실행별 편차가 있으므로 결과 차이를 한 문구의 인과 효과로 간주하지 않는다.
+
+#### 자체 수정의 판정 범위
+
+[실행기](../scripts/next-regression/self_trial.py)는 9dda8b5의 next 최상위 구현 파일, 두 템플릿, chat.test.ts를 일회용 컨테이너에 복제한다. 사용자 요청에 대상 파일과 반복 안내 형식을 명시했다. 같은 빌드의 Next가 작성한 패치를 [별도 집계기](../scripts/next-regression/self_report.py)로 추출했다. 독립 검사에는 이전에 보관한 반복 안내 후보의 테스트를 사용했다. 그 후보 코드는 작업 컨테이너에 제공하지 않았다. 실행기에서 허용하는 셸은 Bun 테스트를 호출하는 Python 실행기뿐이다.
+
+| 조건 | 요청 | 첫 변경 | 종료 | 판정 |
+|---|---:|---:|---:|---|
+| [기본](regression-1214/self/first/result.json) | 48 | 42.73초 | 150.50초 | 병렬 배치로 오해, 테스트 실패 |
+| [순차 예시](regression-1214/self/example/result.json) | 35 | 34.98초 | 101.38초 | 기존·추가·숨긴 검사 통과, 완료 보고 |
+
+[첫 패치](regression-1214/self/first/candidate.patch)는 여러 도구가 한꺼번에 호출된 배치를 비교하고 일반 안내 뒤 기록을 멈추는 조건을 남겼다. 테스트 도우미도 변경했고 디버그용 model_error 기록이 남았다. [두 번째 패치](regression-1214/self/example/candidate.patch)는 안내 상태를 분리했다. 원인 보고에서 일반 안내 이후 관찰이 멈추는 문제와 두 호출만 비교하는 조건을 정확히 짚었다. 마지막 변경 이후 테스트를 통과했다.
+
+추가 검토에서 두 번째 패치는 최대 여덟 항목의 창 전체를 절반씩 비교해 관련 없는 앞선 조회가 남는 경우를 놓쳤다. [접두 조회가 섞인 반례](regression-1214/self/prefix-cases.txt)를 원본 chat.test.ts에 붙여 후보 구현을 별도 확인하니 5개 중 4개 실패했다. 이 검사는 최초 통과 뒤 추가했다. [한글 선택 과제](regression-1214/self/example/transfer.json)는 48회, 76.69초, 편집 없음, 반복 안내 미발동이다. 수정 기능이 작동한 경우의 효과는 미확인이다.
+
+SELF_REPAIR=1은 원본 실행 바이너리에 두 번째 패치가 적용된 소스를 맡긴다. X→A→B→A→B 한 가지 반례를 알려 주고 다른 길이와 주기의 경우까지 검사한다. 추출된 패치는 모두 9dda8b5 기준이다.
+
+#### 반례를 받은 뒤의 보완
+
+[보완 패치](regression-1214/self/repair/candidate.patch)와 [17요청 기록](regression-1214/self/repair/result.json). 첫 변경 27.78초, 43.22초에 오류 종료. 추가 반례와 기존 검사를 통과했으며 새로 작성한 테스트는 직전 후보에서 실패했다. 별도 빌드의 chat.test.ts와 원본 테스트에 반례를 붙인 prefix.test.ts도 모두 통과했다. 두 파일이 기존 테스트를 공유해 180회 실행 건수를 서로 다른 테스트 개수로 해석할 수 없다.
+
+마지막 모델 요청들에서 같은 셸 인자 해시가 두 번 연속 확인되고 실행 기록의 마지막 테스트 수는 null이었다. 세 번째 동일 호출 중단과 일치하는 정황이 있지만 종료 사유 원문이 없어 확정하지 않는다. 정상 보고가 없고 셸 검증 기록이 완결되지 않아 종합 실패로 판정했다. 구현은 8개 창 안의 모든 구간을 검사하므로 홀수 길이의 불필요한 비교도 수행한다. 안내 문구도 길이와 무관하게 두 호출로 표현한다. 독립 검사 통과와 제품 채택을 분리한다.
+
+사후 검색(12월 17일) “site:arxiv.org SWE bench plausible patches hidden tests incomplete agent patches generalization software repair test overfitting”. [Are Benchmark Tests Strong Enough?](https://arxiv.org/abs/2604.01518)는 기존 검사를 통과한 변형을 추가 테스트로 구별한다. 여기서는 대규모 변이 실험이 아니라 수동 코드 검토에서 나온 반례 다섯 개다. 한 사례의 통과를 자율 자기개선 능력으로 일반화하지 않는다.
+
+[보완 빌드의 한글 선택 재측정](regression-1214/self/repair/transfer.json)도 80.12초, 48요청, 편집 없음으로 끝났다. 중복을 뺀 3,284줄이 반환됐고 권한 거절은 없었다. 두 후보 모두 이 과제에서 반복 안내가 발동하지 않았다. 따라서 탐색을 개선했다는 증거가 없고 안내가 발동했을 때의 효과도 미확인이다.

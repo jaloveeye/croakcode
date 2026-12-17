@@ -1,0 +1,128 @@
+--- a/next/chat.ts
++++ b/next/chat.ts
+@@ -84,6 +84,8 @@
+ const DOOM_LOOP_THRESHOLD = 3
+ const TOOL_ROUND_WARNING = 8
+ const DISCOVERY_ROUND_THRESHOLD = 4
++// 같은 인자·결과의 단일 탐색 호출이 이 주기만큼 두 번 이어지면 반복으로 본다.
++const DISCOVERY_REPEAT_CYCLES = 2
+ const DISCOVERY_TOOLS = new Set(["read", "glob", "grep", "repo_overview", "lsp"])
+ const DEFERRED_TOOLS_NOTICE = "[croakcode 도구 안내] 현재 작업에 필요한 도구가 목록에 없다면 읽기 전용 repo_overview를 먼저 호출한다. 다음 요청에서 이 역할에 허용된 나머지 도구가 제공된다."
+ const CHECK_SUMMARY_TIMEOUT_MS = 8_000
+@@ -1028,6 +1030,8 @@
+   let timeNoticeSent = false
+   // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
+   const discoveryWindow: string[] = []
++  // 여러 호출을 묶은 탐색 주기가 같은 순서로 되풀이되는지 확인한다.
++  const discoveryCycles: string[] = []
+   const discoveryTurn =
+     turnOptions?.toolBudget === undefined &&
+     tools.some((tool) => {
+@@ -1088,9 +1092,13 @@
+     }
+     const alternating = discoveryWindow.length === 4 && discoveryWindow[0] !== discoveryWindow[1]
+       && discoveryWindow[0] === discoveryWindow[2] && discoveryWindow[1] === discoveryWindow[3]
++    // 같은 순서의 탐색 주기가 두 번 이어지면 결과가 그대로라는 뜻이므로 반복으로 본다.
++    const repeatedCycle = discoveryCycles.length === DISCOVERY_REPEAT_CYCLES
++      && discoveryCycles[0] === discoveryCycles[1]
+     if (!finalizing && !discoveryNoticeSent && !unrunHints.length && !progress.pending &&
+-        (alternating || (discoveryTurn && progress.phase === "explore" && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
+-      const notice = alternating
++        (alternating || repeatedCycle ||
++          (discoveryTurn && progress.phase === "explore" && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
++      const notice = alternating || repeatedCycle
+         ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
+         : "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다."
+       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
+@@ -1559,6 +1567,24 @@
+       } else {
+         discoveryRounds = 0
+       }
++      // 단일 호출이 아닌 탐색 배치는 호출 순서와 결과를 한 주기로 묶어 두 주기만 비교한다.
++      // 결과가 하나라도 달라지면 지문이 달라져 반복으로 보지 않는다.
++      const cycleResults = calls.map((call) => history.findLast((message) =>
++        message.role === "tool" && message.tool_call_id === call.id))
++      if (!discoveryNoticeSent && remainingCalls === undefined && calls.length > 1
++          && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))
++          && cycleResults.every((message) => message?.role === "tool"
++            && typeof message.content === "string" && message.content !== UNRUN_RESULT)) {
++        const cycle = createHash("sha256")
++        for (const [index, call] of calls.entries()) {
++          cycle.update(callSignature(call)).update("\0").update(cycleResults[index]!.content as string).update("\0")
++        }
++        discoveryCycles.push(cycle.digest("hex"))
++        if (discoveryCycles.length > DISCOVERY_REPEAT_CYCLES) discoveryCycles.shift()
++      } else {
++        discoveryCycles.length = 0
++      }
++      trace({ type: "model_error", round: round + 1, attempt: 1, reason: `cycles=${discoveryCycles.length}:${discoveryCycles.join(",").slice(0, 12)}:calls=${calls.length}:notice=${discoveryNoticeSent}` })
+       // 도구 배치가 끝난 뒤 다음 모델 요청 전에 이력을 알린다. 관찰자 오류는 턴을 막지 않는다.
+       if (turnOptions?.onCheckpoint) {
+         try {
+--- a/next/chat.test.ts
++++ b/next/chat.test.ts
+@@ -1026,10 +1026,10 @@
+   expect(result.outcome).toBe("error")
+ })
+
+-function batchResponse(names: string[], paths?: string[], commands?: string[][]) {
++function batchResponse(names: string[], paths?: string[], commands?: string[][], indices?: number[]) {
+   const tool_calls = names.map((name, index) => ({
+     index, id: "batch_" + index, type: "function",
+-    function: { name, arguments: JSON.stringify({ index, filePath: paths?.[index], command: commands?.[index]?.[0], args: commands?.[index]?.slice(1) }) },
++    function: { name, arguments: JSON.stringify({ index: indices?.[index] ?? index, filePath: paths?.[index], command: commands?.[index]?.[0], args: commands?.[index]?.slice(1) }) },
+   }))
+   const packet = { choices: [{ index: 0, delta: { tool_calls }, finish_reason: "tool_calls" }] }
+   return new Response("data: " + JSON.stringify(packet) + "\n\ndata: [DONE]\n\n", {
+@@ -1370,3 +1370,51 @@
+       expect(targets.every(file => files.has(file))).toBe(mode !== "partial")
+     })
+ }
++
++test.each([
++  { label: "같은 결과 두 주기", changed: false, repeats: [5] },
++  { label: "결과가 달라지면 반복이 아니다", changed: true, repeats: [] },
++])("여러 호출 탐색 주기 반복 — $label", async ({ changed, repeats }) => {
++  // 일반 탐색 안내가 붙은 뒤에도 같은 순서의 탐색 배치가 두 주기 이어지는지 확인한다.
++  const batches = [["read"], ["read"], ["read"], ["read"],
++    ["glob", "grep"], ["read"], ["glob", "grep"], ["read"]].map((batch, index) =>
++      batch.map((name, offset) => ({ name, index: index * 10 + offset })))
++  const seen: number[] = []
++  let posted = 0
++  const gate = {
++    publicKey: generateKeyPairSync("ed25519").publicKey,
++    async post(_route: string, raw: unknown) {
++      const batch = batches[posted++]
++      if (JSON.stringify(raw).includes("[croakcode 반복 탐색 안내]")) seen.push(posted)
++      return batch ? batchResponse(batch.map(item => item.name), undefined, undefined, batch.map(item => item.index))
++        : sseResponse([{ content: "done", finish: "stop" }])
++    },
++  }
++  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
++    ["read", "glob", "grep", "edit"].map(name => ({ type: "function", function: { name } })),
++    async call => changed ? `${call.function.name}:${posted}` : "same", 32)
++  expect(seen).toEqual(repeats)
++  expect(turn.text).toBe("done")
++  expect(turn.messages.filter(m => m.role === "tool")).toHaveLength(batches.length)
++  expect(JSON.stringify(turn.messages)).not.toContain("[croakcode 반복 탐색 안내]")
++})
++
++test("탐색 주기 반복 안내는 한 턴에 한 번만 보낸다", async () => {
++  const batches = Array.from({ length: 6 }, () => [["glob", "grep"], ["read"]]).flat()
++  const seen: number[] = []
++  let posted = 0
++  const gate = {
++    publicKey: generateKeyPairSync("ed25519").publicKey,
++    async post(_route: string, raw: unknown) {
++      const batch = batches[posted++]
++      if (JSON.stringify(raw).includes("[croakcode 반복 탐색 안내]")) seen.push(posted)
++      return batch ? batchResponse(batch) : sseResponse([{ content: "done", finish: "stop" }])
++    },
++  }
++  const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
++    ["read", "glob", "grep", "edit"].map(name => ({ type: "function", function: { name } })),
++    async () => "same", 32)
++  expect(seen).toEqual([5])
++  expect(turn.text).toBe("done")
++  expect(turn.messages.filter(m => m.role === "tool")).toHaveLength(batches.length)
++})
