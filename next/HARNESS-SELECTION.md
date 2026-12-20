@@ -6,6 +6,60 @@
 
 2026-12-14 · OpenCode, DeepSeek Harness(DSH), Codex CLI, CroakCode Next 조사
 
+[2026-12-18 코딩 하네스 10개 조사](#2026-12-18-코딩-하네스-10개-조사)
+
+## 2026-12-18 정규 비교군과 최근 도구
+
+정규 실행 비교군은 **OpenCode와 Pi**로 정했다. OpenCode는 같은 로컬 모델을 쓰는 일상 작업의 비교군, Pi는 코어와 확장을 나눈 구조의 비교군이다. [후속 평가 조건](BENCHMARK.md#후속-실사용-비교군)
+
+최근 동향은 12월 18일에 `December 2026 coding agent star growth`, `Oh My Pi recent releases`, `Orca weekly stars`, `Droid 1.0 harness`, `Grok Build terminal Cursor`로 검색했다. 증가량은 각 집계의 기간을 함께 표기했다. 출시와 통합 발표는 제품 변화의 근거로 사용했다.
+
+| 도구 | 최근 확인한 변화 | CroakCode에 참고할 점 |
+|---|---|---|
+| Oh My Pi | 12월 16일까지 91일간 GitHub 스타 9,833개 증가(+31.3%). 같은 보고서의 90일 안정 릴리스는 112개다. [TerminalBlog 집계](https://terminalblog.com/blog/state-of-open-source-coding-agents-december-2026/) | Pi 계열 코딩 하네스에 LSP를 붙여 파일을 쓴 직후 진단을 반환한다. 편집 후 실패를 일찍 발견하는 설계를 비교할 수 있다. [공식 저장소](https://github.com/can1357/oh-my-pi) |
+| Orca | 12월 9~16일 공개 추적에서 주간 환산 스타 증가가 약 19,551개였다. 해당 추적 표본에서 5회 연속 선두다. [주간 스냅샷](https://github.com/weijt606/ai-agent-map/blob/main/agents/README.md) | OpenCode와 Pi를 실행해 작업별 Git worktree, 원격 세션, 모바일 확인을 관리한다. 주업무에서 여러 에이전트를 운영하는 UI와 흐름을 참고한다. [공식 저장소](https://github.com/stablyai/orca) |
+| Grok Build 2.0 | 11월 30일 Cursor와 Grok Build의 제품 통합을 발표했다. 2.0 변경 이력은 Cursor 하네스와 타사 모델, 워크플로를 한 TUI에 연결한 내용을 기록한다. [공식 발표](https://grok.com/news/cursor-is-now-grok-build) · [변경 이력](https://grok.com/product/build/changelog?date=2026-12-03) | 세션 분기·재개, 원격에서 진행 확인과 승인, 기존 작업을 이어가는 UX가 비교 소재다. |
+| Factory Droid 1.0 | 10월 29일 공개했다. 프로그램으로 여러 도구를 실행하고 요약된 결과를 모델에 반환하는 방식을 기본값으로 삼았다. [Factory 기술 글](https://factory.com/news/frontier-harness) | 반복 모델 요청과 도구 결과 입력량을 줄이는 다른 접근이다. Factory의 자체 성능 수치는 CroakCode 실행 결과로 사용하지 않는다. |
+
+우선 살펴볼 구현은 Oh My Pi의 편집 직후 진단이다. LSP 진단은 편집 단계의 언어 오류를 확인하는 근거가 되고, 요구사항별 독립 검사는 실행 동작을 판정한다. Orca의 상승세는 여러 기존 에이전트를 관리하는 도구에 대한 관심을 나타내는 수치로 해석한다. 작업 완수율과 로컬 게이트 호환은 별도의 실행 확인이 필요하다.
+
+### OpenBot과 에이전트 운영 도구
+
+2026년 12월 18일에 `OpenBot OpenCode Pi providers`, `CopilotKit OpenBot AG-UI`, `Paseo T3 Code Orca OpenCode Pi`를 검색하고 공식 저장소와 연동 문서를 확인했다. 이름이 같은 [openbot-hub/OpenBot](https://github.com/openbot-hub/openbot)(GitHub 스타 17.7k)과 [CopilotKit/OpenBot](https://github.com/CopilotKit/OpenBot)(15.9k)은 별개의 제품이다.
+
+| 도구 | 실행·운영에서 참고할 점 |
+|---|---|
+| OpenBot (openbot-hub) | 데스크톱에서 에이전트별 세션과 작업 공간을 운영한다. OpenCode는 ACP로 실행하고 Pi는 네이티브 RPC로 연결한다. 앱이 공급자별 도구·지침과 MCP를 조정할 수 있다. [공식 저장소](https://github.com/openbot-hub/openbot) · [런타임 연동 문서](https://github.com/openbot-hub/openbot/blob/main/docs/architecture/providers.md) |
+| Orca | OpenCode·Pi를 작업별 Git worktree에서 실행하고 원격·모바일에서 확인한다. [공식 저장소](https://github.com/stablyai/orca) |
+| T3 Code | OpenCode·Pi를 포함한 코딩 에이전트를 한 화면에서 운용한다. 세션별 변경 내역 리뷰와 원격 도구 승인을 지원한다. [공식 저장소](https://github.com/pingdotgg/t3code) |
+| Paseo | 자체 호스팅 데몬에 데스크톱·모바일·웹·CLI를 연결한다. OpenCode·Pi의 병렬 worktree를 운영한다. [공식 저장소](https://github.com/getpaseo/paseo) |
+| OpenBot (CopilotKit) | 자체 호스팅 업무 공간에 내장 에이전트나 AG-UI 기반 에이전트를 붙인다. 업무 공간의 승인과 감사 기능을 비교할 수 있다. [공식 저장소](https://github.com/CopilotKit/OpenBot) |
+
+메신저로 상시 요청을 받는 사용 방식은 OpenClaw와 Hermes Agent가 가깝다. OpenClaw는 게이트웨이에서 채널과 세션을 연결한다. Hermes는 예약 작업과 채널로의 결과 전달을 제공한다. [OpenClaw](https://github.com/openclaw/openclaw) · [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+
+정규 비교는 OpenCode와 Pi를 직접 실행한다. OpenBot 환경에서의 결과에는 앱이 추가한 도구·지침과 권한 정책의 영향도 포함되므로 운영 경험을 확인할 때 별도 조건으로 본다. Pi 연동에서는 요청 접수와 자동 후속 작업까지 끝난 시점이 다르다. OpenBot이 기다리는 `agent_settled` 이벤트는 Pi 평가 시 종료를 관측할 기준이 된다. 요구사항 충족은 최종 산출물과 독립 검사로 확인한다. 이 항목은 공식 문서에서 확인했으며 실제 연동 검증은 남아 있다. [Pi RPC 문서](https://docs.pi.dev/latest/rpc) · [OpenBot의 Pi 연동](https://github.com/openbot-hub/openbot/blob/main/docs/architecture/providers.md#pi)
+
+## 2026-12-18 코딩 하네스 10개 조사
+
+CroakCode처럼 코드베이스를 읽고 편집·실행할 수 있는 하네스 가운데 주업무 적용이나 구현 대조에 쓸 후보를 골랐다. 아래 순서는 공식 GitHub 저장소가 당일 표시한 별 수를 내림차순으로 정렬한 결과다. 별은 저장소에 대한 관심 지표이며, 이용자 수·과제 완수율·운영 안정성은 측정하지 않았다. 검색은 `terminal coding agent GitHub stars`, `coding agent harness CLI local model`과 각 프로젝트의 공식 저장소 및 문서로 확인했다.
+
+| 순위 | 하네스 | GitHub 별 | CroakCode와 비교할 점 |
+|---:|---|---:|---|
+| 1 | DeepSeek Harness (DSH) | 296.7k | Cordis 기반으로 기능을 플러그인으로 구성한다. 공식 문서의 상태는 개발자 프리뷰다. [공식 저장소](https://github.com/deepseek-ai/deepseek-harness) |
+| 2 | OpenCode | 233.9k | 여러 모델과 OpenAI 호환 게이트를 연결한다. 서버와 SDK도 제공한다. [공식 저장소](https://github.com/anomalyco/opencode) · [공급자](https://opencode.ai/docs/providers/) · [SDK](https://opencode.ai/docs/sdk/) |
+| 3 | Claude Code | 159.5k | 도구 권한, 세션 재개·분기, 이벤트 훅이 실사용 흐름에 연결돼 있다. 공개 배포 저장소의 관심도를 집계했다. [공식 저장소](https://github.com/anthropics/claude-code) · [작동 방식](https://code.claude.com/docs/en/how-claude-code-works) · [훅](https://code.claude.com/docs/en/hooks-guide) |
+| 4 | Codex CLI | 138.9k | 공개 실행 루프와 샌드박스·승인 모델을 볼 수 있다. App Server에서는 대화 이력, 승인, 스트리밍 이벤트를 제공한다. [공식 저장소](https://github.com/openai/codex) · [App Server](https://learn.chatgpt.com/docs/app-server) |
+| 5 | Pi | 127.5k | TypeScript 모델 API, 에이전트 루프, TUI, 코딩 CLI를 분리한다. OpenAI 호환 엔드포인트와 확장을 지원한다. [공식 저장소](https://github.com/earendil-works/pi) · [사용자 정의 공급자](https://docs.pi.dev/latest/custom-provider) |
+| 6 | Gemini CLI | 110.0k | Gemini 중심 CLI다. Google의 6월 공지에 따라 개인 구독·무료 계정 경로는 Antigravity CLI로 전환됐다. 기업용 Gemini Code Assist와 API 키 인증은 해당 전환 대상에서 제외됐다. [공식 저장소](https://github.com/google-gemini/gemini-cli) · [전환 공지](https://github.com/google-gemini/gemini-cli/discussions/28017) |
+| 7 | OpenHands | 95.8k | 자체 에이전트·SDK와 Agent Canvas를 제공한다. 실행 백엔드를 로컬·Docker·VM에서 선택하고 호환 모델 서버에 연결할 수 있다. [공식 저장소](https://github.com/OpenHands/OpenHands) · [Agent Canvas](https://docs.openhands.dev/openhands/usage/agent-canvas/overview) |
+| 8 | Cline | 72.2k | IDE·CLI·SDK를 제공한다. Plan과 Act를 전환하며 편집·명령을 사용자가 승인할 수 있다. [공식 저장소](https://github.com/cline/cline) |
+| 9 | Goose | 57.8k | CLI와 데스크톱에서 여러 모델 공급자 및 MCP를 연결한다. 현재 문서에는 지원 로컬 모델의 내장 구동도 안내돼 있다. [공식 저장소](https://github.com/aaif-goose/goose) |
+| 10 | Aider | 50.5k | 코드베이스 맵으로 수정 문맥을 잡고, 수정마다 Git 커밋을 만드는 흐름을 제공한다. 변경 검토와 되돌리기의 비교 사례다. [공식 저장소](https://github.com/Aider-AI/aider) · [Git 통합](https://aider.chat/docs/git.html) |
+
+순위 범위는 코딩에 직접 쓰는 제품 후보에 한정했다. 개인 범용 에이전트 [Hermes Agent](https://github.com/NousResearch/hermes-agent), 유지 실험으로 소개하는 [Claw Code](https://github.com/ultraworkers/claw-code), 기존 하네스 위에 얹는 [Orca](https://github.com/stablyai/orca)는 별도 조사 대상이다. [Copilot CLI](https://github.com/github/copilot-cli)와 [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)도 확인했으며 두 공개 저장소는 이 표의 별 수 기준 아래였다.
+
+**CroakCode에 적용할 판단.** OpenCode는 현재 로컬 모델 구성의 일상 작업 대조군이다. Pi는 TypeScript 기반에서 실행 루프·공급자·TUI를 분리하고 필요한 부분만 확장하는 방식의 비교군이다. DSH는 플러그인 기반 도구 구성을 살펴보고, Codex는 권한·실행 이벤트의 구현을 참고한다. 공개 문서의 기능을 확인한 조사이며 같은 DeepSeek 모델로 새 완수율 비교를 실행하지 않았다. 독립 에이전트 품질이나 로컬 서버 호환은 실행 조건을 맞춰 별도로 확인한다. [기존 로컬 비교](BENCHMARK.md#2026-12-17--같은-산출물-기준에서-어디에-비용이-드는가) · [Thoughtworks의 OpenCode·Codex 평가](https://www.thoughtworks.com/content/dam/thoughtworks/documents/radar/2026/11/tr_technology_radar_vol_35_en.pdf#page=39) · [Pi 평가](https://www.thoughtworks.com/content/dam/thoughtworks/documents/radar/2026/11/tr_technology_radar_vol_35_en.pdf#page=43)
+
 ## 하네스 동작을 이해하기 위한 질문
 
 CroakCode가 실제 작업을 더 잘 끝내도록 개선하면서, 어떤 동작이 결과를 바꾸는지 추적한다. 아래 질문은 OpenCode, DSH, Codex, Next에 공통으로 적용한다. 소스에서 확인한 설계와 실행에서 관찰한 행동은 따로 기록한다.

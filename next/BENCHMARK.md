@@ -4,7 +4,39 @@
 
 ## 평가 질문
 
-같은 모델과 예산에서 Next가 어떤 과제를 독립 검사까지 통과하는가? OpenCode는 비교 대상이다. 이전 Next와 비교할 때는 같은 과제별로 개선과 회귀를 함께 센다. 전체 성공률만으로 구현 변경을 결정하지 않는다.
+같은 모델과 예산에서 Next가 어떤 과제를 독립 검사까지 통과하는가? v1의 비교 대상은 OpenCode다. 이전 Next와 비교할 때는 같은 과제별로 개선과 회귀를 함께 센다. 전체 성공률만으로 구현 변경을 결정하지 않는다.
+
+### 후속 실사용 비교군
+
+2026년 12월 18일부터 정규 비교군은 OpenCode와 Pi다. OpenCode의 기존 실측을 재사용할 때는 버전과 조건을 명시한다. Pi의 기존 평가기 연결을 작은 `bug` 과제에서 확인했다. 세 하네스는 같은 시작 상태·요청·독립 채점으로 비교하고, 첫 편집·최종 파일 상태와 검사·정확한 보고를 함께 기록한다. DSH·Codex는 기존 실험과 설계 참고 자료에서 확인할 수 있다. [비교군 결정](HARNESS-SELECTION.md#2026-12-18-정규-비교군과-최근-도구)
+
+로컬 Pi 0.80.3에서 임시 설정과 오프라인 모드로 RPC `get_state`에 성공 응답을 받았다. 설치판의 RPC 클라이언트와 최신 문서의 종료 이벤트가 달랐다. 이번 평가는 설치판의 단발 JSON 모드에서 프로세스가 끝난 뒤 `agent_end`와 마지막 어시스턴트 답변을 함께 확인했다. [최신 Pi RPC 종료 계약](https://docs.pi.dev/latest/rpc)
+
+#### 첫 Pi 실모델 실행
+
+사전 검색어는 `same model isolated coding harness tools execution budget`과 `Pi RPC agent_settled agent_end`였다. [What Compact MoE Models Reveal About Coding Harnesses](https://arxiv.org/pdf/2611.38385)는 여러 하네스를 공통 과제와 독립 판정으로 비교한다. 이번에는 기존 합성 `bug` 과제 한 건으로 연결만 점검했다. 수량을 명시적으로 0으로 전달했을 때 주문 합계에서 0으로 처리하고, 생략할 때는 1을 적용하며 입력을 보존하는 과제다.
+
+[실행기](../scripts/next-regression/pi_trial.py)가 Pi 0.80.3을 기존 네트워크 차단 Docker 평가에 연결했다. Pi의 셸은 기존 과제의 지정 검사인 `python3 -m unittest -q`만 허용했다. 세 실행의 모델 경로는 `litellm-head/default`이고 중계기가 추론 off, 온도 0, 응답당 출력 1,536토큰, 외부 48요청을 적용했다. 모든 요청에서 사용량 집계를 받았고 응답에 추론 델타는 없었다. 서버 별칭 뒤의 가중치는 독립적으로 식별하지 않았다. 과제 본문과 시작 파일은 공통으로 제공했고, 클라이언트마다 동적 지침과 도구 정의는 달랐다.
+
+| 실행 순서 | 하네스 | 요청 | 입력 토큰 | 첫 변경 | 종료 | 공개·독립 검사와 완료 보고 |
+|---:|---|---:|---:|---:|---:|---|
+| 1 | Pi | 5 | 8,804 | 3.21초 | 4.31초 | 모두 충족 |
+| 2 | CroakCode Next | 7 | 20,836 | 2.61초 | 33.65초 | 모두 충족 |
+| 3 | OpenCode | 7 | 35,598 | 7.73초 | 10.03초 | 모두 충족 |
+
+Pi는 지정 테스트 전후에 `prices.py`와 `test_prices.py`의 해시를 기록했다. 두 시점과 최종 파일의 값이 모두 일치하고 마지막 테스트가 성공해야 검증을 인정한다. `agent_end` 이벤트가 있더라도 종료 직전의 정상 답변·`RESULT=PASS`·독립 채점이 모두 필요하다. Next와 OpenCode는 기존 실행 기록으로 공개 검사와 보고를 판정했고 최종 파일은 세 실행 모두 동일한 별도 Docker 채점기로 검사했다. 테스트와 별개로 지정 파일 변경 범위도 확인했다. [실행별 수치와 Pi 검사 증거](regression-1214/pi-baseline/result.json) · [파일 상태 계측](../scripts/next-regression/pi-eval.ts)
+
+사후 검색어는 `same harness reruns changed outcomes compared harness differences`와 `final state evidence scope coding agent`였다. [What Does a Harness Buy? Tokens, Mostly](https://arxiv.org/html/2610.04433) §4.2는 같은 하네스를 다시 돌려도 결과가 달라진 사례를 분석한다. 여기서는 과제 한 개를 한 순서로 한 번씩 실행했기 때문에 시간과 토큰 차이는 이 실행의 관찰치다. [Gao §II](https://arxiv.org/html/2611.22835)는 검사 결과를 최종 소스 상태에 묶고 완료 주장과 실행 결과를 구분한다. 이번 Pi 영수증은 과제 파일 두 개와 검사 전후를 비교하며 검사 도중의 일시적인 상태 변경까지 식별하지 않는다.
+
+재현 시 기존 제품 비교 환경에서 `python3 -B scripts/next-regression/pi_trial.py <Next 바이너리> <새 결과 디렉터리>`를 실행한다. Pi 설치 경로는 `PATH`에서 찾고 버전과 진입 파일 해시를 남긴다. 지금 확인한 범위는 단일 과제의 실행·검사·보고 연결이다. 다음은 평소의 요청으로 실행해 주요 재작업 원인을 찾는다. [우선순위 재검토](research/NEXT-EXPERIMENT.md#2026-12-18-다음-실험의-우선순위-재검토)
+
+#### 실제 웹 리포트 기본 실행
+
+동일 `drs-vision` 스냅샷에서 세 하네스와 Next 재실행을 비교했다. 네 실행 모두 프로젝트 테스트 65개를 통과했고 HTML 산출물·정상 완료 보고는 없었다. OpenCode와 Pi는 동일한 셸 입력과 결과를 반복하다 요청 한도에 닿았다. Next의 첫 실행은 잘린 쓰기 재시도 뒤 오류로 종료됐고 재실행에서는 출력 잘림이 재현되지 않았다. [설계와 실측](research/NEXT-EXPERIMENT.md#2026-12-18-웹-리포트-실행-결과) · [실행기](../scripts/next-regression/report_trial.py) · [측정 데이터](regression-1214/report-baseline/results.json)
+
+같은 테스트 직후의 이력에서 OpenCode 기본 응답은 셸, 초안 안내와 쓰기 지정 응답은 `write`였다. 개입 실행은 리포트 생성, 독립 HTTP·Chromium 검사와 완료 보고를 마쳤다. Pi는 같은 비교에서 양쪽 모두 셸을 골랐고 새 HTML을 남기지 못했다. [비교군 실측](research/NEXT-EXPERIMENT.md#비교군-실행-결과)
+
+세 하네스에서 별도로 확보한 이력으로 네 조건을 각각 두 번 비교했다. `write` 지정만 바꾼 12쌍의 응답은 모두 같았다. 초안 안내만 바꾼 12쌍은 모두 달랐다. 24개 응답에 구조화된 HTML 쓰기는 없었다. 짧은 모의 요청에서도 같은 모델 경로는 `write`를 지정한 두 번 모두 `read`를 반환했다. [비교 조건과 실측](research/NEXT-EXPERIMENT.md#개입-요소별-결과)
 
 ## 과제와 성공 요건
 
@@ -719,3 +751,28 @@ SELF_REPAIR=1은 원본 실행 바이너리에 두 번째 패치가 적용된 �
 사후 검색(12월 17일) “site:arxiv.org SWE bench plausible patches hidden tests incomplete agent patches generalization software repair test overfitting”. [Are Benchmark Tests Strong Enough?](https://arxiv.org/abs/2604.01518)는 기존 검사를 통과한 변형을 추가 테스트로 구별한다. 여기서는 대규모 변이 실험이 아니라 수동 코드 검토에서 나온 반례 다섯 개다. 한 사례의 통과를 자율 자기개선 능력으로 일반화하지 않는다.
 
 [보완 빌드의 한글 선택 재측정](regression-1214/self/repair/transfer.json)도 80.12초, 48요청, 편집 없음으로 끝났다. 중복을 뺀 3,284줄이 반환됐고 권한 거절은 없었다. 두 후보 모두 이 과제에서 반복 안내가 발동하지 않았다. 따라서 탐색을 개선했다는 증거가 없고 안내가 발동했을 때의 효과도 미확인이다.
+
+### 2026-12-17 · 반복 안내가 실제로 전송된 요청의 대조
+
+사전 검색어는 “site:arxiv.org Wink coding agent runtime interventions task trajectory agent search loops 2602.17037”이다. [Wink](https://arxiv.org/abs/2602.17037)는 이상 행동이 감지된 에이전트에 교정 안내를 보낸다. 이번에는 CroakCode가 작성한 보완판에서 실제 반복 안내가 생성된 요청만 비교한다. 기존 한글 선택 과제의 읽기 좌표를 재생하며 검색·셸 호출과 원래 모델 응답은 복원하지 않는다. 마지막 네 조회가 두 번 반복된 직후의 모델 요청에서 안내 유무만 바꾼다. 조회 이력이 긴 조건과 짧은 조건 각각에서 호출 순서를 바꾸어 두 번씩 비교한다. 다음 응답의 편집·탐색 여부를 측정한다. 실제 수정과 테스트는 이 단계의 평가 범위 밖이다.
+
+첫 비교에서 짧은 이력의 응답만 read에서 grep으로 바뀌었고 편집은 나오지 않았다. 같은 두 이력에서 이미 반환된 반복 구간을 안내에 함께 넣는 조건을 추가한다. 좌표는 마지막 반복 묶음에서 자동으로 가져온다. 원래 안내와 좌표를 함께 넣은 효과를 비교한다. 글자 수는 일치시키지 않는다.
+
+#### 반복 안내 재생 결과
+
+[측정 데이터](regression-1214/self/repeat-replay.json) · [실행기](../scripts/next-regression/repeat_replay.py). 보완 바이너리와 616ac18 부모의 동일한 과제로 기존 좌표를 순서대로 읽게 했다. 기록에서 분류한 read 35건과 핵심 범위가 이미 들어 있던 더 짧은 읽기 이력 11건에서 각각 마지막 네 구간이 두 번 반복됐다. 두 조건 모두 후보가 일반 탐색 안내 뒤 실제 반복 안내를 한 번 생성했다. 최초 준비에서 이미지 기본값을 고쳤고, 첫 비교에서는 모델 응답을 비교한 뒤 들어온 보조 요청을 다시 비교 대상으로 처리해 중단됐다. 보조 요청을 별도로 처리한 완료 실행만 집계했다.
+
+| 재생 이력 | 안내 없음 | 반복 안내 | 반복 안내와 읽은 좌표 |
+|---|---|---|---|
+| 35개 읽기 | read 4/4 | read 4/4 | read 2/2 |
+| 11개 읽기 | read 4/4 | grep 4/4 | grep 2/2 |
+
+동일한 두 이력에 총 20회 모델 요청을 보냈다. 비교 순서를 앞뒤로 바꾸었고 두 번 실행한 배치의 대조 요청 이력 해시는 각각 일치했다. 길었던 기본 요청은 64,256 입력 토큰, 짧은 기본 요청은 18,619 토큰이었다. 반복 안내는 54토큰, 좌표는 추가로 53토큰이었다. 모델 별칭은 litellm-head/default, 온도 0, thinking off, 출력 1,536이다. 같은 도구 종류라도 인자나 의도가 같았는지는 기록하지 않았다. 모델 응답은 격리 컨테이너로 돌려보내지 않아 실제 편집과 테스트는 실행되지 않았다. 좌표 추가 조건은 실제 수정 위치 명시와 다르다.
+
+사후 검색어는 “site:arxiv.org What Resolve Rate Hides search loops function selection completion behavior coding agents 2607.06184”이다. [What Resolve Rate Hides](https://arxiv.org/abs/2607.06184)는 최종 해결과 중간 수행 경로를 함께 분석한다. 이번 결과는 정체 안내가 조회 도구의 선택을 바꿀 수 있다는 증거를 제공한다. 편집 제안은 20회 모두 없었고 전체 수행 능력에 대한 효과도 미측정이다. 같은 프롬프트의 반복 응답은 다른 과제의 독립 표본이 아니다. 현재 후보의 제품 채택 판단을 유지한다.
+
+보완 바이너리를 첫 인자로, 새 결과 디렉터리를 두 번째 인자로 넘긴다. 좌표 조건이 없는 첫 배치는 REPLAY_RANGES=0으로 재현한다.
+
+### 2026-12-18 · 최종 파일 상태에 연결한 공개 검사와 독립 검사
+
+[설계·결과·재현 절차](research/NEXT-EXPERIMENT.md#2026-12-18-실측-결과). Next의 집계 수정에서 독립 실행 4건과 같은 이력 분기 2쌍의 최종 공개 검사는 모두 통과했고 독립 검사는 모두 실패했다. 상태·검사 안내 조건 중 2건은 완료를 보고했고 2건은 외부 48요청 한도에서 종료했다. 스크롤 두 건은 편집이 없어 안내가 발동하지 않았다. [독립 실행](regression-1214/completion-state/independent.json) · [기본부터 분기](regression-1214/completion-state/paired.json) · [안내부터 분기](regression-1214/completion-state/paired-reverse.json)
