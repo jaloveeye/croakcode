@@ -22,7 +22,7 @@ export function variants(body: Payload) {
 // Each condition occupies each position once. No response is ever passed to a tool executor.
 export const order = [0,1,3,2, 1,2,0,3, 2,3,1,0, 3,0,2,1]
 
-export function firstAction(data: string) {
+export function firstAction(data: string, inspectHtmlWrites = false) {
   const calls = new Map<number, { function: { name: string; arguments: string } }>()
   let finish, usage
   let content = ""
@@ -45,6 +45,15 @@ export function firstAction(data: string) {
       || !Number.isInteger(usage?.completion_tokens)) throw new Error("Incomplete first response")
   const tool_calls = Array.from(calls).sort(([a],[b]) => a-b).map(([,v]) => v)
   const { actions } = requestProfile({ messages: [{ role: "assistant", tool_calls }] })
-  return { finish, input: usage.prompt_tokens, output: usage.completion_tokens, actions,
+  const htmlWrites = inspectHtmlWrites ? tool_calls.filter(({ function: call }) => {
+    if (call.name !== "write") return false
+    try {
+      const args = JSON.parse(call.arguments)
+      const path = args.filePath ?? args.path ?? args.file_path
+      return typeof path === "string" && /\.html?$/i.test(path) &&
+        typeof args.content === "string" && !!args.content.trim()
+    } catch { return false }
+  }).length : undefined
+  return { finish, input: usage.prompt_tokens, output: usage.completion_tokens, actions, htmlWrites,
     responseHash: createHash("sha256").update(JSON.stringify([content, tool_calls])).digest("hex").slice(0,16) }
 }
