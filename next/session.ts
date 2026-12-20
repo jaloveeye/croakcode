@@ -1520,7 +1520,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const excerpt = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 1500)
     const result = await chatTurn(
       getGate(),
-      { sid: inbox.info.id, rid: `title_${randomUUID()}` },
+      { sid: gateSessionID, rid: `title_${randomUUID()}` },
       [
         {
           role: "system",
@@ -1568,6 +1568,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   // 모든 세션은 루트 principal/run 아래에서 시작한다. 위임 실행은 이 run을 부모로 삼는다.
   beginSessionRun({ sessionId: taskParentID, agent: activeAgent.name })
   const snapshotID = options.snapshotID?.trim() || inbox.info.id
+  // 재개해도 저장 세션 ID는 유지된다. 게이트가 기존 허가를 같은 ID에서 찾게 한다.
+  const gateSessionID = snapshotID
   try {
     turnSnapshots = loadTurnSnapshots(snapshotID, cwd)
   } catch {
@@ -1668,7 +1670,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (messages.length === 0) throw new Error("MCP sampling 요청에 텍스트 메시지가 없다")
       const result = await completion(
         getGate(),
-        { sid: inbox.info.id, rid: `sampling_${randomUUID()}` },
+        { sid: gateSessionID, rid: `sampling_${randomUUID()}` },
         [...(system.trim() ? [{ role: "system" as const, content: system }] : []), ...messages],
         false,
         {
@@ -2379,7 +2381,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       try {
         const permit = await authorizeAnyTool(
           getGate(),
-          { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
+          { sid: gateSessionID, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
           "lsp",
           args,
           claimNonce,
@@ -2502,7 +2504,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       try {
         const permit = await authorizeAnyTool(
           getGate(),
-          { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
+          { sid: gateSessionID, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
           name,
           authorityArgs,
           claimNonce,
@@ -2732,7 +2734,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (offset !== undefined) permitArgs.offset = offset
     if (limit !== undefined) permitArgs.limit = limit
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "read", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2819,7 +2821,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "write", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2877,7 +2879,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const pid = `apr_${randomUUID()}`
     const args = { filePath, oldString, newString, replaceAll: replaceAll === true }
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "edit", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2953,7 +2955,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "glob", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2989,7 +2991,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern, include }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "grep", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -3124,7 +3126,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", modelArgs ?? { command, args }, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "shell", modelArgs ?? { command, args }, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       onUnrun?.(error instanceof PermitDeniedError ? "permit_denied" : "permit_unavailable")
@@ -3167,7 +3169,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "apply_patch", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -3353,7 +3355,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const prior = (task.messages ?? []).filter((message) => message.role !== "system")
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [{ role: "system", content: childSystem }, ...prior, { role: "user", content: task.prompt }],
         childTools,
         runTool(child, depth + 1, signal, task.id),
@@ -3725,7 +3727,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [{ role: "system", content: prefix + (stablePrefix ? "" : runtimeContext) + turnPrompt }, ...conversation, user],
         tools,
         runTool(activeAgent, 0, controller.signal, undefined, check),
@@ -3746,7 +3748,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           // 복구는 조용히 하고, 원할 때만 대화창에 남긴다(기본 숨김).
           const notice = process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE?.trim().toLowerCase()
           if (notice === "1" || notice === "true" || notice === "yes" || notice === "on") {
-            emit(`(게이트) 실행 허가 없이 기록된 ${tool} 결과를 제거하고 다시 요청한다.`)
+            emit(`(게이트) 게이트에서 확인할 수 없는 ${tool} 결과를 제외하고 다시 요청한다.`)
           }
         },
         {
@@ -5380,7 +5382,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const system = compacting.prompt ?? ["너는 대화 압축기다. 간결한 한국어 요약만 출력한다.", ...compacting.context].join("\n\n")
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [
           { role: "system", content: system },
           { role: "user", content: request },
@@ -5639,7 +5641,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     try {
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [
           { role: "system", content: childSystem },
           { role: "user", content: prompt },

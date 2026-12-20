@@ -37,6 +37,8 @@ export type Message = {
   tool_call_id?: string
   /** 허가 없이 끝난 도구 호출의 로컬 진단. 게이트에는 고정된 미실행 결과만 보낸다. */
   unrunReason?: string
+  /** 권한 확인에 실패해 모델 요청에서 제외한 이전 결과의 로컬 원문. */
+  withheldToolOutput?: string
   /** 이 응답을 만든 모델 별칭. 통계의 모델별 집계에 쓴다. */
   model?: string
   /** 이 응답의 토큰 사용량. 통계의 토큰 집계에 쓴다. */
@@ -59,6 +61,7 @@ export function toWireMessage(message: Message): Record<string, unknown> {
   delete rest.usage
   delete rest.cost
   delete rest.unrunReason
+  delete rest.withheldToolOutput
   delete rest[toolAttemptID]
   if (message.role !== "user" || !images?.length) return rest
   const parts: WireContentPart[] = []
@@ -964,42 +967,40 @@ export async function chatTurn(
     }
     approvedDoomLoops.add(signature)
   }
-  const unpermittedTool = (error: unknown): string | null => {
-    if (!(error instanceof ChatHttpError) || error.status !== 403 || !error.detail.includes("unpermitted_tool")) return null
-    const match =
-      /도구의 결과가 있다:\s*([A-Za-z0-9_.:-]+)/.exec(error.detail) ??
-      /"tool"\s*:\s*"([^"]+)"/.exec(error.detail)
-    return match?.[1]?.replace(/[.,;:]+$/, "") ?? null
-  }
-  const repairUnpermitted = (tool: string, detail: string): boolean => {
+  const unpermittedTools = (error: unknown): { names: string[]; named?: string; batch: boolean } | undefined => {
+    if (!(error instanceof ChatHttpError) || error.status !== 403) return
+    const detail = error.detail
+    const marked = /\bunpermitted_tool\b/.test(detail)
+    const gatewayMessage = detail.includes("[croak] 실행 허가 없이 실행한 도구의 결과가 있다:")
+    if (!marked && !gatewayMessage) return
+    const list = /도구의 결과가 있다:\s*([A-Za-z0-9_:-]+(?:\.[A-Za-z0-9_:-]+)*(?:\s*,\s*[A-Za-z0-9_:-]+(?:\.[A-Za-z0-9_:-]+)*)*)/.exec(detail)?.[1]
+    const single = /"tool"\s*:\s*"([A-Za-z0-9_.:-]+)"/.exec(detail)?.[1]
+    const names = [...new Set(list ? list.split(/\s*,\s*/) : single ? [single] : [])]
     const named = /(?:call[_-]?id|tool_call_id|callID)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]+)/i.exec(detail)?.[1]
-    const ids = new Set<string>()
-    for (const message of history) {
-      for (const call of message.tool_calls ?? []) {
-        if (call.function.name !== tool) continue
-        if (named && call.id !== named) continue
-        ids.add(call.id)
-      }
-    }
-    if (ids.size === 0) return false
-    // 게이트가 호출 식별자를 주지 않으면 가장 최근 결과 하나만 고친다.
-    // 같은 이름의 과거 정상 결과를 한꺼번에 지우지 않기 위해서다.
-    const candidates = history
-      .map((message, index) => ({ message, index }))
-      .filter(
-        ({ message }) =>
-          message.role === "tool" &&
-          message.tool_call_id !== undefined &&
-          message.tool_call_id !== null &&
-          ids.has(message.tool_call_id) &&
-          message.content !== UNRUN_RESULT,
+    if (!names.length) return
+    // 실제 목록 응답에는 개별 호출 ID가 없다. 지목된 도구 결과만 보수적으로 제외한다.
+    return { names, named, batch: names.length > 1 || (gatewayMessage && !marked) }
+  }
+  const repairUnpermitted = (tools: NonNullable<ReturnType<typeof unpermittedTools>>): string[] => {
+    const repaired: string[] = []
+    for (const name of tools.names) {
+      const ids = new Set(history.flatMap(message => (message.tool_calls ?? [])
+        .filter(call => call.function.name === name && (!tools.named || call.id === tools.named))
+        .map(call => call.id)))
+      const candidates = history.flatMap((message, index) =>
+        message.role === "tool" && message.tool_call_id && ids.has(message.tool_call_id) &&
+          message.content !== UNRUN_RESULT ? [index] : [],
       )
-    const target = named ? candidates : candidates.slice(-1)
-    if (target.length === 0) return false
-    for (const { message, index } of target) {
-      history[index] = { ...message, content: UNRUN_RESULT }
+      const targets = tools.batch && !tools.named ? candidates : candidates.slice(-1)
+      for (const index of targets) {
+        const message = history[index]!
+        history[index] = { ...message, content: UNRUN_RESULT,
+          withheldToolOutput: message.content ?? undefined,
+          unrunReason: "게이트가 이전 실행 허가를 확인하지 못했다. 실제 변경 여부는 별도로 확인한다." }
+      }
+      if (targets.length) repaired.push(name)
     }
-    return true
+    return repaired
   }
   const throwIfAborted = () => {
     if (signal?.aborted) throw new DOMException("aborted", "AbortError")
@@ -1298,12 +1299,16 @@ export async function chatTurn(
         }
         // 이전에 허가 없이 실행된 도구 결과가 이력에 남아 게이트가 거부하면,
         // 그 결과를 미실행 표식으로 바꾸고 같은 요청을 다시 보낸다.
-        const tool = unpermittedTool(error)
-        if (tool && repairUnpermitted(tool, (error as ChatHttpError).detail)) {
-          repairedTool = tool
-          onRecover?.(tool)
-          if (permitRepairs < 8) {
+        const deniedHistory = unpermittedTools(error)
+        if (deniedHistory && permitRepairs < 8) {
+          const repaired = repairUnpermitted(deniedHistory)
+          if (repaired.length) {
+            repairedTool = repaired.join(", ")
+            onRecover?.(repairedTool)
             permitRepairs += 1
+            contextSummary = undefined
+            const hint = "[croakcode 이력 안내] 이전 도구 결과 일부를 게이트에서 확인할 수 없어 제외했다. 이미 작업이 수행됐을 수 있다. 변경 작업을 다시 실행하기 전에 현재 파일이나 상태부터 확인한다."
+            requestInstruction = requestInstruction ? requestInstruction + "\n\n" + hint : hint
             trace({ type: "model_error", round: round + 1, attempt, reason: "permit_repair", httpStatus: 403 })
             continue
           }

@@ -885,6 +885,52 @@ test("permit 403 복구는 같은 이름의 과거 결과를 모두 지우지 �
   expect(results?.map((message) => message.content)).toEqual(["old result", "[croak] 이 도구 호출은 실행되지 않았다."])
 })
 
+test("게이트의 표식 없는 403 목록으로 긴 이전 세션을 복구한다", async () => {
+  const tools = [...Array.from({length:20}, () => "shell"), "todowrite", "write", "read"]
+  const prior: Message[] = tools.flatMap((name,i) => [
+    {role:"assistant",content:null,tool_calls:[{id:`call_${i}`,type:"function",function:{name,arguments:"{}"}}]},
+    {role:"tool",content:`local-${i}`,tool_call_id:`call_${i}`},
+  ])
+  const bodies: {messages:Message[]}[] = []
+  const recovered: string[] = []
+  const reason = "[croak] 실행 허가 없이 실행한 도구의 결과가 있다: shell, todowrite, write. croakcode의 실행 허가 설정을 켜고 새 세션에서 다시 시작한다."
+  const turn = await chatTurn({
+    publicKey:generateKeyPairSync("ed25519").publicKey,
+    async post(_route,raw) {
+      bodies.push(raw as {messages:Message[]})
+      return bodies.length === 1 ? Response.json({error:{
+        message:reason,type:"None",param:"None",code:"403",provider_specific_fields:{error:reason},
+      }},{status:403}) : sseResponse([{content:"복구됨",finish:"stop"}])
+    },
+  }, {sid:"s",rid:"r"}, [...prior,{role:"user",content:"hi"}], [],
+  async () => { throw Error("이전 도구를 다시 실행해서는 안 된다") }, 1,
+  undefined,undefined,undefined,undefined,undefined,undefined,undefined,names => recovered.push(names))
+
+  expect(recovered).toEqual(["shell, todowrite, write"])
+  expect(bodies).toHaveLength(2)
+  const sent = bodies[1]!.messages.filter(m => m.role === "tool")
+  expect(sent.slice(0,-1).every(m => m.content === "[croak] 이 도구 호출은 실행되지 않았다.")).toBe(true)
+  expect(sent.at(-1)?.content).toBe("local-22")
+  expect(JSON.stringify(bodies[1])).not.toContain('"withheldToolOutput"')
+  expect(bodies[1]!.messages.at(-1)?.content).toContain("현재 파일이나 상태부터 확인")
+  expect(turn.messages.find(m => m.tool_call_id === "call_0")?.withheldToolOutput).toBe("local-0")
+  expect(prior[1]?.content).toBe("local-0")
+  expect(turn.text).toBe("복구됨")
+})
+
+test("다른 403은 이전 이력 복구로 재시도하지 않는다", async () => {
+  let sent = 0
+  await expect(chatTurn({
+    publicKey:generateKeyPairSync("ed25519").publicKey,
+    async post() {
+      sent++
+      return Response.json({error:{message:"모델 접근이 금지됐다"}},{status:403})
+    },
+  }, {sid:"s",rid:"r"}, [{role:"user",content:"hi"}], [], async () => "", 1))
+    .rejects.toThrow("HTTP 403")
+  expect(sent).toBe(1)
+})
+
 test("5xx 응답은 지수 백오프로 다시 요청한다", async () => {
   const previous = process.env.CROAKCODE_RETRY_BASE_MS
   process.env.CROAKCODE_RETRY_BASE_MS = "0"

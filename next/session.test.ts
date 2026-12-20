@@ -3795,6 +3795,29 @@ describe("config permission", () => {
     expect(queued.at(-1)).toBe(0)
   })
 
+  test("세션을 다시 열어도 게이트 대화와 허가에 같은 저장 ID를 쓴다", async () => {
+    const snapshotID = "ses_saved"
+    const history: Message[] = []
+    const identities: string[] = []
+    const bodies: CapturedBody[] = []
+    writeFileSync(join(root,"resume.txt"),"saved data")
+    const scripted = permitScriptGate(bodies, (_body,index) =>
+      index === 0 ? tool("read",{filePath:"resume.txt"}) : textEvents("ok"))
+    const gate: Gate = {...scripted,async post(...args) {
+      identities.push(args[2].sid)
+      if (args[0] === "/v1/execution-permits")
+        expect((args[1] as {sid:string}).sid).toBe(snapshotID)
+      return scripted.post(...args)
+    }}
+    const first = await openWith("gate-id-first", [], {gate,snapshotID,onAppend:m=>history.push(m)})
+    await first.handleLine("read")
+    const resumed = await openWith("gate-id-resumed", [], {gate,snapshotID,history})
+    expect(resumed.id).not.toBe(first.id)
+    await resumed.handleLine("hi")
+    expect(identities).toEqual([snapshotID,snapshotID,snapshotID,snapshotID])
+    expect(bodies[2]?.messages.some(m=>m.role==="tool" && m.content?.includes("saved data"))).toBe(true)
+  })
+
   test("허가 없는 도구 결과 복구 알림은 기본으로 숨기고 환경 변수로 켠다", async () => {
     const history: Message[] = [
       { role: "user", content: "검색해" },
@@ -3854,7 +3877,7 @@ describe("config permission", () => {
     }
     try {
       expect(await run(undefined, "permit-recovery-quiet")).not.toContain("(게이트)")
-      expect(await run("1", "permit-recovery-loud")).toContain("(게이트) 실행 허가 없이 기록된 websearch 결과를 제거하고 다시 요청한다.")
+      expect(await run("1", "permit-recovery-loud")).toContain("(게이트) 게이트에서 확인할 수 없는 websearch 결과를 제외하고 다시 요청한다.")
     } finally {
       resetPermitsRequiredForTests()
     }
