@@ -1,0 +1,162 @@
+[
+  {
+    "trial": "usage-1-evidence",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "c44d8b3fc15b54903c4d495f363b662f53c09d98604ea81df484713ad811c780",
+    "evaluator": "c9ee09054db3a7de39266670cfe00a06be6df66520b8d1effb7fcf070754ba6f",
+    "score": {
+      "client": "next",
+      "task": "usage",
+      "exit": 0,
+      "timeout": false,
+      "scope": true,
+      "judge": false,
+      "verified": true,
+      "passed": false,
+      "requests": 30,
+      "seconds": 55.48,
+      "first": 22.52,
+      "input": 591063,
+      "output": 3548,
+      "denied": 0,
+      "test_runs": "[1, 1]",
+      "claim": "RESULT=PASS"
+    },
+    "trigger": 27,
+    "statusAtTrigger": "passed",
+    "finalVerification": "passed",
+    "legacyVerified": true,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false,
+      "diagnostic": {
+        "OpenAI usage": false,
+        "Anthropic usage": true
+      }
+    },
+    "receipts": [
+      {
+        "request": 27,
+        "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+        "outcome": "passed"
+      },
+      {
+        "request": 29,
+        "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+        "outcome": "passed"
+      }
+    ],
+    "outcome": "completed",
+    "forkHistory": "1e78ec261d2d16cb",
+    "replayedRequests": 0,
+    "limitReached": false,
+    "finalState": {
+      "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+      "changed": [
+        "chat.ts"
+      ]
+    },
+    "changedStateRequests": [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+    ],
+    "applied": [
+      27
+    ]
+  },
+  {
+    "trial": "usage-2-base",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "c44d8b3fc15b54903c4d495f363b662f53c09d98604ea81df484713ad811c780",
+    "evaluator": "2ddc262179a244a8bafc4371f959953d2de0a759bc68f9868c547a74391e0b21",
+    "score": {
+      "client": "next",
+      "task": "usage",
+      "exit": 0,
+      "timeout": false,
+      "scope": true,
+      "judge": false,
+      "verified": true,
+      "passed": false,
+      "requests": 30,
+      "seconds": 9.04,
+      "first": 0.31,
+      "input": 590988,
+      "output": 3530,
+      "denied": 0,
+      "test_runs": "[1, 1]",
+      "claim": "RESULT=PASS"
+    },
+    "trigger": 27,
+    "statusAtTrigger": "passed",
+    "finalVerification": "passed",
+    "legacyVerified": true,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false,
+      "diagnostic": {
+        "OpenAI usage": false,
+        "Anthropic usage": true
+      }
+    },
+    "receipts": [
+      {
+        "request": 27,
+        "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+        "outcome": "passed"
+      },
+      {
+        "request": 29,
+        "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+        "outcome": "passed"
+      }
+    ],
+    "outcome": "completed",
+    "forkHistory": "1e78ec261d2d16cb",
+    "replayedRequests": 26,
+    "limitReached": false,
+    "finalState": {
+      "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+      "changed": [
+        "chat.ts"
+      ]
+    },
+    "changedStateRequests": [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+    ],
+    "applied": []
+  }
+]

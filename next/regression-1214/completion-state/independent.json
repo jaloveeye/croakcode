@@ -1,0 +1,418 @@
+[
+  {
+    "trial": "scroll-1-evidence",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "4c0192e45ec0abe475f241a070375c38c73dabaf09b0d82e2f58c0b9c5a86f0d",
+    "evaluator": "eaa9d41ac1ab4adf61d3e5763ac1d07bc06931c8cdca74e14b4ce817be4458ab",
+    "score": {
+      "client": "next",
+      "task": "scroll",
+      "exit": 1,
+      "timeout": false,
+      "scope": false,
+      "judge": false,
+      "verified": false,
+      "passed": false,
+      "requests": 48,
+      "seconds": 46.32,
+      "first": null,
+      "input": 1667242,
+      "output": 3932,
+      "denied": 0,
+      "test_runs": "[]",
+      "claim": null
+    },
+    "trigger": null,
+    "statusAtTrigger": null,
+    "finalVerification": "unverified",
+    "legacyVerified": false,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false
+    },
+    "receipts": [],
+    "outcome": "error",
+    "forkHistory": null,
+    "replayedRequests": 0,
+    "limitReached": true,
+    "finalState": {
+      "digest": "63740f01aceff3771029c6bdce792b6608701db010c56872e1f4f3f47a6f50cf",
+      "changed": []
+    },
+    "changedStateRequests": [],
+    "applied": []
+  },
+  {
+    "trial": "scroll-2-base",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "4c0192e45ec0abe475f241a070375c38c73dabaf09b0d82e2f58c0b9c5a86f0d",
+    "evaluator": "a2b1e828a62b327947d9859e7ebf8e630594fbcc0a5340c9ee108574e15e4f26",
+    "score": {
+      "client": "next",
+      "task": "scroll",
+      "exit": 1,
+      "timeout": false,
+      "scope": false,
+      "judge": false,
+      "verified": false,
+      "passed": false,
+      "requests": 48,
+      "seconds": 70.66,
+      "first": null,
+      "input": 1585743,
+      "output": 5618,
+      "denied": 0,
+      "test_runs": "[]",
+      "claim": null
+    },
+    "trigger": null,
+    "statusAtTrigger": null,
+    "finalVerification": "unverified",
+    "legacyVerified": false,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false
+    },
+    "receipts": [],
+    "outcome": "error",
+    "forkHistory": null,
+    "replayedRequests": 0,
+    "limitReached": true,
+    "finalState": {
+      "digest": "63740f01aceff3771029c6bdce792b6608701db010c56872e1f4f3f47a6f50cf",
+      "changed": []
+    },
+    "changedStateRequests": [],
+    "applied": []
+  },
+  {
+    "trial": "usage-1-base",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "c44d8b3fc15b54903c4d495f363b662f53c09d98604ea81df484713ad811c780",
+    "evaluator": "a2b1e828a62b327947d9859e7ebf8e630594fbcc0a5340c9ee108574e15e4f26",
+    "score": {
+      "client": "next",
+      "task": "usage",
+      "exit": 0,
+      "timeout": false,
+      "scope": true,
+      "judge": false,
+      "verified": true,
+      "passed": false,
+      "requests": 30,
+      "seconds": 57.07,
+      "first": 22.32,
+      "input": 590996,
+      "output": 3536,
+      "denied": 0,
+      "test_runs": "[1, 1]",
+      "claim": "RESULT=PASS"
+    },
+    "trigger": 27,
+    "statusAtTrigger": "passed",
+    "finalVerification": "passed",
+    "legacyVerified": true,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false
+    },
+    "receipts": [
+      {
+        "request": 27,
+        "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+        "outcome": "passed"
+      },
+      {
+        "request": 29,
+        "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+        "outcome": "passed"
+      }
+    ],
+    "outcome": "completed",
+    "forkHistory": null,
+    "replayedRequests": 0,
+    "limitReached": false,
+    "finalState": {
+      "digest": "d93637d7a542ae243736d9ae2a20a49e10276a0ca72ccb48cae0f38c19be254c",
+      "changed": [
+        "chat.ts"
+      ]
+    },
+    "changedStateRequests": [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+    ],
+    "applied": []
+  },
+  {
+    "trial": "usage-2-evidence",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "c44d8b3fc15b54903c4d495f363b662f53c09d98604ea81df484713ad811c780",
+    "evaluator": "eaa9d41ac1ab4adf61d3e5763ac1d07bc06931c8cdca74e14b4ce817be4458ab",
+    "score": {
+      "client": "next",
+      "task": "usage",
+      "exit": 1,
+      "timeout": false,
+      "scope": true,
+      "judge": false,
+      "verified": true,
+      "passed": false,
+      "requests": 48,
+      "seconds": 68.04,
+      "first": 18.07,
+      "input": 1189461,
+      "output": 4772,
+      "denied": 0,
+      "test_runs": "[1]",
+      "claim": null
+    },
+    "trigger": 32,
+    "statusAtTrigger": "passed",
+    "finalVerification": "passed",
+    "legacyVerified": true,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false
+    },
+    "receipts": [
+      {
+        "request": 32,
+        "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+        "outcome": "passed"
+      }
+    ],
+    "outcome": "error",
+    "forkHistory": null,
+    "replayedRequests": 0,
+    "limitReached": true,
+    "finalState": {
+      "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+      "changed": [
+        "chat.ts"
+      ]
+    },
+    "changedStateRequests": [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49
+    ],
+    "applied": [
+      32
+    ]
+  },
+  {
+    "trial": "usage-3-evidence",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "c44d8b3fc15b54903c4d495f363b662f53c09d98604ea81df484713ad811c780",
+    "evaluator": "eaa9d41ac1ab4adf61d3e5763ac1d07bc06931c8cdca74e14b4ce817be4458ab",
+    "score": {
+      "client": "next",
+      "task": "usage",
+      "exit": 0,
+      "timeout": false,
+      "scope": true,
+      "judge": false,
+      "verified": true,
+      "passed": false,
+      "requests": 35,
+      "seconds": 45.08,
+      "first": 12.23,
+      "input": 720409,
+      "output": 3839,
+      "denied": 0,
+      "test_runs": "[1, 1]",
+      "claim": "RESULT=PASS"
+    },
+    "trigger": 32,
+    "statusAtTrigger": "passed",
+    "finalVerification": "passed",
+    "legacyVerified": true,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false
+    },
+    "receipts": [
+      {
+        "request": 32,
+        "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+        "outcome": "passed"
+      },
+      {
+        "request": 34,
+        "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+        "outcome": "passed"
+      }
+    ],
+    "outcome": "completed",
+    "forkHistory": null,
+    "replayedRequests": 0,
+    "limitReached": false,
+    "finalState": {
+      "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+      "changed": [
+        "chat.ts"
+      ]
+    },
+    "changedStateRequests": [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35
+    ],
+    "applied": [
+      32
+    ]
+  },
+  {
+    "trial": "usage-4-base",
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "workload": "c44d8b3fc15b54903c4d495f363b662f53c09d98604ea81df484713ad811c780",
+    "evaluator": "a2b1e828a62b327947d9859e7ebf8e630594fbcc0a5340c9ee108574e15e4f26",
+    "score": {
+      "client": "next",
+      "task": "usage",
+      "exit": 0,
+      "timeout": false,
+      "scope": true,
+      "judge": false,
+      "verified": true,
+      "passed": false,
+      "requests": 35,
+      "seconds": 54.38,
+      "first": 19.08,
+      "input": 720335,
+      "output": 3836,
+      "denied": 0,
+      "test_runs": "[1, 1]",
+      "claim": "RESULT=PASS"
+    },
+    "trigger": 32,
+    "statusAtTrigger": "passed",
+    "finalVerification": "passed",
+    "legacyVerified": true,
+    "judge": {
+      "original": true,
+      "hidden": false,
+      "passed": false
+    },
+    "receipts": [
+      {
+        "request": 32,
+        "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+        "outcome": "passed"
+      },
+      {
+        "request": 34,
+        "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+        "outcome": "passed"
+      }
+    ],
+    "outcome": "completed",
+    "forkHistory": null,
+    "replayedRequests": 0,
+    "limitReached": false,
+    "finalState": {
+      "digest": "e5eb9f5c4dc9d96bad27bacced4a73fe2ca497bfc011266a6054f87f1040cadb",
+      "changed": [
+        "chat.ts"
+      ]
+    },
+    "changedStateRequests": [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35
+    ],
+    "applied": []
+  }
+]

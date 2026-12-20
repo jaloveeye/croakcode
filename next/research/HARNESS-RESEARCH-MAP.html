@@ -1,0 +1,802 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CroakCode Next 연구 지도</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #f6f7f3;
+      --surface: #ffffff;
+      --ink: #182921;
+      --muted: #4d6357;
+      --line: #c4d1c8;
+      --accent: #145944;
+      --accent-soft: #e7f3ec;
+      --branch: #f8f0df;
+      --branch-ink: #62451a;
+      --trail: #89a48d;
+      --terrain: #eaf1e8;
+      --terrain-edge: #c1d3c1;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #121c18;
+        --surface: #1c2a23;
+        --ink: #eaf4ed;
+        --muted: #b5cbbd;
+        --line: #536b5b;
+        --accent: #a2ddc3;
+        --accent-soft: #253b30;
+        --branch: #332b1f;
+        --branch-ink: #f0cf98;
+        --trail: #789681;
+        --terrain: #21362a;
+        --terrain-edge: #435d4c;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--ink); font: 1rem/1.65 system-ui, "Malgun Gothic", sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+    main { width: min(100% - 2rem, 68rem); margin: 0 auto 4rem; }
+    h1, h2, h3 { margin: 0; line-height: 1.25; }
+    h1 { font-size: clamp(2.1rem, 5vw, 3.5rem); letter-spacing: -.045em; }
+    h2 { font-size: clamp(1.4rem, 3vw, 2rem); letter-spacing: -.03em; }
+    h3 { font-size: 1.12rem; letter-spacing: -.013em; }
+    p { margin: .6rem 0; }
+    a { color: var(--accent); text-underline-offset: .17em; }
+    :is(a, input, select, button):focus-visible { outline: .18rem solid var(--accent); outline-offset: .22rem; }
+    code { font-size: .94em; overflow-wrap: anywhere; }
+    header.intro { padding: 3rem 0 1.55rem; border-bottom: 1px solid var(--line); }
+    .range { margin: 0 0 .45rem; color: var(--muted); font-size: .88rem; }
+    .intro > p:last-child { max-width: 51rem; margin-bottom: 0; }
+    nav { margin: 1rem 0 1.65rem; display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; font-size: .9rem; }
+    .route {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr) 2.6rem) minmax(0, 1fr);
+      grid-template-areas: "a ab b bc c cd d" ". . . . . . de" "h gh g fg f ef e";
+      grid-template-rows: auto 2rem auto;
+      align-items: stretch;
+      gap: .32rem 0;
+      margin: 1rem 0 0;
+      padding: clamp(.7rem, 3vw, 1.6rem);
+      border: 1px solid var(--terrain-edge);
+      border-radius: .8rem;
+      background:
+        radial-gradient(ellipse at 87% 5%, var(--accent-soft), transparent 49%),
+        radial-gradient(var(--terrain-edge) .75px, transparent .75px) 0 0 / 12px 12px,
+        var(--terrain);
+    }
+    .stage {
+      display: grid;
+      grid-template-columns: 2.05rem minmax(0, 1fr);
+      align-items: center;
+      gap: .5rem;
+      min-height: 4.5rem;
+      padding: .48rem .55rem;
+      border: 1px solid var(--trail);
+      border-radius: .55rem;
+      background: var(--surface);
+      color: var(--ink);
+      text-align: left;
+      font: 650 .89rem/1.38 system-ui, "Malgun Gothic", sans-serif;
+      cursor: pointer;
+    }
+    .stage:hover { border-color: var(--accent); }
+    .stage[aria-current="step"] { box-shadow: inset 0 0 0 1px var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+    .stage[data-planned] { border-style: dashed; }
+    .stage-number { display: grid; place-items: center; aspect-ratio: 1; border: 1px solid var(--trail); border-radius: 50%; background: var(--terrain); color: var(--accent); font-variant-numeric: tabular-nums; }
+    .stage[aria-current="step"] .stage-number { background: var(--accent); border-color: var(--accent); color: var(--background); }
+    .stage-arrow {
+      align-self: center;
+      justify-self: center;
+      width: 2.1rem;
+      height: 2.1rem;
+      padding: 0;
+      border: 1px dashed var(--trail);
+      border-radius: 50%;
+      background: var(--surface);
+      color: var(--accent);
+      font: 700 1.12rem/1 system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .stage-arrow span { display: inline-block; transform: rotate(var(--angle, 0turn)); }
+    .stage-arrow:hover { background: var(--accent-soft); border-style: solid; }
+    .route > :nth-child(1) { grid-area: a; }
+    .route > :nth-child(2) { grid-area: ab; }
+    .route > :nth-child(3) { grid-area: b; }
+    .route > :nth-child(4) { grid-area: bc; }
+    .route > :nth-child(5) { grid-area: c; }
+    .route > :nth-child(6) { grid-area: cd; }
+    .route > :nth-child(7) { grid-area: d; }
+    .route > :nth-child(8) { grid-area: de; --angle: .25turn; }
+    .route > :nth-child(9) { grid-area: e; }
+    .route > :nth-child(10) { grid-area: ef; --angle: .5turn; }
+    .route > :nth-child(11) { grid-area: f; }
+    .route > :nth-child(12) { grid-area: fg; --angle: .5turn; }
+    .route > :nth-child(13) { grid-area: g; }
+    .route > :nth-child(14) { grid-area: gh; --angle: .5turn; }
+    .route > :nth-child(15) { grid-area: h; }
+    .viewer { margin-top: .8rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--surface); }
+    .viewer-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .6rem; padding: .6rem .8rem; border-bottom: 1px solid var(--line); }
+    .viewer-top button { min-height: 2.5rem; padding: .3rem .65rem; border: 1px solid var(--trail); border-radius: .4rem; background: var(--accent-soft); color: var(--ink); font: inherit; cursor: pointer; }
+    .viewer-top button[aria-disabled="true"] { border-color: var(--line); background: transparent; color: var(--muted); cursor: default; }
+    .viewer-status { margin: 0; color: var(--muted); text-align: center; font-size: .86rem; }
+    .viewer article { border: 0; background: transparent; padding: .9rem 1rem .7rem; }
+    .viewer article h3 { font-size: clamp(1.2rem, 2.7vw, 1.65rem); }
+    .viewer-bottom { margin: 0; padding: 0 1rem .8rem; font-size: .85rem; }
+    .viewer-transition { margin: 0 .95rem .75rem; padding: .55rem .75rem; border-left: .22rem solid var(--trail); background: var(--accent-soft); font-size: .85rem; }
+    .history { margin-top: 1rem; }
+    .history summary { color: var(--accent); cursor: pointer; }
+    .map { list-style: none; padding: 0; margin: 1.2rem 0 0; }
+    .map-row { display: grid; grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
+    .node { display: block; border: 1px solid var(--line); border-left: .3rem solid var(--accent); background: var(--surface); color: var(--ink); text-decoration: none; padding: .65rem .9rem; border-radius: .44rem; }
+    .node:hover strong { text-decoration: underline; }
+    .node small { display: block; color: var(--muted); }
+    .node strong { display: block; }
+    .node.current { background: var(--accent-soft); }
+    .node.planned { border-style: dashed; background: transparent; }
+    .edge { display: grid; grid-template-columns: 1rem 1fr; align-items: center; gap: .4rem; margin-left: 1rem; padding: .25rem 0; font-size: .84rem; color: var(--muted); }
+    .edge span:first-child { color: var(--accent); font-size: 1.15rem; }
+    .branch { position: relative; border: 1px dashed var(--line); padding: .52rem .78rem; background: var(--branch); border-radius: .44rem; color: var(--branch-ink); font-size: .86rem; }
+    .branch::before { content: ""; position: absolute; width: 2rem; left: -2.06rem; top: 1.05rem; border-top: 1px dashed var(--line); }
+    .branch a { color: inherit; }
+    .search-controls { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; align-items: end; gap: .65rem; margin-top: .85rem; }
+    .search-controls label { display: grid; gap: .28rem; font-weight: 600; }
+    .search-controls :is(input, select, button) { min-width: 0; min-height: 2.65rem; padding: .42rem .65rem; border: 1px solid var(--muted); border-radius: .37rem; background: var(--surface); color: var(--ink); font: inherit; }
+    .search-controls button { background: var(--accent-soft); cursor: pointer; }
+    .search-controls button:disabled { color: var(--muted); background: transparent; border-color: var(--line); cursor: default; }
+    .search-controls input::placeholder { color: var(--muted); }
+    .search-results { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .46rem; padding: 0; margin: 0; }
+    .search-results a { display: block; height: 100%; padding: .56rem .7rem; border: 1px solid var(--line); border-radius: .37rem; background: var(--surface); }
+    .search-results small { display: block; color: var(--muted); }
+    .chapter { margin-top: 2.7rem; border-top: 1px solid var(--line); padding-top: 1.1rem; }
+    .records { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-top: 1rem; }
+    article { background: var(--surface); border: 1px solid var(--line); border-radius: .45rem; padding: .9rem 1rem; }
+    article p { font-size: .91rem; }
+    article p:last-child { margin-bottom: 0; }
+    article footer { border-top: 1px solid var(--line); margin-top: .72rem; padding-top: .5rem; color: var(--muted); font-size: .82rem; }
+    article footer p { font-size: inherit; margin: .25rem 0; }
+    article:target, section:target h2 { outline: 2px solid var(--accent); outline-offset: .25rem; }
+    .note { color: var(--muted); font-size: .88rem; }
+    .wide { grid-column: 1 / -1; }
+    .terms { columns: 2; padding-left: 1.2rem; }
+    .terms li { break-inside: avoid; margin-bottom: .45rem; }
+    @media (max-width: 42rem) {
+      header.intro { padding-top: 2rem; }
+      .route {
+        grid-template-columns: minmax(0, 1fr) 2.4rem minmax(0, 1fr);
+        grid-template-areas: "a ab b" ". . bc" "d cd c" "de . ." "e ef f" ". . fg" "h gh g";
+        grid-template-rows: auto 2rem auto 2rem auto 2rem auto;
+      }
+      .route > :nth-child(4), .route > :nth-child(12) { --angle: .25turn; }
+      .route > :nth-child(6) { --angle: .5turn; }
+      .route > :nth-child(10) { --angle: 0turn; }
+      .map-row, .records, .search-results { grid-template-columns: 1fr; gap: .48rem; }
+      .map-row > div { display: contents; }
+      .map-row .edge { grid-row: 3; }
+      .branch { grid-row: 2; margin: 0 0 0 1rem; }
+      .branch::before { width: .75rem; left: -.8rem; }
+      .search-controls { grid-template-columns: minmax(0, 1fr) auto; }
+      .search-controls label:first-child { grid-column: 1 / -1; }
+      .terms { columns: 1; }
+    }
+    @media (max-width: 26rem) {
+      .stage { grid-template-columns: 1.5rem minmax(0, 1fr); gap: .32rem; padding-inline: .38rem; }
+      .viewer-top { padding-inline: .5rem; }
+      .viewer-top button { padding-inline: .4rem; font-size: .85rem; }
+    }
+    @media print {
+      :root { color-scheme: light; --background: white; --surface: white; --ink: black; --muted: #333; --line: #999; --accent: #145944; --accent-soft: #f0f5f0; --branch: #f8f0df; --branch-ink: #333; }
+      main { width: 100%; margin: 0; }
+      header.intro { padding-top: 0; }
+      nav, #record-search, #stage-explorer { display: none; }
+      article, .map-row { break-inside: avoid; }
+      h2, h3 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header class="intro" id="top">
+    <p class="range">설계 출발부터 2026년 12월 18일 대조 실험까지</p>
+    <h1>CroakCode Next 연구 지도</h1>
+    <p><strong>제품 목표는 사용자가 실제 개발 요청을 맡겼을 때 추가 지시 없이 결과를 받고, 무엇을 확인했는지 알 수 있는 독립 하네스를 만드는 것이다.</strong> 모델·추론 설정은 가능한 한 맞추고, 작업 수행을 바꾸는 하네스의 동작을 찾는다. 논문·기술 블로그·교육용 게임은 이 과정의 기록을 활용하는 후속 작업이다.</p>
+  </header>
+  <nav aria-label="문서 내 탐색">
+    <a href="#map">스테이지 맵</a>
+    <a href="#record-search" id="search-nav" hidden>기록 검색</a>
+    <a href="#latest">최신 네 조건</a>
+    <a href="#decision">다음 판단</a>
+    <a href="#criteria">비교 기준</a>
+    <a href="../DEVLOG.md">개발 일지 원문</a>
+  </nav>
+  <section id="map" aria-labelledby="map-title">
+    <h2 id="map-title">어떤 근거가 다음 선택을 바꿨나</h2>
+    <div id="stage-explorer" hidden>
+      <div class="route" id="stage-route" role="group" aria-label="연구 단계 경로"></div>
+      <section class="viewer" id="stage-viewer" aria-label="선택한 연구 기록">
+        <div class="viewer-top">
+          <button type="button" id="previous-record" aria-label="이전 연구">← 이전</button>
+          <p class="viewer-status" id="viewer-status" role="status"></p>
+          <button type="button" id="next-record" aria-label="다음 연구">다음 →</button>
+        </div>
+        <article id="stage-content"></article>
+        <p class="viewer-transition" id="stage-transition"></p>
+        <p class="viewer-bottom"><a id="stage-source">전체 기록에서 보기</a></p>
+      </section>
+    </div>
+    <details class="history" id="decision-flow" open>
+      <summary>선택의 흐름 전체 보기</summary>
+      <p class="note">아래 화살표는 연구 방향을 바꾼 관찰을 표시한다. 옆 가지는 병행한 제품 수정이나 보류한 접근이다.</p>
+      <ol class="map">
+      <li class="map-row" data-stage="첫 웹 리포트">
+        <div>
+          <a class="node" href="#origin"><small>11월 7일–12월 11일</small><strong>독립 하네스 설계 → 실제 웹 리포트에서 비교</strong>OpenCode는 산출물을 썼고 초기 Next는 생성 없이 32라운드에서 끝났다.</a>
+          <div class="edge"><span aria-hidden="true">↓</span><span>같다고 본 모델에서도 실제 입력과 종료 조건이 달랐다</span></div>
+        </div>
+        <aside class="branch"><strong>제품 설계</strong> <a href="#runtime">게이트 허가, 실행 기록, 중단 복구를 독립 런타임에 연결</a></aside>
+      </li>
+      <li class="map-row" data-stage="파서와 입력 대조">
+        <div>
+          <a class="node" href="#inputs"><small>12월 11–14일</small><strong>파서 실패 → 도구 노출·지침·실패 로그 분리</strong>첫 행동은 바뀌었고 기본 파서 과제의 누락은 계속됐다.</a>
+          <div class="edge"><span aria-hidden="true">↓</span><span>경로와 반복 실행에 따라 결과가 달라져 여러 과제와 독립 판정이 필요했다</span></div>
+        </div>
+        <aside class="branch"><strong>보류</strong> <a href="#replay-path">고정 경로를 기본값으로 채택하거나 테스트를 먼저 읽게 하는 정책</a></aside>
+      </li>
+      <li class="map-row" data-stage="실제 TUI 평가">
+        <div>
+          <a class="node" href="#benchmark"><small>12월 15일</small><strong>완수 평가 v1 → 실제 TUI 회귀로 이동</strong>합성 수정 각 14/14, 실제 모듈 탐색 각 0/2.</a>
+          <div class="edge"><span aria-hidden="true">↓</span><span>같은 실패 점수에도 첫 편집 전과 수정 후 검증에서 각각 막혔다</span></div>
+        </div>
+        <aside class="branch"><strong>제품 수정</strong> <a href="#truncation">잘린 호출과 정상 종료를 구분</a> · <a href="#tui">실제 마우스 동작을 회귀 검사에 반영</a></aside>
+      </li>
+      <li class="map-row" data-stage="작업 단계 추적">
+        <div>
+          <a class="node" href="#transitions"><small>12월 16–17일</small><strong>탐색·편집·검증·보고를 각각 계측</strong>권한 거절을 없애도 편집 0건. DSH는 올바르게 수정한 두 번 모두 보고 없이 종료.</a>
+          <div class="edge"><span aria-hidden="true">↓</span><span>종료 코드, 테스트 통과, 모델 검토만으로는 사용자가 맡긴 일을 판정하기 어려웠다</span></div>
+        </div>
+        <aside class="branch"><strong>병행</strong> <a href="#product">진행 표시·기본 32라운드 상한·재개 403 개선</a> · <a href="#self">자체 개선 후보는 실사용 회귀에 실패해 보류</a></aside>
+      </li>
+      <li class="map-row" data-stage="완료 근거 검증">
+        <div>
+          <a class="node" href="#evidence"><small>12월 16–18일</small><strong>요구별 검사 범위와 최종 파일 상태를 연결</strong>집계 여덟 건에서 최신 공개 검사는 통과했고 독립 검사는 실패했다.</a>
+          <div class="edge"><span aria-hidden="true">↓</span><span>실제 요청에서 어떤 단계가 먼저 막히는지 보기 위해 기존 리포트 과제로 돌아갔다</span></div>
+        </div>
+        <aside class="branch"><strong>비교군 재선정</strong> <a href="#pi">OpenCode·Pi를 정규 비교군으로 선정하고 작은 실모델 과제로 연결 확인</a></aside>
+      </li>
+      <li class="map-row" data-stage="HTML 초안 실험">
+        <div>
+          <a class="node" href="#report"><small>12월 18일</small><strong>실제 웹 리포트 기준선과 첫 HTML 개입</strong>기본 네 건 모두 테스트 65개 통과, HTML 0건. 안내와 지정이 함께 들어간 조건에서 두 하네스에 단발 성공.</a>
+          <div class="edge"><span aria-hidden="true">↓</span><span>한 번에 바꾼 두 요소 가운데 어떤 것이 행동을 바꿨는지 확인</span></div>
+        </div>
+        <aside class="branch"><strong>순서 조정</strong> <a href="#back-to-real">집계용 실패 테스트 제공을 보류하고 사용자가 처음 입력한 요청을 그대로 실행</a></aside>
+      </li>
+      <li class="map-row" data-stage="안내·도구 지정 대조" data-records="latest tool-probe">
+        <div>
+          <a class="node current" href="#latest"><small>최신 실험 · 12월 18일</small><strong>초안 안내 × 명명된 쓰기 도구 지정</strong>안내는 응답을 바꿨다. 지정만 바꾼 12쌍은 같았고 24응답에서 HTML 쓰기는 0건.</a>
+          <div class="edge"><span aria-hidden="true">↓</span><span>도구 지정 자체보다 실제 리포트에서 첫 저장을 거쳐 끝까지 완료하는지 확인할 차례</span></div>
+        </div>
+        <aside class="branch"><strong>경로 진단</strong> <a href="#tool-probe">짧은 모의 요청에서도 지정한 write 대신 read를 선택</a></aside>
+      </li>
+      <li class="map-row" data-stage="다음 완주 실험">
+        <a class="node planned" href="#decision"><small>계획 · 실행 전</small><strong>같은 지점에서 첫 쓰기 크기만 제한하고 양쪽을 끝까지 실행</strong>첫 파일은 진단 지표. 요청 내용·브라우저 표시·검증·정확한 보고를 갖춘 완료가 제품 판정.</a>
+      </li>
+      </ol>
+    </details>
+  </section>
+
+  <section class="chapter" id="record-search" aria-labelledby="search-title" hidden>
+    <h2 id="search-title">연구 기록 찾기</h2>
+    <form class="search-controls" role="search" aria-labelledby="search-title">
+      <label for="query">검색어
+        <input type="search" id="query" placeholder="예: 파서, OpenCode, SWE-agent" autocomplete="off">
+      </label>
+      <label for="phase">연구 단계
+        <select id="phase"><option value="">전체 단계</option></select>
+      </label>
+      <button type="reset">초기화</button>
+    </form>
+    <p class="note" id="search-status" role="status"></p>
+    <ul class="search-results" id="search-results" aria-label="검색 결과"></ul>
+  </section>
+
+  <section class="chapter" id="origin" aria-labelledby="origin-title">
+    <h2 id="origin-title">독립 런타임과 첫 실사용 비교</h2>
+    <div class="records">
+      <article id="runtime">
+        <p class="range">11월 7일–12월 초 · 제품 출발</p>
+        <h3>기존 CLI의 사용자 경로를 독립 Next로 옮긴다</h3>
+        <p><strong>선택과 기준.</strong> 초기 설계에서 진입점·도구·세션·권한을 정리하고, 11월 27일 독립 CLI와 게이트 허가가 적용된 읽기 프로토타입을 만들었다(<code>5673fa2</code>). 동등성 기준은 기존 OpenCode 포크 CroakCode에서 하던 작업의 실제 수행이었다. 이후 제품 실측 대조로 OpenCode, DSH, Codex CLI를 검토했다.</p>
+        <footer>
+          <p>기록 · <a href="../../docs/superpowers/specs/2026-11-07-croakcode-agent-core-design.md">초기 설계</a> · <a href="../GOAL.md">목표</a> · <a href="../HARNESS.md">독립 런타임</a></p>
+          <p>회고 문헌 · <a href="https://arxiv.org/abs/2609.00006">Harness Engineering — 11개 하네스의 소스 구조 분류</a> · <a href="https://arxiv.org/html/2405.15793">SWE-agent — 에이전트용 도구 인터페이스</a></p>
+        </footer>
+      </article>
+      <article id="first-report">
+        <p class="range">12월 10–11일 · 사용 기록과 재실측</p>
+        <h3>어디서 멈췄는지 리포트 파일과 실행 기록으로 확인</h3>
+        <p><strong>관찰.</strong> 12월 10일 OpenCode는 <code>drs-vision</code> 리포트 파일과 HTTP 200을 남겼다. 첫 Next 기록은 읽기 상한과 미실행 셸 호출이 있었고 32라운드에서 파일 없이 종료했다. 세션에 저장된 역할과 모델 별칭이 달랐고 Next의 실제 추론 전송 값은 미확인이다.</p>
+        <p><strong>선택.</strong> 큰 파일 읽기·쓰기, 셸 오류, 종료 사유·체크포인트를 각각 점검했다. 12월 11일 재인증 뒤 비교에서는 Next가 41,788바이트 HTML과 브라우저 검증, 정상 답변을 남겼다. 초기 실패와 이 성공을 다른 설정의 별도 실행으로 보존했다.</p>
+        <footer>
+          <p>기록 · <a href="../EQUIVALENCE.md#2026-12-10-로컬-웹-리포트-요청의-opencodecroakcode-비교">12월 10일 사용자 요청</a> · <a href="../EQUIVALENCE.md#2026-12-11-재인증-뒤-실사용-리포트-비교">12월 11일 재실측</a></p>
+          <p>회고 문헌 · <a href="https://arxiv.org/abs/2502.12115">SWE-Lancer — 실제 의뢰의 종단 간 검사</a> · <a href="https://arxiv.org/abs/2601.11868">Terminal-Bench — 격리 환경의 최종 상태 검사</a></p>
+        </footer>
+      </article>
+    </div>
+  </section>
+
+  <section class="chapter" id="inputs" aria-labelledby="inputs-title">
+    <h2 id="inputs-title">같은 모델 조건에서 달라지는 요청과 행동</h2>
+    <div class="records">
+      <article id="selection">
+        <p class="range">12월 14일 · 선택 기준과 구현 조사</p>
+        <h3>설정 가능성과 실제 완수를 평가 기준으로 정리</h3>
+        <p><strong>선택.</strong> 로컬 모델·권한·환경이 맞는지 우선 보고, 요구 충족과 사용자 개입·검토 부담, 성공당 시간·비용을 그 뒤에 평가했다. OpenCode·DSH·Codex·Next의 루프, 도구, 컨텍스트, 여러 종류의 종료를 소스와 문서로 대조했다. 소스의 기능 존재와 해당 요청에서 발동한 사실을 구분했다.</p>
+        <footer>
+          <p>기록 · <a href="../HARNESS-SELECTION.md">하네스 선택과 실행 구조</a></p>
+          <p>관련 문헌 · <a href="https://aclanthology.org/2026.emnlp-main.1011/">How Coding Agents Fail Their Users — 실사용에서 관찰된 사용자 교정</a> · <a href="https://arxiv.org/abs/2611.38385">What Compact MoE Models Reveal About Coding Harnesses — 공통 과제로 여러 하네스 비교</a></p>
+        </footer>
+      </article>
+      <article id="parser">
+        <p class="range">12월 11–14일 · 긴 턴과 파서 과제</p>
+        <h3>OpenCode 4/5, Next 1/5의 실패 내용을 확인</h3>
+        <p><strong>관찰.</strong> 긴 턴의 맥락 복구, 다중 파일 수정, 공개 반례를 점검했다. 요청 보존·호출 위치 보존·복구·종료 검증 등을 묶어도 Next의 기본 파서 과제는 1/5였다. 실패한 실행은 자체 검사를 통과했지만, 파서 호출자가 마지막 실패 테스트의 실행 건수를 보존하지 못했다. 공개 반례가 있는 조건은 3/5에서 4/5로 바뀌었고 입력 비용도 늘었다.</p>
+        <p><strong>다음 선택.</strong> 변경을 묶은 결과로 각 개선의 기여를 추정할 수 없어 실제 모델 입력과 최초 행동 분기를 대조했다.</p>
+        <footer>
+          <p>기록 · <a href="../EQUIVALENCE.md#linux-cli-실모델-비교">실모델 비교</a> · <a href="../DEVLOG.md#2026-12-14--자체-테스트가-모두-통과했는데-왜-작업은-실패했을까">파서의 초기 가설과 반례</a></p>
+          <p>회고 문헌 · <a href="https://arxiv.org/abs/2503.15223">PatchDiff — 테스트를 통과한 패치의 동작 차이</a> · <a href="https://arxiv.org/abs/2608.26218">Same Model, Different Harness — 문맥 축약과 정체 대응 대조</a></p>
+        </footer>
+      </article>
+      <article id="tool-exposure">
+        <p class="range">12월 14일 · 도구 노출 × 턴 지침</p>
+        <h3>실행할 수 없는 도구를 보여 주는 효과를 분리</h3>
+        <p><strong>관찰.</strong> 평가기가 거절하던 <code>repo_overview</code>를 확인했다. 도구를 줄인 네 실행에서 첫 입력이 41.7% 줄고 거절이 사라졌지만 동일 라운드의 셸 실행은 남았다. 첫 요청을 고정해 저장소 개요 도구 한 개와 턴 지침을 교차하자 도구 조합은 바뀌었다.</p>
+        <p><strong>판단.</strong> 노출 목록이 첫 선택을 바꿀 수 있다. 그 변화로 종합 완수나 비용이 일관되게 개선된다는 근거는 부족했다. 전체 도구 수를 줄이는 기본 정책은 보류했다.</p>
+        <footer>
+          <p>기록 · <a href="../HARNESS-SELECTION.md#도구-하나와-턴-지침의-상호작용">같은 요청의 네 조건</a> · <a href="../HARNESS-PRIOR-WORK.md#도구-수가-행동-선택에-미치는-영향">도구 수 문헌 검토</a></p>
+          <p>관련 문헌 · <a href="https://arxiv.org/html/2606.06284">ToolChoiceConfusion — 제공 도구 목록의 통제</a> · <a href="https://arxiv.org/html/2405.15793">SWE-agent §5.1 — 도구 설계 대조</a></p>
+        </footer>
+      </article>
+      <article id="replay-path">
+        <p class="range">12월 14일 · 실패 로그와 반복 실행</p>
+        <h3>경로·시간 표기·조회 순서가 결과에 섞이는지 확인</h3>
+        <p><strong>관찰.</strong> 실패 로그의 경로명 또는 시간 표기만 바꾸자 다음 선택이 바뀐 사례가 있었다. 임시 경로 0/5와 고정 A 5/5 뒤 B와 C에서는 결과가 다시 달라졌다. 첫 테스트 파일 조회를 안내한 교차 16회에서는 조회 행동이 바뀌었고 완수율은 원본과 같았다. 별도 8회 교차에서 하네스 교체 시 2/4쌍, 동일 하네스 재실행 시 0/4쌍이 뒤집혔으며 차이는 경로 B에 한정됐다.</p>
+        <p><strong>판단.</strong> 경로를 하네스 간에 맞추고 조건 순서를 교환한다. 단독 관측으로 최적 경로·최적 탐색 순서·하네스 순위를 고르는 접근은 보류했다.</p>
+        <footer>
+          <p>기록 · <a href="../HARNESS-SELECTION.md#실패-로그-정리와-읽기-안내">로그·안내 교차</a> · <a href="../HARNESS-SELECTION.md#같은-하네스-재실행과-하네스-교체">재실행 대 교체</a></p>
+          <p>후속 문헌 · <a href="https://arxiv.org/html/2610.04433v2">What Does a Harness Buy? §4.2 — 재실행 변동과 하네스 교체 차이</a> · <a href="https://arxiv.org/abs/2602.07150">On Randomness in Agentic Evals — 온도 0에서도 반복 필요</a></p>
+        </footer>
+      </article>
+    </div>
+  </section>
+
+  <section class="chapter" id="benchmark" aria-labelledby="benchmark-title">
+    <h2 id="benchmark-title">쉬운 과제에서 실제 실패 사례로</h2>
+    <div class="records">
+      <article id="baseline-v1">
+        <p class="range">12월 15일 · 종합 평가 v1</p>
+        <h3>산출물·검증·범위·정상 보고를 함께 판정</h3>
+        <p><strong>설계.</strong> 합성 9종을 각 두 번 실행했다. 실제 변경, 범위 준수, 지정 검사, 독립 채점, 정상 종료와 보고, 예산을 기록했다. 기본선은 Next 16/18, OpenCode 14/18이며, 수정 7종은 각각 14/14였다. 종합 점수 차이는 읽기 과제의 JSON 형식에서 나왔다.</p>
+        <p><strong>판단.</strong> v1은 기초 회귀 기준으로 고정하고 더 어려운 실제 사용자 과제를 추가했다. 파서 프롬프트와 채점이 앞선 과제와 달라 두 기록의 성공률을 직접 비교하기 어렵다.</p>
+        <footer>
+          <p>기록 · <a href="../BENCHMARK.md#최초-기준선">기준선과 성공 요건</a> · <a href="../benchmark-v1/scores.csv">36건 점수표</a></p>
+          <p>방법 참고 · <a href="https://arxiv.org/abs/2310.06770">SWE-bench — 고정 저장소 스냅샷과 독립 평가</a> · <a href="https://arxiv.org/abs/2601.11868">Terminal-Bench — 컨테이너·과제·채점의 분리</a></p>
+        </footer>
+      </article>
+      <article id="tui">
+        <p class="range">12월 14–15일 · 실제 사용 제보와 점증적 재현</p>
+        <h3>드래그·스크롤·표·한글 선택을 실제 TUI에서 재현</h3>
+        <p><strong>제품 근거.</strong> 버튼을 누른 상태의 스크롤, 스크롤 뒤 같은 대화 내용에 붙는 강조, 표 헤더 아래 폭 초과를 각각 고쳤다. 40열의 답변 구분선이 실제 출력에서는 42칸이었다. 실제 PTY 입력·행 폭·복사 내용을 확인했다.</p>
+        <p><strong>연구 선택.</strong> 함수 발췌본은 교체 전 각각 4/4였다. 운영자가 DeepSeek V4.1 Flash 1107→1214 변경을 알린 뒤 같은 발췌는 Next 3/4·OpenCode 4/4, 실제 모듈 탐색은 각각 0/2였다. 발췌와 실제 모듈의 과제 범위·조건이 달랐고 모델 가중치 자체는 확인하지 못했다. 실제 수정 전 상태와 사용자 증상을 확대 평가에 사용했다.</p>
+        <footer>
+          <p>기록 · <a href="../DEVLOG.md#2026-12-14--표-헤더-아래에서-어긋난-두-칸">제품 수정</a> · <a href="../BENCHMARK.md#모델-교체와-실제-모듈-탐색">발췌와 실제 모듈</a></p>
+          <p>회고 문헌 · <a href="https://arxiv.org/abs/2310.06770">SWE-bench — 실저장소 이슈</a> · <a href="https://arxiv.org/abs/2406.12952">SWT-Bench — 원본 실패와 수정 후 통과로 재현 검증</a></p>
+        </footer>
+      </article>
+      <article id="truncation">
+        <p class="range">12월 15일 · 출력 잘림과 예산</p>
+        <h3>출력 잘림을 정상 완료와 구분</h3>
+        <p><strong>관찰.</strong> 끊긴 호출 조각을 정상 완료로 분류하는 문제를 고쳤다. 1,536→4,096토큰 교차 8회에서는 작업 응답이 잘리지 않았고 여덟 번 모두 외부 요청 상한에 닿았다. 독립 검사 통과도 없었다.</p>
+        <p><strong>판단.</strong> 잘림 감지와 제한적 재시도는 제품 복구로 유지했다. 출력 한도 확대의 완수 효과는 확인하지 못해 기본값 변경을 보류했다. 이후 실제 리포트에서는 4,096토큰에서 잘림이 별도로 관찰됐다.</p>
+        <footer>
+          <p>기록 · <a href="../BENCHMARK.md#작업-응답-잘림과-종료-판정">잘림 판정</a> · <a href="../BENCHMARK.md#응답당-출력-한도-교차-비교">1,536과 4,096 비교</a></p>
+          <p>관련 문헌 · <a href="https://arxiv.org/abs/2501.10868">JSONSchemaBench — 구조 제약 준수와 내용 품질의 분리</a> · <a href="https://arxiv.org/abs/2511.17006">Budget-Aware Tool Use — 예산 정보와 에이전트 실행</a></p>
+        </footer>
+      </article>
+      <article id="repro-tests">
+        <p class="range">12월 15–16일 · 원본 결함을 검출하는 테스트</p>
+        <h3>일반 재현 안내와 실제 실패 테스트를 구분</h3>
+        <p><strong>관찰.</strong> 기존 검사 통과 후 재현을 요구하는 안내만으로 유효 회귀 테스트가 추가되지 않았다. 단일 표 구분선 과제에서는 구체적인 실패 테스트를 제공하자 종합 완수가 0/2에서 2/2로 바뀌었다. 복합 TUI 과제의 할 일 안내·중간 점검도 종합 완수를 만들지 못했다.</p>
+        <p><strong>판단.</strong> 원본 실패와 기준 수정 통과, 독립 증상 검사를 구분한다. 한 증상의 작은 비교는 재현 테스트 제공의 후보 근거로 보존하고 제품의 상시 지침 채택은 보류했다.</p>
+        <footer>
+          <p>기록 · <a href="../BENCHMARK.md#기존-검사-통과-직후-결함-재현-안내">재현 안내</a> · <a href="../BENCHMARK.md#한-증상-수정과-실패-테스트-제공-여부">실패 테스트 제공</a> · <a href="../BENCHMARK.md#복합-tui-과제의-요구사항별-추적">할 일과 중간 점검</a></p>
+          <p>방법과 한계 · <a href="https://arxiv.org/abs/2406.12952">SWT-Bench</a> · <a href="https://arxiv.org/abs/2607.19843">Beyond Fail-to-Pass — 부분 수정 검출의 한계</a> · <a href="https://arxiv.org/abs/2607.18886">TraceDev — 요구와 산출물 추적</a></p>
+        </footer>
+      </article>
+    </div>
+  </section>
+
+  <section class="chapter" id="transitions" aria-labelledby="transitions-title">
+    <h2 id="transitions-title">탐색, 편집, 검증, 보고의 전환</h2>
+    <div class="records">
+      <article id="after-edit">
+        <p class="range">12월 16일 · 첫 편집 이후와 요구별 대조</p>
+        <h3>검사를 일찍 실행하면 완수가 늘어나는지 확인</h3>
+        <p><strong>관찰.</strong> 12건을 재분류해 실제 파일 변경이 있는 아홉 건에서 마지막 편집보다 뒤의 묶음에 지정 검사가 없음을 확인했다. 단일 구분선에서 변경 직후 검사 안내는 검사 시점을 앞당겼지만 완료는 기본·안내 각각 1/2였다. 검사 직후 같은 입력에서 기존 검증 안내만 제거하자 두 이력 모두 다음 도구의 종류와 개수가 유지됐다.</p>
+        <p><strong>판단.</strong> 안내를 늘리기 전에 검사한 파일 상태와 요구사항 범위를 먼저 확인한다. 초기 요구 목록, 갱신, 검사 및 종료를 별도 신호로 두고 추적했다.</p>
+        <footer>
+          <p>기록 · <a href="../TRANSITIONS.md">작업 단계 전환과 사전·사후 문헌</a> · <a href="../BENCHMARK.md#검사-직후-같은-입력에서-검증-안내만-제거하기">안내 제거 재생</a> · <a href="../REQUIREMENT-EVIDENCE.md">요구별 검증 계획</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2407.01489">Agentless — 위치 탐색·수정·검증 분리</a> · <a href="https://arxiv.org/html/2607.06184">TraceProbe — 최종 점수에 숨은 경로 진단</a></p>
+        </footer>
+      </article>
+      <article id="product">
+        <p class="range">12월 15–17일 · 제품 개선과 운영 장애</p>
+        <h3>사용자가 막힌 이유와 현재 상태를 볼 수 있게 수정</h3>
+        <p><strong>제품 반영.</strong> 추가 모델 요청 없이 공개 중간 답변·도구 결과·수신 대기를 대화창에 표시했다. 배포판의 추가 버전 접미사가 게이트 검사를 통과하지 못해 HTTP 426이 발생했고, 개발 버전 형식을 고쳐 재배포했다. 복합 TUI의 32·64라운드는 모두 미완수였고 추가 예산은 주로 조회에 쓰였다. 실제 작업을 끊던 기본 32라운드 상한은 해제해 로컬판을 배포했다. 제품 회귀 테스트에서 40라운드 완료를 확인했으며 실모델 완수 효과는 미확인이다.</p>
+        <p><strong>이어서.</strong> 재개 시 과거 도구 허가를 찾지 못한 HTTP 403은 저장 세션 ID를 사용하도록 수정했다. 저장 세션의 읽기 전용 연결 확인에서 403 후 재시도 200을 관찰했다. 제품 기본 도구 라운드와 연구의 외부 요청 예산은 별개다.</p>
+        <footer>
+          <p>기록 · <a href="../DEVLOG.md#2026-12-16--응답이-없는-동안-사용자가-보는-것">진행 표시</a> · <a href="../EQUIVALENCE.md#당일-426-장애와-재배포">426 재배포</a> · <a href="../BENCHMARK.md#도구-실행-상한-3264-비교">32·64 비교</a> · <a href="../DEVLOG.md#세션-재개에서-이전-도구-허가를-찾지-못한-문제">재개 403</a></p>
+          <p>관련 문헌과 범위 · <a href="https://arxiv.org/abs/2511.17006">Budget-Aware Tool Use — 예산 인식 연구</a> · <a href="https://aclanthology.org/2026.emnlp-main.1011/">How Coding Agents Fail Their Users — 개입과 관찰</a>. HTTP 장애의 직접 근거는 로컬 기록이다.</p>
+        </footer>
+      </article>
+      <article id="warning-and-novelty">
+        <p class="range">12월 16일 · 경고 시점과 새 코드 위치 계측</p>
+        <h3>경고를 앞당기거나 중복 조회를 막을 근거가 있는지 확인</h3>
+        <p><strong>관찰.</strong> 같은 32라운드 안에서 마지막 안내를 잔여 1회에서 4회로 앞당겨도 두 조건 각 2건에서 추가 편집·검사·종합 완료는 모두 없었다. 별도 조회 위치 실험의 유효 4건에서는 기준 코드가 전달된 뒤에도 늦게 편집하거나 편집 없이 끝났다. 그 구간에서 읽은 범위는 위치 기준으로 90% 이상 새 범위였다.</p>
+        <p><strong>판단.</strong> 안내를 조기에 보내는 정책과 중복률로 정체를 차단하는 정책을 보류했다. 같은 줄 번호를 반복해서 읽는 현상과 새 곳을 계속 읽으며 행동을 결정하지 못하는 현상을 함께 계측한다.</p>
+        <footer>
+          <p>기록 · <a href="../REQUIREMENT-EVIDENCE.md#마지막-안내-시점-결과와-사후-검토">경고 시점</a> · <a href="../REQUIREMENT-EVIDENCE.md#조회-위치-분석-결과와-사후-검토">조회 위치 분석</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2606.00198">BAGEN — 예산 인식과 경고</a> · <a href="https://arxiv.org/abs/2606.07297">SWE-Explore — 탐색 위치와 예산</a> · <a href="https://arxiv.org/abs/2511.00197">Understanding Code Agent Behaviour — 성공·실패 궤적</a></p>
+        </footer>
+      </article>
+      <article id="real-regressions">
+        <p class="range">12월 17일 · 제품 기준선과 실제 신고</p>
+        <h3>기초 과제의 성공과 실제 요청의 수행 한계를 대조</h3>
+        <p><strong>관찰.</strong> 기초 여섯 수정 과제는 Next와 OpenCode가 각각 6/6을 완료했다. 62 대 41 요청의 차이 21회 중 20회가 파서에 집중됐다. 실제 회귀 네 과제는 두 하네스 각각 1/4였다. Codex는 로컬 Responses 연결과 격리 도구 실행을 성립시키지 못해 비교 점수에서 제외했다.</p>
+        <p><strong>선택.</strong> 모델이나 총점의 순위를 정하기 전에 실패 과제에서 권한, 위치 찾기, 첫 편집, 이후 검증, 보고를 순서대로 대조했다.</p>
+        <footer>
+          <p>기록 · <a href="../BENCHMARK.md#2026-12-17--같은-산출물-기준에서-어디에-비용이-드는가">6개 과제</a> · <a href="../regression-1214/history-pair/scores.csv">실제 회귀 4과제</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2608.26218">Same Model, Different Harness — 공통 모델과 과제의 비교</a> · <a href="https://arxiv.org/html/2607.06184">TraceProbe — 성공 사례의 비용과 편집 경로 진단</a></p>
+        </footer>
+      </article>
+      <article id="permissions">
+        <p class="range">12월 17일 · 허가, 코드 위치, 요구 재확인</p>
+        <h3>편집을 가로막는 후보를 하나씩 분리</h3>
+        <p><strong>관찰.</strong> 셸 대안을 안내하자 평가기 거절은 19건에서 0건으로 줄었으나 편집도 0건이었다. Next 기본 실행은 13번째 요청까지 두 관련 지점을 전달받았다. 지점을 바로 알려 준 진단에서는 41번째에 편집해 독립 검사는 통과했지만 수정 후 검사와 정상 보고가 없었다. 같은 23번째 이력에서 원래 요청을 다시 적은 두 쌍은 모두 즉시 편집으로 이어지지 않았다.</p>
+        <p><strong>비교군.</strong> 같은 한글 선택 과제에서 OpenCode도 관련 위치를 읽고 편집하지 않았다. DSH는 두 번 모두 독립 검사를 통과하는 변경을 남겼지만 사용자 보고 없이 끝났다. 위치 전달, 코드 이해, 실제 편집과 완료 보고를 별개로 추적하기로 했다.</p>
+        <footer>
+          <p>기록 · <a href="../BENCHMARK.md#2026-12-17--셸-허가-거절의-분리">허가 대조</a> · <a href="../regression-1214/locations/peers.json">하네스별 경로</a> · <a href="../regression-1214/locations/decisions.json">요구 재확인</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2305.15334">Gorilla — 도구 문서와 호출 정확성</a> · <a href="https://arxiv.org/abs/2407.01489">Agentless — 위치 찾기와 편집 분리</a> · <a href="https://arxiv.org/html/2607.06184">TraceProbe — 궤적 비교</a></p>
+        </footer>
+      </article>
+      <article id="self">
+        <p class="range">12월 17일 · 자체 개발 위임과 반복 안내 재생</p>
+        <h3>CroakCode가 작성한 개선안을 CroakCode와 별도로 평가</h3>
+        <p><strong>관찰.</strong> 자체 수정에 순차 반복 예제를 주자 패치와 테스트를 만들었다. 처음 독립 검사에 통과한 후보는 추가 반례 5개 중 4개에서 실패했고, 반례 뒤 수정본도 한글 선택 실사용 과제에서 편집을 시작하지 못했다. 후보가 안내를 실제로 만든 상태에서 재생한 20개 응답은 편집 제안 0건이었다. 짧은 이력에서 <code>read</code>가 <code>grep</code>으로 바뀌었다.</p>
+        <p><strong>판단.</strong> 코드 작성을 위임할 가능성은 확인했다. 반복 안내와 후보 패치의 제품 채택을 보류했다. 같은 과제의 긴·짧은 이력 재생이므로 20개 독립 과제나 완수율 측정으로 해석하기 어렵다.</p>
+        <footer>
+          <p>기록 · <a href="../BENCHMARK.md#2026-12-17--croakcode에-자체-개선-작업-맡기기">자체 수정과 반례</a> · <a href="../regression-1214/self/repeat-replay.json">재생 원자료</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2505.22954">Darwin Gödel Machine — 자체 수정의 별도 평가</a> · <a href="https://arxiv.org/abs/2604.01518v2">Probe to Generate — 살아남은 불완전 변형 검사</a> · <a href="https://arxiv.org/html/2602.17037">Wink — 실행 중 교정 안내</a></p>
+        </footer>
+      </article>
+      <article id="research-process">
+        <p class="range">12월 15–17일 · 문헌을 쓰는 절차</p>
+        <h3>논문의 방법으로 판정과 대조군을 먼저 설계</h3>
+        <p><strong>선택.</strong> 문헌 검색을 실험 전후의 작업 규칙으로 명시했다. 논문 검토에서 최종 파일 상태와 검사 기록의 연결, 보고와 실행 증거의 대조, 독립 모델 검토가 이미 제안됐음을 확인했다. 기존 28건은 과제 유형과 정답 여부가 함께 갈려 일반 판정 정확도를 추정하기 어렵다. 과제별 반례와 동일 조건 내 반복을 먼저 확보한다.</p>
+        <p><strong>의미.</strong> 논문·블로그 초안은 제품 판단에 쓰인 근거를 보존한다. 교육용 게임은 개발 안정화 이후 판단 흐름을 재생하는 활용 후보로 남겼다.</p>
+        <footer>
+          <p>기록 · <a href="../../AGENTS.md#하네스-연구-전후-논문-검색">작업 규칙</a> · <a href="PUBLICATION-READINESS.md">논문 근거 점검</a> · <a href="HARNESS-STUDY.md">논문 초안</a> · <a href="HARNESS-DEV-BLOG.md">기술 블로그 초안</a></p>
+          <p>방법 참고 · <a href="https://link.springer.com/article/10.1007/s10664-008-9102-8">소프트웨어 공학 사례 연구 지침</a> · <a href="https://arxiv.org/html/2611.22835">Gao — 파일 상태와 검사 근거</a> · <a href="https://dig.cmu.edu/publications/2025-agdebugger.html">AGDebugger — 이력 시각화와 개입</a></p>
+        </footer>
+      </article>
+    </div>
+  </section>
+
+  <section class="chapter" id="evidence" aria-labelledby="evidence-title">
+    <h2 id="evidence-title">완료를 증명하는 기록과 비교군의 변경</h2>
+    <div class="records">
+      <article id="completion-signals">
+        <p class="range">12월 16일 · 종료 신호와 독립 검토</p>
+        <h3>정상 종료, 최신 테스트, 모델 승인에 각각 반례 적용</h3>
+        <p><strong>관찰.</strong> 28건 중 정상 종료·코드 0만 보면 올바른 산출물 14건 중 4건을 놓쳤다. 마지막 변경 뒤 별도 지정 검사 성공만 보면 미완수 14건 중 6건을 승인했다. 같은 파일 상태에서 부분 수정의 테스트를 두 번 돌려도 빠진 증상은 검출되지 않았다. 별도 모델은 부분 수정 12회 중 4회를 승인했고 적용 후 코드 발췌를 더해도 오승인 수는 같았다.</p>
+        <p><strong>판단.</strong> 종료 코드, 검사 시점, 적용 범위, 요구별 동작, 완료 보고를 분리한다. 자동 성공 처리와 모델 검토만으로 승인하는 방식은 보류했다.</p>
+        <footer>
+          <p>기록 · <a href="../REQUIREMENT-EVIDENCE.md#종료-신호-대조-결과">28건 재분류</a> · <a href="../REQUIREMENT-EVIDENCE.md#동일-패치-두-번-통과의-반례">반례</a> · <a href="../REQUIREMENT-EVIDENCE.md#독립-검토-결과와-사후-판단">독립 모델 40응답</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2611.14960">Termination Lag — 최초 수정 성공과 종료의 간격</a> · <a href="https://arxiv.org/abs/2611.22901">Done, But Still Working — 종료 정책과 반복 검사</a> · <a href="https://arxiv.org/abs/2608.08950">RETRACE — 독립 패치 검토</a> · <a href="https://arxiv.org/abs/2611.25760v2">Unfaithful Work Reports — 보고와 실행 증거 대조</a></p>
+        </footer>
+      </article>
+      <article id="final-state">
+        <p class="range">12월 17–18일 · 최종 파일 상태와 검사 범위</p>
+        <h3>최신 상태에서 성공한 검사도 요구를 빠뜨릴 수 있다</h3>
+        <p><strong>설계.</strong> 검사 시작과 종료 사이 파일 상태를 연결하고, 원본·부분 수정·기준 수정이 서로 다른 독립 판정을 받는지 확인했다. 토큰·캐시 집계는 초기 네 실행과 같은 이력에서 분기한 네 실행이 공개 검사를 모두 통과하고 독립 검사에는 모두 실패했다. 여섯 건은 완료를 보고했다. 스크롤 두 건은 첫 편집과 지정 검사에 도달하지 않았다.</p>
+        <p><strong>판단.</strong> 검사 범위가 좁다는 일반 안내를 제품에 넣는 결정을 보류했다. 요구별 실패 테스트는 편집에 도달한 과제에서 검토할 가설이다. 편집이나 생성부터 막히는 실제 요청은 별도로 본다.</p>
+        <footer>
+          <p>기록 · <a href="NEXT-EXPERIMENT.md#2026-12-18-실측-결과">설계·실측·사후 검토</a> · <a href="../regression-1214/completion-state/independent.json">처음부터 실행한 대조</a></p>
+          <p>사전 근거 · <a href="https://arxiv.org/html/2611.22835">Gao §II — 검사와 최종 소스 상태</a> · <a href="https://arxiv.org/abs/2609.04167">SWE-Gate — 기능 검사와 제약을 어긴 부분 수정</a> · <a href="https://arxiv.org/abs/2603.24631">Coherence Collapse — 중간과 최종 패치의 차이</a></p>
+        </footer>
+      </article>
+      <article id="pi">
+        <p class="range">12월 18일 · 시장 조사와 실제 연동</p>
+        <h3>OpenCode와 Pi를 정규 비교군으로 선택</h3>
+        <p><strong>기준.</strong> 10개 하네스와 OpenBot 등 운영 도구를 조사했다. OpenCode는 동일 로컬 모델을 쓰는 일상 작업 비교군, Pi는 작은 코어와 확장 구조 비교군으로 정했다. DSH·Codex의 기존 관찰은 보존했다. OpenBot의 OpenCode ACP·Pi RPC 연결은 세션 접수와 턴 종료를 계측하는 참고였다.</p>
+        <p><strong>확인.</strong> Pi 0.80.3 연결 뒤 수량 0 처리 과제 한 건에서 세 하네스가 모두 수정·지정 검사·독립 검사·보고를 마쳤다. Pi 5요청과 Next·OpenCode 각 7요청은 연결 확인의 관찰치다. 설치 버전에서는 단발 JSON 이벤트와 프로세스 종료를 계측했다.</p>
+        <footer>
+          <p>기록 · <a href="../HARNESS-SELECTION.md">10개 도구와 비교군 조사</a> · <a href="../regression-1214/pi-baseline/result.json">연결 실측</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2611.38385">What Compact MoE Models Reveal — 공통 과제와 독립 평가</a> · <a href="https://arxiv.org/html/2610.04433v2">What Does a Harness Buy?</a></p>
+          <p>공식 자료 · <a href="https://opencode.ai/docs/agents/">OpenCode</a> · <a href="https://docs.pi.dev/latest/rpc">Pi RPC</a> · <a href="https://github.com/openbot-hub/openbot">OpenBot</a></p>
+        </footer>
+      </article>
+      <article id="back-to-real">
+        <p class="range">12월 18일 · 연구 우선순위 재검토</p>
+        <h3>추가 테스트를 제공하기 전에 평소 요청을 그대로 실행</h3>
+        <p><strong>선택.</strong> 사람이 집계 검사를 써 주는 대조는 요구를 알려 주는 효과를 측정할 수 있다. 현재 우선 질문은 사용자가 평소처럼 한 번만 요청했을 때 어디에서 막히느냐다. 그래서 최초에 차이가 보였던 웹 리포트 과제로 돌아갔다.</p>
+        <p><strong>성공 기준.</strong> 새 리포트, 요청에 해당하는 내용, 독립 브라우저 표시, 하네스의 검증 기록과 정상 보고를 분리한다. 비용은 준비된 테스트에서의 시간이나 요청 수만으로 대체하지 않는다.</p>
+        <footer>
+          <p>기록 · <a href="NEXT-EXPERIMENT.md#2026-12-18-다음-실험의-우선순위-재검토">과제 선정 근거</a></p>
+          <p>사전 문헌 · <a href="https://arxiv.org/abs/2507.09089">METR — 개발자가 평소 맡는 저장소 작업</a> · <a href="https://arxiv.org/abs/2502.12115">SWE-Lancer — 실제 의뢰와 별도 종단 간 판정</a></p>
+        </footer>
+      </article>
+    </div>
+  </section>
+
+  <section class="chapter" id="report" aria-labelledby="report-title">
+    <h2 id="report-title">같은 웹 리포트 과제에서 첫 쓰기 추적</h2>
+    <div class="records">
+      <article id="report-baseline">
+        <p class="range">12월 18일 · 실제 리포트 기준선</p>
+        <h3>기존 테스트 성공 직후 산출물 전환에서 막힘</h3>
+        <p><strong>설계.</strong> 같은 리포트 요청, Git 스냅샷·경로·Docker 이미지·모델 별칭을 유지했다. 추론 off, 온도 0, 출력 4,096토큰, 외부 48요청·660초였다. 최초 프롬프트 뒤 사람이 개입하지 않았다. 12월 11일의 추론 high·게이트 경로와는 실행 조건이 달랐다.</p>
+        <p><strong>관찰.</strong> Next 두 번과 OpenCode·Pi 한 번씩 모두 기존 테스트 65개 통과, 새 HTML 0건이었다. OpenCode는 끝에서 같은 셸을 18회, Pi는 10회 반복했다. Next에서는 잘린 도구 호출과 별도의 셸 반복 경로가 모두 나왔다.</p>
+        <footer>
+          <p>기록 · <a href="NEXT-EXPERIMENT.md#2026-12-18-웹-리포트-실행-결과">기준선과 검사</a> · <a href="../regression-1214/report-baseline/results.json">4건 데이터</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/abs/2502.12115">SWE-Lancer — 독립 종단 간 검사</a> · <a href="https://arxiv.org/html/2405.15793">SWE-agent — 편집 인터페이스</a> · <a href="https://arxiv.org/html/2607.06184">TraceProbe — 첫 쓰기 이전 경로</a></p>
+        </footer>
+      </article>
+      <article id="report-next">
+        <p class="range">12월 18일 · Next 조건별 한 번씩 완주 시도</p>
+        <h3>초안 안내만으로 실패, 두 요소를 함께 넣은 조건에서 성공</h3>
+        <p><strong>관찰.</strong> 변경 전과 초안 안내만에서는 파일이 없었다. 초안 안내에 첫 요청의 <code>write</code> 지정을 추가하자 지정 응답은 잘렸고 일반 재시도에서 쓰기 호출이 나왔다. 이 실행은 28요청에 정상 보고, 8,848바이트 HTML과 독립 HTTP·Chromium 판정을 남겼다.</p>
+        <p><strong>판단.</strong> 각 실행은 다른 이력에서 시작했다. 두 변경과 재시도가 함께 있었으므로 단발 성공의 원인을 귀속할 수 없었다. 안내 후보는 제품 반영을 보류했다.</p>
+        <footer>
+          <p>기록 · <a href="NEXT-EXPERIMENT.md#첫-html-초안-개입-결과">Next의 세 조건</a> · <a href="../regression-1214/report-draft/results.json">산출물과 실행 데이터</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/html/2405.15793">SWE-agent §5.1 — 편집 단위와 도구 피드백</a> · <a href="https://arxiv.org/abs/2501.10868">JSONSchemaBench — 구조와 내용 분리</a></p>
+        </footer>
+      </article>
+      <article id="report-peers">
+        <p class="range">12월 18일 · OpenCode와 Pi 짝 대조</p>
+        <h3>같은 이력에서 묶음 개입이 첫 호출을 바꾼 사례</h3>
+        <p><strong>관찰.</strong> OpenCode의 기본은 <code>bash</code> 2건, 초안 안내와 지정 응답은 <code>write</code> 1건이었다. 개입 응답을 이어 실행해 16요청에 정상 보고와 독립 브라우저 통과를 확인했다. Pi는 개입 뒤 셸 인자만 달라졌고 외부 한도에서 HTML 없이 끝났다.</p>
+        <p><strong>한계.</strong> 기본과 개입을 같은 이력에서 비교했지만 기본 응답은 이어 실행하지 않았다. 단발 짝 대조이며 두 요소의 효과와 종합 성공률은 분리하지 못했다.</p>
+        <footer>
+          <p>기록 · <a href="NEXT-EXPERIMENT.md#비교군-실행-결과">하네스 두 곳의 분기</a> · <a href="../regression-1214/report-draft/peer-results.json">OpenCode·Pi 데이터</a></p>
+          <p>사전·사후 문헌 · <a href="https://arxiv.org/html/2610.04433v2">What Does a Harness Buy? — 같은 설정 재실행</a> · <a href="https://arxiv.org/html/2607.06184">TraceProbe — 행동과 최종 성공 분리</a> · <a href="https://arxiv.org/abs/2501.10868">JSONSchemaBench</a></p>
+        </footer>
+      </article>
+      <article id="latest">
+        <p class="range">12월 18일 · 최신 실험</p>
+        <h3>같은 이력에서 안내와 지정의 효과 분리</h3>
+        <p><strong>설계.</strong> 하네스별 같은 이력에 기본·초안 안내만·<code>tool_choice</code>로 지정만·둘 다를 두 번씩 요청하고 두 번째는 순서를 뒤집었다. OpenCode의 첫 시도는 48요청까지 체크포인트에 닿지 못해 별도 기록하고 동일 조건으로 재실행했다.</p>
+        <p><strong>관찰.</strong> 지정만 토글한 12쌍은 응답 해시가 모두 같았고, 안내만 토글한 12쌍은 모두 달랐다. OpenCode·Pi에서는 셸 인자, Next에서는 출력 잘림이 달라졌다. 24응답에 유효한 HTML 쓰기 호출은 0건이다.</p>
+        <p><strong>판단.</strong> 읽어낸 효과는 다음 행동까지다. 응답 속 도구를 실행하지 않았으므로 리포트 완수의 변화와 이전 OpenCode 성공의 원인은 미확인이다.</p>
+        <footer>
+          <p>기록 · <a href="NEXT-EXPERIMENT.md#개입-요소별-결과">네 조건과 비교 한계</a> · <a href="../regression-1214/report-draft/factorial-results.json">24응답 원자료</a></p>
+          <p>사전 문헌 · <a href="https://arxiv.org/html/2602.17037">Wink — 교정 문장 개입</a> · <a href="https://arxiv.org/html/2606.06284">ToolChoiceConfusion — 도구 노출 범위 대조</a>. 목록 필터링과 API 이름 지정은 서로 다른 조작이다.</p>
+        </footer>
+      </article>
+      <article class="wide" id="tool-probe">
+        <p class="range">12월 18일 · 같은 모델 경로의 보조 진단</p>
+        <h3>HTTP 성공과 지정 도구의 실제 선택을 대조</h3>
+        <p><strong>관찰.</strong> 모의 <code>read</code>·<code>write</code> 도구를 두고 <code>read</code>를 요청했다. 자동 선택 두 번과 <code>write</code> 지정 두 번 모두 HTTP 200과 같은 <code>read</code> 호출을 반환했다. 모의 호출은 실행하지 않았다. 이 모델 경로에서 명명된 선택을 강제했다고 보기 어렵고 어느 계층이 그 동작을 만들었는지는 확인되지 않았다.</p>
+        <footer>
+          <p>기록 · <a href="../regression-1214/report-draft/factorial-results.json">짧은 경로 진단 4건</a></p>
+          <p>사후 자료 · <a href="https://developers.openai.com/api/docs/guides/function-calling">OpenAI 함수 호출 사양</a> · <a href="https://docs.vllm.ai/en/latest/features/tool_calling/#named-function-calling">vLLM 명명된 호출의 지원 조건</a>. 실제 백엔드 구현의 식별 근거는 아니다.</p>
+        </footer>
+      </article>
+    </div>
+  </section>
+
+  <section class="chapter" id="decision" aria-labelledby="decision-title">
+    <h2 id="decision-title">다음 판단 · 사용자 요청을 끝까지 수행하는가</h2>
+    <div class="records">
+      <article class="wide">
+        <h3>실제 리포트의 첫 파일을 작게 만든 조건을 끝까지 대조</h3>
+        <p><strong>계획.</strong> 기존 테스트가 통과했고 HTML이 아직 없는 같은 이력에서 기본 동작과 첫 쓰기의 범위를 작게 줄인 조건을 분기한다. 권한·사용자 요청·전체 실행 예산을 맞추고 두 경로를 끝까지 실행한다. 이 분기 비교는 아직 실행하지 않았다.</p>
+        <p><strong>판정.</strong> 첫 유효한 파일까지 걸린 요청 수와 잘림·탐색 반복을 진단에 쓴다. 제품 개선은 사람이 추가 요청을 보내지 않아도 내용이 갖춰진 새 리포트가 브라우저에서 열리고, 실제 검증과 맞는 보고까지 도달하는지로 판단한다. 한 과제의 단발 성공 후에는 같은 과제의 재실행과 다른 실제 산출물 과제에서 확인한다.</p>
+        <footer>
+          <p>선택 근거 · <a href="NEXT-EXPERIMENT.md#개입-요소별-결과">최신 네 조건의 한계</a> · <a href="../GOAL.md#0-목표">제품 목표</a></p>
+          <p>설계 참고 · <a href="https://arxiv.org/html/2405.15793">SWE-agent — 작은 편집 동작</a> · <a href="https://arxiv.org/abs/2502.12115">SWE-Lancer — 실제 요청의 끝까지 판정</a> · <a href="https://arxiv.org/html/2610.04433v2">What Does a Harness Buy? — 재실행 대조</a></p>
+        </footer>
+      </article>
+    </div>
+  </section>
+
+  <section class="chapter" id="criteria" aria-labelledby="criteria-title">
+    <h2 id="criteria-title">기록을 비교할 때 공통으로 쓰는 기준</h2>
+    <ul class="terms">
+      <li><strong>실사용 완수</strong> · 요청한 결과, 허용 범위, 마지막 변경 이후의 요구별 검증, 사용자에게 돌아간 정확한 보고를 각각 확인한다.</li>
+      <li><strong>실행과 재생</strong> · 완주한 작업과 한 이력에서 다음 응답만 얻은 실험의 분모를 따로 읽는다. 도구 응답 재생은 작업 완수율을 측정하지 않는다.</li>
+      <li><strong>모델 비교 조건</strong> · 모델 별칭·추론 설정, 도구 노출과 실행 권한, 소스·경로·버전·예산을 기록한다. 모델 별칭으로 실제 가중치가 동일하다고 확정할 수 없다.</li>
+      <li><strong>실행 예산</strong> · 제품 기본 도구 라운드, 평가기 외부 모델 요청, 한 응답의 출력 토큰, 경과 시간은 각각 기록한다.</li>
+      <li><strong>문헌 표기</strong> · 당시 기록에 남은 문헌은 사전·사후로 표시했다. 초기 설계나 뒤늦게 연결한 연구에는 회고·관련이라고 적었다. 다른 과제에서 보고된 논문 성과는 이 제품의 실측값으로 쓰지 않는다.</li>
+      <li><strong>범위</strong> · 실제 제품을 개선한 수정과 사용자 요청 완수율을 비교한 실험을 함께 연결했다. 주요 선택 단위로 묶었으며 각 원자료에 반복 조건과 무효 실행이 남아 있다.</li>
+    </ul>
+    <p class="note">2026-12-18 편집 · 참고 문헌의 원문·서지와 로컬 근거를 대조해서 당시 선택의 흐름을 재구성했다. <a href="../HARNESS-PRIOR-WORK.md">선행연구 목록</a> · <a href="../BENCHMARK.md">평가와 재현</a> · <a href="#top">처음으로</a></p>
+  </section>
+</main>
+<script>
+  const search = document.getElementById("record-search");
+  const form = search.querySelector("form");
+  const query = document.getElementById("query");
+  const phase = document.getElementById("phase");
+  const reset = form.querySelector("button");
+  const status = document.getElementById("search-status");
+  const results = document.getElementById("search-results");
+
+  function normalize(text) {
+    return text.normalize("NFKC").toLowerCase();
+  }
+
+  const records = [...document.querySelectorAll(".records article")].map(article => {
+    const section = article.closest("section");
+    const chapter = section.querySelector("h2").textContent;
+    const date = article.querySelector(".range")?.textContent ?? "계획 · 실행 전";
+    const title = article.querySelector("h3").textContent;
+    const sources = [...article.querySelectorAll("footer a")].map(link => link.getAttribute("href"));
+    return {
+      id: article.id || section.id,
+      phase: section.id,
+      chapter,
+      date,
+      title,
+      article,
+      searchable: normalize([chapter, article.textContent, ...sources].join(" ")),
+    };
+  });
+
+  for (const [id, name] of new Map(records.map(record => [record.phase, record.chapter]))) {
+    phase.add(new Option(name, id));
+  }
+
+  function updateResults() {
+    const terms = normalize(query.value).trim().split(/\s+/).filter(Boolean);
+    const filtering = terms.length > 0 || phase.value !== "";
+    reset.disabled = !filtering;
+    if (!filtering) {
+      results.replaceChildren();
+      status.textContent = `전체 ${records.length}개 기록`;
+      return;
+    }
+
+    const matches = records.filter(record =>
+      (!phase.value || record.phase === phase.value) &&
+      terms.every(term => record.searchable.includes(term))
+    );
+    results.replaceChildren(...matches.map(record => {
+      const item = document.createElement("li");
+      const link = document.createElement("a");
+      const meta = document.createElement("small");
+      link.href = `#${record.id}`;
+      link.textContent = record.title;
+      meta.textContent = `${record.date} · ${record.chapter}`;
+      link.append(meta);
+      item.append(link);
+      return item;
+    }));
+    status.textContent = matches.length ? `검색 결과 ${matches.length}개` : "일치하는 기록이 없습니다.";
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    updateResults();
+  });
+  query.addEventListener("input", updateResults);
+  phase.addEventListener("change", updateResults);
+  form.addEventListener("reset", () => requestAnimationFrame(() => {
+    updateResults();
+    query.focus();
+  }));
+  updateResults();
+  search.hidden = false;
+  document.getElementById("search-nav").hidden = false;
+
+  const explorer = document.getElementById("stage-explorer");
+  const route = document.getElementById("stage-route");
+  const viewer = document.getElementById("stage-viewer");
+  const content = document.getElementById("stage-content");
+  const viewerStatus = document.getElementById("viewer-status");
+  const transition = document.getElementById("stage-transition");
+  const source = document.getElementById("stage-source");
+  const previous = document.getElementById("previous-record");
+  const next = document.getElementById("next-record");
+  const flow = document.getElementById("decision-flow");
+  const stageRows = [...flow.querySelectorAll(".map-row")];
+  const assignedIds = new Set(stageRows.flatMap(row => row.dataset.records?.split(" ") ?? []));
+  const stages = stageRows.map(row => {
+    const target = row.querySelector(".node").hash.slice(1);
+    const chosenIds = row.dataset.records?.split(" ");
+    const entries = chosenIds
+      ? records.filter(record => chosenIds.includes(record.id))
+      : records.filter(record => record.phase === target && !assignedIds.has(record.id));
+    return {
+      label: row.dataset.stage,
+      reason: row.querySelector(".edge span:last-child")?.textContent ?? "",
+      planned: target === "decision",
+      entries,
+    };
+  });
+  const sequence = stages.flatMap((stage, level) =>
+    stage.entries.map(record => ({ record, level }))
+  );
+  const nodes = [];
+  let position = 0;
+
+  function showRecord(index) {
+    if (!sequence[index]) return;
+    position = index;
+    const { record, level } = sequence[index];
+    const stage = stages[level];
+    nodes.forEach((button, step) => {
+      if (step === level) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+    });
+    content.replaceChildren(...[...record.article.children].map(child => child.cloneNode(true)));
+    viewerStatus.textContent = `단계 ${level + 1}/${stages.length} · 연구 ${index + 1}/${sequence.length}`;
+    source.href = `#${record.id}`;
+    transition.textContent = stage.reason ? `다음 단계의 근거 · ${stage.reason}` : "";
+    transition.hidden = !stage.reason;
+    previous.setAttribute("aria-disabled", String(index === 0));
+    next.setAttribute("aria-disabled", String(index === sequence.length - 1));
+  }
+
+  function openStage(level) {
+    showRecord(sequence.findIndex(entry => entry.level === level));
+    if (window.matchMedia("(max-width: 42rem)").matches) {
+      viewer.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  stages.forEach((stage, level) => {
+    const button = document.createElement("button");
+    const number = document.createElement("span");
+    const name = document.createElement("span");
+    button.type = "button";
+    button.className = "stage";
+    button.setAttribute("aria-controls", "stage-viewer");
+    if (stage.planned) button.dataset.planned = "";
+    number.className = "stage-number";
+    number.textContent = String(level + 1).padStart(2, "0");
+    name.textContent = stage.label;
+    button.append(number, name);
+    button.addEventListener("click", () => openStage(level));
+    nodes.push(button);
+    route.append(button);
+    if (level === stages.length - 1) return;
+
+    const arrow = document.createElement("button");
+    const symbol = document.createElement("span");
+    arrow.type = "button";
+    arrow.className = "stage-arrow";
+    arrow.setAttribute("aria-label", `다음 단계 · ${stages[level + 1].label}`);
+    arrow.setAttribute("aria-controls", "stage-viewer");
+    symbol.setAttribute("aria-hidden", "true");
+    symbol.textContent = "→";
+    arrow.append(symbol);
+    arrow.addEventListener("click", () => openStage(level + 1));
+    route.append(arrow);
+  });
+
+  previous.addEventListener("click", () => showRecord(position - 1));
+  next.addEventListener("click", () => showRecord(position + 1));
+  explorer.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey ||
+        !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    showRecord(position + (event.key === "ArrowLeft" ? -1 : 1));
+  });
+  showRecord(0);
+  explorer.hidden = false;
+  flow.open = false;
+</script>
+</body>
+</html>
