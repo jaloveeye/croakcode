@@ -1,3 +1,4 @@
+import { verificationNote, verificationScope } from "./verification"
 import type { TurnOutcome, TurnPhase } from "./turn-timing"
 import { createHash, randomUUID } from "node:crypto"
 import {
@@ -36,6 +37,8 @@ export type Message = {
   tool_call_id?: string
   /** 허가 없이 끝난 도구 호출의 로컬 진단. 게이트에는 고정된 미실행 결과만 보낸다. */
   unrunReason?: string
+  /** 권한 확인에 실패해 모델 요청에서 제외한 이전 결과의 로컬 원문. */
+  withheldToolOutput?: string
   /** 이 응답을 만든 모델 별칭. 통계의 모델별 집계에 쓴다. */
   model?: string
   /** 이 응답의 토큰 사용량. 통계의 토큰 집계에 쓴다. */
@@ -58,6 +61,7 @@ export function toWireMessage(message: Message): Record<string, unknown> {
   delete rest.usage
   delete rest.cost
   delete rest.unrunReason
+  delete rest.withheldToolOutput
   delete rest[toolAttemptID]
   if (message.role !== "user" || !images?.length) return rest
   const parts: WireContentPart[] = []
@@ -82,8 +86,10 @@ const MAX_TOOL_CALLS = 32
 const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
 const TOOL_ROUND_WARNING = 8
-const DISCOVERY_CALL_THRESHOLD = 4
+const DISCOVERY_ROUND_THRESHOLD = 4
+const DISCOVERY_ESCALATION_ROUND_THRESHOLD = 8
 const DISCOVERY_TOOLS = new Set(["read", "glob", "grep", "repo_overview", "lsp"])
+const EXPLORATION_TOOLS = new Set([...DISCOVERY_TOOLS, "shell", "webfetch", "websearch"])
 const DEFERRED_TOOLS_NOTICE = "[croakcode 도구 안내] 현재 작업에 필요한 도구가 목록에 없다면 읽기 전용 repo_overview를 먼저 호출한다. 다음 요청에서 이 역할에 허용된 나머지 도구가 제공된다."
 const CHECK_SUMMARY_TIMEOUT_MS = 8_000
 const CHECK_SUMMARY_MAX_TOKENS = 384
@@ -101,6 +107,10 @@ const CHECK_SUMMARY_UNAVAILABLE = "상태 확인을 마쳤으나 모델이 결�
 const CHECK_SUMMARY_PROMPT = "[croakcode 상태 확인] 앞의 요청에 대한 결론을 첫 문장에 쓴다. 확인한 근거와 확인하지 못한 점을 덧붙여 사용자 언어로 최대 세 문장으로 답한다. 추가 조사 계획이나 질문은 쓰지 않는다."
 const TOOL_LIMIT_SUMMARY_PROMPT = "[croakcode 도구 실행 한도] 지금까지의 도구 결과를 바탕으로 사용자에게 답한다. 완료한 작업과 검증 결과를 근거와 함께 쓰고, 미완료 작업과 이어서 할 일을 구분한다. 생성하거나 확인하지 못한 파일, 서버, 테스트를 완료했다고 쓰지 않는다."
 const TOOL_LIMIT_SUMMARY_UNAVAILABLE = "모델이 진행 상황을 정리하지 못했습니다. 다음 요청에서 저장된 작업 이력을 이어갈 수 있습니다."
+export const DEFAULT_EXPLORATION_LIMIT = 12
+const EXPLORATION_SWITCH_PROMPT = "[croakcode 조사 전환] 편집 없이 조사만 여러 라운드 이어졌다. 추가 탐색을 멈추고, 수정 요청이면 지금 가장 작은 편집을 실행하고, 분석 요청이면 지금까지 확인한 근거로 답한다. 다음 요청에서도 편집이나 답변이 없으면 도구를 끄고 정리만 요청한다."
+const EXPLORATION_SUMMARY_PROMPT = "[croakcode 조사 한도] 편집 없이 조사만 여러 라운드 이어졌다. 새 도구를 호출하지 말고 지금까지 확인한 근거와 확인하지 못한 점을 구분해 사용자에게 답한다. 수정 요청이면 가장 작은 변경부터 실행할 계획을 제시한다."
+const EXPLORATION_SUMMARY_UNAVAILABLE = "조사 라운드 한도에 도달했지만 모델이 결과를 정리하지 못했습니다. 지금까지 확인한 범위와 확인하지 못한 점을 다시 요청해 주세요."
 
 /** 환경 변수 밀리초. 0은 "제한 없음"으로 쓸 수 있게 그대로 돌려준다. */
 function envMs(name: string, fallback: number): number {
@@ -134,6 +144,7 @@ export function compactionIdleTimeoutMs(): number {
 }
 
 export type ChatTraceEvent =
+  | ({ type: "verification"; round: number } & NonNullable<ReturnType<typeof verificationScope>>)
   | {
       type: "model_request"
       round: number
@@ -157,7 +168,7 @@ export type ChatTraceEvent =
       type: "model_error"
       round: number
       attempt: number
-      reason: "permit_repair" | "retry" | "empty_retry" | "context_overflow_retry" | "context_overflow" | "context_summary_retry"
+      reason: "permit_repair" | "truncated_tool_retry" | "retry" | "empty_retry" | "context_overflow_retry" | "context_overflow" | "context_summary_retry"
         | "cancelled" | "timeout" | "login_required" | "error"
       httpStatus?: number
     }
@@ -194,6 +205,8 @@ export type ChatTurnOptions = {
   doomLoop?: (call: Call) => "continue" | "stop" | Promise<"continue" | "stop">
   /** 실행할 도구 호출 수. 설정 시 마지막 모델 라운드는 도구 없이 정리한다. */
   toolBudget?: number
+  /** 편집 없는 탐색 라운드 상한. 도달하면 도구를 끄고 정리 답변을 한 번 요청한다. 0/Infinity면 없음. */
+  explorationLimit?: number
   /** 중단·오류로 끝날 때 지금까지의 이력을 저장할 수 있게 알린다. */
   onPartial?: (messages: Message[], repairedTool?: string) => void
   /** 도구 배치가 성공한 직후, 다음 모델 요청 전에 지금까지의 이력을 알린다. */
@@ -215,6 +228,7 @@ export type ToolUnrunCode =
   | "approval_denied"
   | "approval_unavailable"
   | "policy_denied"
+  | "permit_denied"
   | "permit_unavailable"
 
 export type ToolExecutionResult = string | { unrun: string; code?: ToolUnrunCode }
@@ -823,6 +837,23 @@ export async function completion(
 const REQUIREMENT_PLAN = "[croakcode 검증 계획 안내] 코드 변경 과제라면 구현 전 요구사항별로 입력 → 기대 동작 → 검증 방법을 짚고 바로 실행한다. 공통 로직과 이를 사용하는 각 공개 API의 계약을 구분한다. 테스트 추가가 허용되면 서로 다른 호출 경로의 실패 사례부터 회귀 테스트로 만든다. 분석 요청이면 변경하지 않는다."
 const REQUIREMENT_REVIEW = "[croakcode 요구사항 대조] 테스트 통과와 별개로 요청한 각 공개 동작이 직접 검증됐는지 대조한다. 공통 함수 테스트만으로 호출자까지 검증됐다고 보지 않는다. 특히 실패 시 반환 상태와 보존할 데이터를 모두 확인한다. 누락된 경로만 보완하고 변경했다면 재검증한다. 확인하지 못한 점은 답변에 밝힌다."
 
+// 안내에는 원문을 다시 넣지 않는다. 코드 블록 속 예시를 요구 목록으로 세지 않는다.
+function reviewScope(request: string): string {
+  let fence = ""
+  const items: number[] = []
+  for (const [index, line] of request.split("\n").entries()) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (marker) {
+      if (!fence) fence = marker
+      else if (marker.startsWith(fence) && line.trim() === marker) fence = ""
+    } else if (!fence && /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+\S/.test(line)) {
+      items.push(index + 1)
+      if (items.length > 8) return "이번 사용자 요청의 목록과 본문 전체"
+    }
+  }
+  return items.length > 1 ? `이번 사용자 요청의 목록(원문 ${items.join(", ")}행)과 본문` : "이번 사용자 요청"
+}
+
 /** 세션 모드용: 도구를 여러 번 호출할 수 있는 한 턴. execute는 도구 이름별 실행기다. */
 export async function chatTurn(
   gate: ReturnType<typeof openGate>,
@@ -852,6 +883,7 @@ export async function chatTurn(
   let reasoningText = ""
   let repairedTool: string | undefined
   let emptyRetried = false
+  let retriedTruncatedTool = false
   const lengthRecovery: { state: "none" | "waiting" | "ready" | "spent" } = { state: "none" }
   const promptOverrides = new Map<Message, Message>()
   const largeReads = new Map<string, Message[]>()
@@ -904,9 +936,12 @@ export async function chatTurn(
         idleTimeoutMs,
         maxTokens: CONTEXT_SUMMARY_MAX_TOKENS,
       })
-      const text = summary.text.trim()
-      const bytes = Buffer.byteLength(text)
-      if (summary.finishReason === "stop" && bytes > 0 && bytes <= CONTEXT_SUMMARY_MAX_BYTES && bytes + 128 < plan.omittedBytes) {
+      const body = summary.text.trim()
+      const budget = Math.min(CONTEXT_SUMMARY_MAX_BYTES, plan.omittedBytes - 129)
+      if (summary.finishReason === "stop" && body && Buffer.byteLength(body) <= budget) {
+        // 발췌가 기존 복구 한도를 넘기면 유효한 모델 요약을 그대로 쓴다.
+        const combined = plan.requests + body
+        const text = Buffer.byteLength(combined) <= budget ? combined : body
         trace({ type: "context_summary", round, outcome: "completed", usage: summary.usage })
         return { plan, text }
       }
@@ -940,42 +975,40 @@ export async function chatTurn(
     }
     approvedDoomLoops.add(signature)
   }
-  const unpermittedTool = (error: unknown): string | null => {
-    if (!(error instanceof ChatHttpError) || error.status !== 403 || !error.detail.includes("unpermitted_tool")) return null
-    const match =
-      /도구의 결과가 있다:\s*([A-Za-z0-9_.:-]+)/.exec(error.detail) ??
-      /"tool"\s*:\s*"([^"]+)"/.exec(error.detail)
-    return match?.[1]?.replace(/[.,;:]+$/, "") ?? null
-  }
-  const repairUnpermitted = (tool: string, detail: string): boolean => {
+  const unpermittedTools = (error: unknown): { names: string[]; named?: string; batch: boolean } | undefined => {
+    if (!(error instanceof ChatHttpError) || error.status !== 403) return
+    const detail = error.detail
+    const marked = /\bunpermitted_tool\b/.test(detail)
+    const gatewayMessage = detail.includes("[croak] 실행 허가 없이 실행한 도구의 결과가 있다:")
+    if (!marked && !gatewayMessage) return
+    const list = /도구의 결과가 있다:\s*([A-Za-z0-9_:-]+(?:\.[A-Za-z0-9_:-]+)*(?:\s*,\s*[A-Za-z0-9_:-]+(?:\.[A-Za-z0-9_:-]+)*)*)/.exec(detail)?.[1]
+    const single = /"tool"\s*:\s*"([A-Za-z0-9_.:-]+)"/.exec(detail)?.[1]
+    const names = [...new Set(list ? list.split(/\s*,\s*/) : single ? [single] : [])]
     const named = /(?:call[_-]?id|tool_call_id|callID)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]+)/i.exec(detail)?.[1]
-    const ids = new Set<string>()
-    for (const message of history) {
-      for (const call of message.tool_calls ?? []) {
-        if (call.function.name !== tool) continue
-        if (named && call.id !== named) continue
-        ids.add(call.id)
-      }
-    }
-    if (ids.size === 0) return false
-    // 게이트가 호출 식별자를 주지 않으면 가장 최근 결과 하나만 고친다.
-    // 같은 이름의 과거 정상 결과를 한꺼번에 지우지 않기 위해서다.
-    const candidates = history
-      .map((message, index) => ({ message, index }))
-      .filter(
-        ({ message }) =>
-          message.role === "tool" &&
-          message.tool_call_id !== undefined &&
-          message.tool_call_id !== null &&
-          ids.has(message.tool_call_id) &&
-          message.content !== UNRUN_RESULT,
+    if (!names.length) return
+    // 실제 목록 응답에는 개별 호출 ID가 없다. 지목된 도구 결과만 보수적으로 제외한다.
+    return { names, named, batch: names.length > 1 || (gatewayMessage && !marked) }
+  }
+  const repairUnpermitted = (tools: NonNullable<ReturnType<typeof unpermittedTools>>): string[] => {
+    const repaired: string[] = []
+    for (const name of tools.names) {
+      const ids = new Set(history.flatMap(message => (message.tool_calls ?? [])
+        .filter(call => call.function.name === name && (!tools.named || call.id === tools.named))
+        .map(call => call.id)))
+      const candidates = history.flatMap((message, index) =>
+        message.role === "tool" && message.tool_call_id && ids.has(message.tool_call_id) &&
+          message.content !== UNRUN_RESULT ? [index] : [],
       )
-    const target = named ? candidates : candidates.slice(-1)
-    if (target.length === 0) return false
-    for (const { message, index } of target) {
-      history[index] = { ...message, content: UNRUN_RESULT }
+      const targets = tools.batch && !tools.named ? candidates : candidates.slice(-1)
+      for (const index of targets) {
+        const message = history[index]!
+        history[index] = { ...message, content: UNRUN_RESULT,
+          withheldToolOutput: message.content ?? undefined,
+          unrunReason: "게이트가 이전 실행 허가를 확인하지 못했다. 실제 변경 여부는 별도로 확인한다." }
+      }
+      if (targets.length) repaired.push(name)
     }
-    return true
+    return repaired
   }
   const throwIfAborted = () => {
     if (signal?.aborted) throw new DOMException("aborted", "AbortError")
@@ -992,8 +1025,20 @@ export async function chatTurn(
   const progress: { phase: Phase; pending: boolean } = { phase: "explore", pending: false }
   const latestReads = new Map<string, Message>()
   let reviewPending = turnOptions?.requirementReview === true
-  let discoveryCalls = 0
+  let scope: string | undefined
+  const audit = () => verificationScope(history.slice(messages.length), UNRUN_RESULT)
+  const reviewEvidence = () => {
+    scope ??= reviewScope(messages.findLast(m => m.role === "user")?.content ?? "")
+    const note = verificationNote(audit())
+    return ` ${scope}에서 요구한 각 동작을 마지막 편집 이후의 근거와 대조한다. 직접 확인한 결과와 미확인 항목을 구분한다.${note ? " " + note : ""}`
+  }
+  let discoveryRounds = 0
   let discoveryNoticeSent = false
+  let discoveryEscalated = false
+  let explorationGraceUsed = false
+  let explorationFinalized = false
+  let timeNoticeSent = false
+  const explorationLimit = turnOptions?.explorationLimit ?? Infinity
   // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
   const discoveryWindow: string[] = []
   const discoveryTurn =
@@ -1036,53 +1081,97 @@ export async function chatTurn(
     requestRetries = 0
     onPhase?.("requesting")
     const finalCheck = remainingCalls !== undefined && (remainingCalls === 0 || round === maxRounds - 1)
-    const finalAtLimit = round >= maxRounds
-    const finalizing = finalCheck || finalAtLimit
+    const limited = Number.isFinite(maxRounds)
+    const finalAtLimit = limited && round >= maxRounds
+    const exploring = discoveryTurn && progress.phase === "explore"
+    const explorationDue = !finalCheck && !finalAtLimit && exploring && !explorationFinalized &&
+      Number.isFinite(explorationLimit) && explorationLimit > 0 && discoveryRounds >= explorationLimit
+    const explorationGrace = explorationDue && !explorationGraceUsed
+    const explorationFinal = explorationDue && explorationGraceUsed
+    const finalizing = finalCheck || finalAtLimit || explorationFinal
     const limitReached = finalAtLimit && !finalCheck
-    const remainingRounds = maxRounds - round
+    const remainingRounds = limited ? maxRounds - round : Infinity
     const timeLeft = deadline === undefined ? undefined : deadline - performance.now()
     let requestInstruction: string | undefined
-    if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
-    else if (finalAtLimit) requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
-    else if (round === 0 && discoveryTurn && reviewPending) requestInstruction = REQUIREMENT_PLAN
-    else if (remainingCalls === undefined && tools.length > 0 && round > 0 && remainingRounds <= TOOL_ROUND_WARNING) {
-      requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 이미 확보한 근거를 활용하고, 추가 탐색은 완료에 꼭 필요한 범위로 좁힌다. 변경이나 산출물을 요청받았다면 바로 구현하고 핵심 검증에 남은 라운드를 쓴다. 서로 독립적인 호출은 가능한 한 묶는다.`
+    if (explorationGrace) {
+      explorationGraceUsed = true
+      requestInstruction = EXPLORATION_SWITCH_PROMPT
+    } else if (explorationFinal) {
+      explorationFinalized = true
+      requestInstruction = EXPLORATION_SUMMARY_PROMPT
+    } else if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
+    else if (finalAtLimit) {
+      requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
+      if (progress.phase === "review") requestInstruction += reviewEvidence()
+      if (progress.phase === "changed" || progress.phase === "repair") {
+        requestInstruction += " 마지막 편집 이후 최신 셸 실행의 성공을 확인하지 못했다. 이전 결과와 현재 상태를 구분한다."
+      }
+    } else if (round === 0 && discoveryTurn && reviewPending) requestInstruction = REQUIREMENT_PLAN
+    else if (remainingCalls === undefined && tools.length > 0 && round > 0 && (remainingRounds === TOOL_ROUND_WARNING || remainingRounds === 1)) {
+      requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 남은 필수 작업과 검증을 우선한다.`
     }
     const alternating = discoveryWindow.length === 4 && discoveryWindow[0] !== discoveryWindow[1]
       && discoveryWindow[0] === discoveryWindow[2] && discoveryWindow[1] === discoveryWindow[3]
-    if (!finalizing && !discoveryNoticeSent && (alternating || (discoveryTurn && discoveryCalls >= DISCOVERY_CALL_THRESHOLD))) {
+    if (!finalizing && !discoveryNoticeSent && !unrunHints.length && !progress.pending &&
+        (alternating || (exploring && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
       const notice = alternating
         ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
-        : "[croakcode 탐색 안내] 변경 요청이면 전체 계획을 다시 설명하지 말고 필요한 재현을 먼저 한 뒤 근거가 충분한 작은 수정 한 건부터 실행한다. 정보가 부족하면 해당 위치만 좁혀 확인한다. 탐색 자체가 요청이라면 확인한 근거를 정리한다."
+        : "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다."
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       discoveryNoticeSent = true
+    } else if (!finalizing && discoveryNoticeSent && !discoveryEscalated && !unrunHints.length && !progress.pending &&
+        exploring && discoveryRounds >= DISCOVERY_ESCALATION_ROUND_THRESHOLD) {
+      const notice = "[croakcode 조사 정리 안내] 아직 편집이 없다. 질문·분석 요청이면 지금까지 확인한 근거로 답하고, 수정 요청이면 가장 작은 변경부터 실행한다."
+      requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
+      discoveryEscalated = true
     }
     if (!finalizing && progress.pending) {
       const notices = {
         explore: "",
         diagnose: "[croakcode 진단 안내] 명령이 실패했다. 분석 요청이면 수정하지 말고 원인을 정리한다. 수정 요청이면 실패 위치를 근거로 가장 작은 변경부터 실행한다. 부족한 정보만 좁혀 확인한다.",
         changed: "[croakcode 구현 안내] 수정 후 남은 필수 변경만 마치고 요청한 검증을 실행한다. 이미 확인한 파일 전체를 다시 읽지 않는다.",
-        repair: "[croakcode 재검사 안내] 수정 후 명령 실패. 출력에서 원인을 좁히고 필요한 부분만 바로잡은 뒤 다시 검증한다.",
-        review: "[croakcode 검증 안내] 변경 후 명령이 정상 종료됐다. 명령 성공만으로 완료를 판단하지 않는다. 요구사항 중 검증되지 않은 경계 조건과 실패 경로가 있으면 해당 부분만 추가 확인한다. 충분하면 재실행 없이 결과를 간결히 답한다.",
+        repair: "[croakcode 재검사 안내] 수정 후 명령의 성공을 확인하지 못했다. 실패·미실행 사유를 확인하고 허용 범위에서 필요한 부분만 바로잡아 검증한다.",
+        review: "[croakcode 검증 안내] 변경 후 명령이 정상 종료됐다. 명령 성공만으로 완료를 판단하지 않는다. 검증되지 않은 실패 경로는 허용 범위에서 확인한다. 근거가 충분하면 재실행하지 않는다.",
       }
       let notice = notices[progress.phase]
+      if (!turnOptions?.phaseHints && progress.phase === "changed") {
+        notice = "[croakcode 재검증 안내] 이전 명령 성공 뒤 파일이 다시 바뀌었다. 이전 결과를 현재 변경의 검증 근거로 쓰지 않는다."
+      }
+      if (!turnOptions?.phaseHints && progress.phase === "repair") {
+        notice = "[croakcode 재검증 안내] 마지막 셸 명령의 성공을 확인하지 못했다. 실패 또는 미실행 사유와 허용 범위를 확인한다."
+      }
       if (progress.phase === "review" && reviewPending) {
         reviewPending = false
         notice = REQUIREMENT_REVIEW
       }
+      if (progress.phase === "review") {
+        notice += reviewEvidence()
+      }
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       progress.pending = false
     }
-    if (!finalizing && timeLeft !== undefined && budget && timeLeft <= budget * 0.25) {
+    if (!finalizing && !timeNoticeSent && timeLeft !== undefined && budget && timeLeft <= budget * 0.25) {
+      timeNoticeSent = true
       const notice = `[croakcode 시간 안내] 약 ${Math.ceil(timeLeft / 1000)}초 남았다. 추가 탐색보다 핵심 검증과 최종 답변을 우선한다. 미완료 항목은 명확히 구분한다.`
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
     }
     if (unrunHints.length > 0) {
-      const listed = unrunHints.map((hint) => `${hint.tool}: ${hint.code}`).join(", ")
-      const hint = `[croakcode 도구 미실행 사유] ${listed}. 입력 오류는 인자를 고치고, 권한이나 승인이 거부된 호출은 다시 시도하지 않는다.`
+      const listed = [...new Set(unrunHints.map(hint => `${hint.tool}: ${hint.code}`))].join(", ")
+      const codes = new Set(unrunHints.map(hint => hint.code))
+      const actions = [
+        codes.has("invalid_arguments") && "도구 정의에 맞게 인자를 고친다.",
+        (codes.has("approval_denied") || codes.has("policy_denied")) && "거부된 작업은 재시도하거나 우회하지 않는다.",
+        codes.has("permit_denied") && "게이트가 해당 호출을 거절했다. 같은 요청을 반복하거나 우회하지 말고 미실행으로 보고한다. 허용된 다른 작업은 계속한다.",
+        (codes.has("approval_unavailable") || codes.has("permit_unavailable")) && "승인·허가를 확인할 수 없는 작업은 보류하고 미실행으로 보고한다.",
+      ].filter(Boolean)
+      const hint = `[croakcode 도구 미실행 사유] ${listed}. ${actions.join(" ")}`
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${hint}` : hint
     }
-    const summaryUnavailable = finalCheck ? CHECK_SUMMARY_UNAVAILABLE : `${limitNotice}\n\n${TOOL_LIMIT_SUMMARY_UNAVAILABLE}`
+    const summaryUnavailable = finalCheck
+      ? CHECK_SUMMARY_UNAVAILABLE
+      : finalAtLimit
+        ? `${limitNotice}\n\n${TOOL_LIMIT_SUMMARY_UNAVAILABLE}`
+        : EXPLORATION_SUMMARY_UNAVAILABLE
     const requestTimeoutMs = finalCheck && (totalTimeoutMs === 0 || totalTimeoutMs > CHECK_SUMMARY_TIMEOUT_MS)
       ? CHECK_SUMMARY_TIMEOUT_MS
       : totalTimeoutMs
@@ -1116,6 +1205,8 @@ export async function chatTurn(
       })
     }
     let result: Awaited<ReturnType<typeof completion>> | undefined
+    let retriedFinalDsml = false
+    let finalDsmlUnusable = false
     let attempt = 0
     for (;;) {
       if (deadline !== undefined && performance.now() >= deadline) {
@@ -1181,6 +1272,35 @@ export async function chatTurn(
               }
             : undefined,
         })
+        // A truncated DSML fragment in prose is never executable. Retry through
+        // the normal structured tool path once per turn, without replaying arguments.
+        if (!finalizing && !retriedTruncatedTool && tools.length && !result.calls.length &&
+            result.finishReason === "length" &&
+            /<｜DSML｜\s*calls>\s*<｜DSML｜\s*invoke\s+name=/.test(result.text)) {
+          throwIfAborted(signal)
+          retriedTruncatedTool = true
+          const hint = "[croakcode 도구 호출 안내] 직전 응답은 출력 한도로 잘렸고 본문에 적은 도구 호출은 실행되지 않았다. 본문에 호출 문법을 쓰지 말고 제공된 도구 호출 형식으로 작은 작업 한 건만 요청한다."
+          requestInstruction = requestInstruction ? requestInstruction + "\n\n" + hint : hint
+          onPreview?.({ text: "", reasoning: "" })
+          trace({ type: "model_error", round: round + 1, attempt, reason: "truncated_tool_retry" })
+          continue
+        }
+        // A finalizing request has tools disabled. If the model still emits raw
+        // tool-call markup in prose, retry once with a text-only instruction;
+        // never return the markup as the final answer.
+        if (finalizing && !result.calls.length &&
+            /<｜DSML｜\s*calls>\s*<｜DSML｜\s*invoke\s+name=/.test(result.text)) {
+          if (!retriedFinalDsml) {
+            throwIfAborted(signal)
+            retriedFinalDsml = true
+            const hint = "[croakcode 도구 호출 안내] 지금은 도구를 호출할 수 없다. 본문에 도구 호출 문법을 쓰지 말고 지금까지 확인한 내용을 텍스트로만 답한다."
+            requestInstruction = requestInstruction ? requestInstruction + "\n\n" + hint : hint
+            onPreview?.({ text: "", reasoning: "" })
+            trace({ type: "model_error", round: round + 1, attempt, reason: "final_dsml_retry" })
+            continue
+          }
+          finalDsmlUnusable = true
+        }
         const retryAfterProgress = result.finishReason === "length" && deadline !== undefined &&
           lengthRecovery.state === "ready"
         if (!finalizing && (!emptyRetried || retryAfterProgress) && result.calls.length === 0 && !result.text.trim()) {
@@ -1229,12 +1349,16 @@ export async function chatTurn(
         }
         // 이전에 허가 없이 실행된 도구 결과가 이력에 남아 게이트가 거부하면,
         // 그 결과를 미실행 표식으로 바꾸고 같은 요청을 다시 보낸다.
-        const tool = unpermittedTool(error)
-        if (tool && repairUnpermitted(tool, (error as ChatHttpError).detail)) {
-          repairedTool = tool
-          onRecover?.(tool)
-          if (permitRepairs < 8) {
+        const deniedHistory = unpermittedTools(error)
+        if (deniedHistory && permitRepairs < 8) {
+          const repaired = repairUnpermitted(deniedHistory)
+          if (repaired.length) {
+            repairedTool = repaired.join(", ")
+            onRecover?.(repairedTool)
             permitRepairs += 1
+            contextSummary = undefined
+            const hint = "[croakcode 이력 안내] 이전 도구 결과 일부를 게이트에서 확인할 수 없어 제외했다. 이미 작업이 수행됐을 수 있다. 변경 작업을 다시 실행하기 전에 현재 파일이나 상태부터 확인한다."
+            requestInstruction = requestInstruction ? requestInstruction + "\n\n" + hint : hint
             trace({ type: "model_error", round: round + 1, attempt, reason: "permit_repair", httpStatus: 403 })
             continue
           }
@@ -1313,9 +1437,17 @@ export async function chatTurn(
         },
       })
     }
-    const text = finalizing && !result.text.trim()
+    let text = finalizing && (finalDsmlUnusable || !result.text.trim())
       ? summaryUnavailable
       : finalAtLimit ? `${limitNotice}\n\n${result.text}` : result.text
+    const truncated = !result.calls.length && result.finishReason === "length"
+    if (truncated && result.text.trim()) text += "\n\n[미완료] 출력 한도에 도달해 답변이 중간에 끊겼습니다."
+    if (discoveryTurn && !result.calls.length) {
+      const counts = audit()
+      if (counts) trace({ type: "verification", round: round + 1, ...counts })
+      const note = verificationNote(counts)
+      if (note && text.trim() && !text.includes(note)) text += "\n\n" + note
+    }
     const assistant: Message = {
       role: "assistant",
       content: text.length > 0 ? text : null,
@@ -1326,7 +1458,7 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) {
-      const outcome = limitReached ? "tool_round_limit" : result.text.trim() ? "completed" : "error"
+      const outcome = limitReached ? "tool_round_limit" : !truncated && !finalDsmlUnusable && result.text.trim() ? "completed" : "error"
       return { text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool, outcome }
     }
     const calls = remainingCalls === undefined ? result.calls : result.calls.slice(0, remainingCalls)
@@ -1339,27 +1471,26 @@ export async function chatTurn(
       const succeeded = typeof output === "string" && !content.startsWith("오류:") && content !== UNRUN_RESULT
       if (lengthRecovery.state === "waiting" && succeeded &&
           (call.function.name !== "shell" || /^exit=0(?:\n|$)/.test(content))) lengthRecovery.state = "ready"
-      if (discoveryTurn && !turnOptions?.phaseHints) {
-        const name = call.function.name
-        if (name === "edit" || name === "write" || name === "apply_patch") {
-          progress.phase = succeeded ? "changed" : "explore"
-          progress.pending = false
-        } else if (name === "shell") {
-          progress.pending = progress.phase === "changed" && /^exit=0(?:\n|$)/.test(content)
-          if (progress.pending) progress.phase = "review"
-        }
-      } else if (discoveryTurn && succeeded) {
+      if (discoveryTurn) {
         const name = call.function.name
         const before = progress.phase
-        if (name === "edit" || name === "write" || name === "apply_patch") {
-          progress.phase = "changed"
-        } else if (name === "shell" && /^exit=-?\d+(?:\n|$)/.test(content)) {
-          const modified = before === "changed" || before === "repair" || before === "review"
-          progress.phase = /^exit=0(?:\n|$)/.test(content)
-            ? (modified ? "review" : "explore")
-            : (modified ? "repair" : "diagnose")
+        const modified = before === "changed" || before === "repair" || before === "review"
+        if (succeeded && (name === "edit" || name === "write" || name === "apply_patch")) {
+          if (before !== "changed") {
+            progress.phase = "changed"
+            progress.pending = before === "review" || !!turnOptions?.phaseHints
+          }
+        } else if (name === "shell" && modified) {
+          // 셸 성공은 대조 시점일 뿐이다. 뒤이은 실패·미실행·재편집은 같은 배치에서도 반영한다.
+          const ok = /^exit=0(?:\n|$)/.test(content)
+          progress.phase = ok ? "review" : "repair"
+          if (progress.phase !== before) {
+            progress.pending = ok || before === "review" || !!turnOptions?.phaseHints
+          }
+        } else if (name === "shell" && turnOptions?.phaseHints && /^exit=-?\d+(?:\n|$)/.test(content)) {
+          progress.phase = /^exit=0(?:\n|$)/.test(content) ? "explore" : "diagnose"
+          if (progress.phase !== before) progress.pending = progress.phase === "diagnose"
         }
-        if (progress.phase !== before) progress.pending = progress.phase !== "explore"
       }
       const unrunReason = typeof output === "string" ? undefined : output.unrun
       history.push({
@@ -1478,10 +1609,10 @@ export async function chatTurn(
       } else {
         discoveryWindow.length = 0
       }
-      if (discoveryTurn && calls.length > 0 && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))) {
-        discoveryCalls += calls.length
+      if (discoveryTurn && calls.length > 0 && calls.every((call) => EXPLORATION_TOOLS.has(call.function.name))) {
+        discoveryRounds++
       } else {
-        discoveryCalls = 0
+        discoveryRounds = 0
       }
       // 도구 배치가 끝난 뒤 다음 모델 요청 전에 이력을 알린다. 관찰자 오류는 턴을 막지 않는다.
       if (turnOptions?.onCheckpoint) {

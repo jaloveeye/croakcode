@@ -212,7 +212,7 @@ def main():
         check("입력창 배경색 적용", "\x1b[48;5;235m" in beta.buf)
 
         print("[1b] alpha 사이드바")
-        alpha.send("\x02")  # Ctrl+B
+        alpha.send("\t")  # Tab
         time.sleep(0.4)
         alpha.read(0.3)
         side = alpha.screen()
@@ -222,8 +222,8 @@ def main():
         check("사이드바 LSP 섹션", "LSP" in side and "LSPs will activate" in side, side[-300:])
         # 좁은 사이드바는 개발 빌드의 접미사를 자를 수 있다. 전체 버전은 /status에서 검사한다.
         check("사이드바 하단 버전", f"CroakCode {version.partition('-')[0]}" in side, side[-300:])
-        check("사이드바 닫기 힌트", "ctrl+b 닫기" in side, side[-300:])
-        alpha.send("\x02")
+        check("사이드바 닫기 힌트", "tab 닫기" in side, side[-300:])
+        alpha.send("\t")
         time.sleep(0.3)
         alpha.read(0.2)
 
@@ -272,6 +272,37 @@ def main():
         time.sleep(0.4)
         beta.read(0.3)
         check("beta /grep 파일:줄:내용", "a.ts:2: // Needle here" in beta.screen())
+
+        print("[4b-2] 실제 PTY에서 버튼을 누른 채 스크롤하고 선택 복사")
+        for i in range(90):
+            open(os.path.join(work, f"item-{i:02}.txt"), "w").close()
+        beta.send("/ls\r")
+        beta.read(0.7)
+        beta.send("\x1b[<0;12;20M\x1b[<32;1;1M")
+        beta.read(0.5)
+        beta.send("\x1b[<64;1;4M")
+        beta.read(0.4)
+        beta.send("\x1b[<0;1;4m")
+        beta.read(0.4)
+        # PTY reads may split a frame. Compare the top row of complete redraws.
+        tops = [int(n) for n in re.findall(r"\x1b\[1;1H\x1b\[2K[^\n]*?item-(\d\d)", beta.buf)]
+        check("드래그 경계에서 연속 이동", len(tops) >= 3 and tops[-2] < tops[0], tops)
+        check("누른 채 휠로 3줄 이동", len(tops) >= 2 and tops[-2] - tops[-1] == 3, tops)
+        clip = re.search(r"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", beta.buf)
+        copied = base64.b64decode(clip[1]).decode() if clip else ""
+        numbers = [int(n) for n in re.findall(r"item-(\d\d)", copied)]
+        check("여러 줄을 빠짐없이 OSC 52로 복사", len(numbers) >= 20 and
+              numbers == list(range(numbers[0], numbers[-1]+1)), numbers)
+
+        # Only inspect the redraw after release and wheel movement, not the old drag frames.
+        beta.send("\x1b[<64;1;4M")
+        moved = beta.read(0.5)
+        highlighted = []
+        for row in moved.split("\x1b[2K"):
+            if "\x1b[7m" in row:
+                highlighted.extend(int(n) for n in re.findall(r"item-(\d\d)", strip(row)))
+        check("선택 완료 후 휠로 이동해도 복사한 항목만 반전 표시",
+              bool(numbers) and highlighted == numbers, (highlighted, numbers))
 
         print("[4c] beta diff 뷰어")
         if git:

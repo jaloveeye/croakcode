@@ -2,7 +2,7 @@ import type { Message } from "./chat"
 import { clampOutput } from "./scan"
 
 /** 도구 결과가 이 바이트 수를 넘으면 요청에서 줄인다. */
-const LARGE_TOOL_RESULT_BYTES = 4096
+export const LARGE_TOOL_RESULT_BYTES = 4096
 
 /** 줄인 도구 결과에서 남길 최대 바이트 수. */
 const SHORTENED_TOOL_RESULT_BYTES = 2048
@@ -42,11 +42,49 @@ export function shortenToolResults(messages: Message[]): Message[] {
   })
 }
 
+const HISTORY_HEADER = "[이전 대화 요약]"
+const ORIGINAL = "[과거 요청 발췌 · 이후 정정 우선] "
+const EXCERPT_BYTES = 768
+
+// 긴 요청은 앞뒤를 남긴다. 끝에 적은 금지 사항이나 완료 조건도 보존한다.
+function excerpt(text: string): string {
+  const bytes = Buffer.from(text)
+  if (bytes.length <= EXCERPT_BYTES) return text
+  const half = EXCERPT_BYTES / 2 - 4
+  const start = bytes.subarray(0, half).toString().replace(/\uFFFD$/, "")
+  const end = bytes.subarray(-half).toString().replace(/^\uFFFD+/, "")
+  return start + " … " + end
+}
+
+/** 요약 모델이 놓쳐도 최초 요청과 마지막 정정을 과거 기록으로 전달한다. */
+export function historicalRequests(messages: Message[]): string {
+  const requests = messages.filter(m => m.role === "user" && m.content?.trim())
+  const first = requests[0]?.content
+  if (!first) return ""
+  const last = requests.at(-1)?.content
+  // 재압축할 때 이전 요약이나 표식을 다시 인용하지 않는다.
+  const prefix = HISTORY_HEADER + "\n" + ORIGINAL
+  const original = first.startsWith(prefix)
+    ? first.slice(prefix.length).split("\n", 1)[0]!
+    : first.startsWith(HISTORY_HEADER) ? "" : first
+  const lines: string[] = []
+  if (original) lines.push(ORIGINAL + excerpt(original.replace(/[\r\n]+/g, " ")))
+  if (last && last !== first && !last.startsWith(HISTORY_HEADER)) {
+    lines.push("[후속 요청 발췌] " + excerpt(last.replace(/[\r\n]+/g, " ")))
+  }
+  return lines.length ? lines.join("\n") + "\n" : ""
+}
+
+export function compactedHistory(requests: string, summary: string): string {
+  return HISTORY_HEADER + "\n" + requests + summary.slice(0, 8_000 - requests.length)
+}
+
 /** 요청용 맥락 요약 계획. 인덱스는 원본 메시지 배열 기준이다. */
 export type ContextSummaryPlan = {
   userIndex: number
   tailIndex: number
   transcript: string
+  requests: string
   omittedBytes: number
 }
 
@@ -166,7 +204,7 @@ export function planContextSummary(messages: Message[]): ContextSummaryPlan | un
     transcript = clamped.text
   }
 
-  return { userIndex, tailIndex, transcript, omittedBytes }
+  return { userIndex, tailIndex, transcript, requests: historicalRequests(omitted), omittedBytes }
 }
 
 /**

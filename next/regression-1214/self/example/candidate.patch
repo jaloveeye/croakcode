@@ -1,0 +1,128 @@
+--- a/next/chat.ts
++++ b/next/chat.ts
+@@ -1025,9 +1025,19 @@
+   }
+   let discoveryRounds = 0
+   let discoveryNoticeSent = false
++  let repeatNoticeSent = false
+   let timeNoticeSent = false
+-  // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
++  // 단일 탐색 호출의 인자와 결과가 A-B-A-B 또는 A-B-C-D-A-B-C-D로 반복되는지 확인한다.
+   const discoveryWindow: string[] = []
++  const discoveryCycle = (window: string[]): boolean => {
++    const half = window.length / 2
++    if (!Number.isInteger(half) || half < 2) return false
++    for (let index = 0; index < half; index++) {
++      if (window[index] !== window[index + half]) return false
++    }
++    // 서로 다른 호출이 섞여야 반복으로 본다. 같은 호출만 이어지면 기존 단일 호출 중단이 맡는다.
++    return new Set(window.slice(0, half)).size > 1
++  }
+   const discoveryTurn =
+     turnOptions?.toolBudget === undefined &&
+     tools.some((tool) => {
+@@ -1086,15 +1096,21 @@
+     else if (remainingCalls === undefined && tools.length > 0 && round > 0 && (remainingRounds === TOOL_ROUND_WARNING || remainingRounds === 1)) {
+       requestInstruction = `[croakcode 진행 안내] 도구를 사용할 수 있는 라운드가 ${remainingRounds}회 남았다. 남은 필수 작업과 검증을 우선한다.`
+     }
+-    const alternating = discoveryWindow.length === 4 && discoveryWindow[0] !== discoveryWindow[1]
+-      && discoveryWindow[0] === discoveryWindow[2] && discoveryWindow[1] === discoveryWindow[3]
+-    if (!finalizing && !discoveryNoticeSent && !unrunHints.length && !progress.pending &&
+-        (alternating || (discoveryTurn && progress.phase === "explore" && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
+-      const notice = alternating
+-        ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
+-        : "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다."
++    const alternating = discoveryCycle(discoveryWindow)
++    const repeatNotice = "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
++    const discoveryNotice = "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다."
++    // 일반 탐색 안내가 먼저 나갔더라도 반복이 확인되면 한 턴에 한 번 반복 안내를 보낸다.
++    const notice = !finalizing && !unrunHints.length && !progress.pending
++      ? alternating && !repeatNoticeSent
++        ? repeatNotice
++        : !discoveryNoticeSent && discoveryTurn && progress.phase === "explore" && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD
++          ? discoveryNotice
++          : undefined
++      : undefined
++    if (notice) {
+       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
+-      discoveryNoticeSent = true
++      if (notice === repeatNotice) repeatNoticeSent = true
++      else discoveryNoticeSent = true
+     }
+     if (!finalizing && progress.pending) {
+       const notices = {
+@@ -1547,10 +1563,10 @@
+       }
+       const single = calls.length === 1 ? calls[0] : undefined
+       const last = history.at(-1)
+-      if (!discoveryNoticeSent && remainingCalls === undefined && single && DISCOVERY_TOOLS.has(single.function.name)
++      if (remainingCalls === undefined && single && DISCOVERY_TOOLS.has(single.function.name)
+           && last?.role === "tool" && typeof last.content === "string" && last.content !== UNRUN_RESULT) {
+         discoveryWindow.push(createHash("sha256").update(callSignature(single)).update("\0").update(last.content).digest("hex"))
+-        if (discoveryWindow.length > 4) discoveryWindow.shift()
++        if (discoveryWindow.length > 8) discoveryWindow.shift()
+       } else {
+         discoveryWindow.length = 0
+       }
+--- a/next/chat.test.ts
++++ b/next/chat.test.ts
+@@ -1370,3 +1370,59 @@
+       expect(targets.every(file => files.has(file))).toBe(mode !== "partial")
+     })
+ }
++
++test.each([
++  { label: "같은 결과", changed: false, repeats: [9] },
++  { label: "결과가 달라짐", changed: true, repeats: [] },
++])("네 탐색 호출이 두 주기 반복되면 일반 안내 뒤에도 반복 안내를 한 번 보낸다 — $label", async ({ changed, repeats }) => {
++  const paths = "abcdabcd"
++  const notices: number[] = []
++  const seen: number[] = []
++  let posted = 0
++  const gate = {
++    publicKey: generateKeyPairSync("ed25519").publicKey,
++    async post(_route: string, raw: unknown) {
++      const filePath = paths[posted++]
++      const request = JSON.stringify(raw)
++      const repeat = request.includes("[croakcode 반복 탐색 안내]")
++      if (repeat) seen.push(posted)
++      if (!repeat && request.includes("[croakcode 탐색 안내]")) notices.push(posted)
++      return filePath
++        ? sseResponse([{ tool: true, filePath }, { finish: "tool_calls" }])
++        : sseResponse([{ content: "done", finish: "stop" }])
++    },
++  }
++  const turn = await chatTurn(
++    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "compare" }],
++    ["read", "edit"].map(name => ({ type: "function", function: { name } })),
++    async call => changed ? `${JSON.parse(call.function.arguments).filePath}:${posted}` : "same", 12,
++  )
++  expect(notices).toEqual([5])
++  expect(seen).toEqual(repeats)
++  expect(turn.text).toBe("done")
++  expect(turn.messages.filter(m => m.role === "tool")).toHaveLength(paths.length)
++  expect(JSON.stringify(turn.messages)).not.toContain("[croakcode 반복 탐색 안내]")
++})
++
++test("세 탐색 호출이 두 주기 반복되면 반복 안내를 한 번만 보낸다", async () => {
++  const paths = "abcabcabc"
++  const seen: number[] = []
++  let posted = 0
++  const gate = {
++    publicKey: generateKeyPairSync("ed25519").publicKey,
++    async post(_route: string, raw: unknown) {
++      const filePath = paths[posted++]
++      if (JSON.stringify(raw).includes("[croakcode 반복 탐색 안내]")) seen.push(posted)
++      return filePath
++        ? sseResponse([{ tool: true, filePath }, { finish: "tool_calls" }])
++        : sseResponse([{ content: "done", finish: "stop" }])
++    },
++  }
++  const turn = await chatTurn(
++    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "compare" }],
++    [{ type: "function", function: { name: "read" } }],
++    async () => "same", 12,
++  )
++  expect(seen).toEqual([7])
++  expect(turn.text).toBe("done")
++})

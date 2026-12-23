@@ -1,0 +1,9 @@
+trial,client,condition,model,task,system,schema,requests,reported,limit,timeout,sandbox_error,first_edit,first_change,read_calls,changed,scope,test_runs,added,catches,hidden,passed,input,output
+1,next,base,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,25,25,0,0,0,,,23,0,0,1,False,False,False,0,574217,3984
+2,opencode,base,litellm-head/default,eeeb8446f96c6845,6b245e2051e6634a,bc336142b397cfcf,32,32,1,0,0,,,24,0,0,2,False,False,False,0,1126413,2782
+3,opencode,focus,litellm-head/default,6a1058e0e21d3430,6b245e2051e6634a,bc336142b397cfcf,32,32,1,0,0,,,27,0,0,1,False,False,False,0,1240549,2895
+4,next,focus,litellm-head/default,c781320de9431115,30cf3039b988d2d5,e4d9c244789babc4,32,32,1,0,0,,,17,0,0,1,False,False,False,0,795281,2285
+5,opencode,focus,litellm-head/default,6a1058e0e21d3430,6b245e2051e6634a,bc336142b397cfcf,32,32,1,0,0,24,44.29,19,1,0,6,False,True,False,0,1549158,3829
+6,next,focus,litellm-head/default,c781320de9431115,30cf3039b988d2d5,e4d9c244789babc4,31,31,0,0,0,,,25,0,0,1,False,False,False,0,940268,4227
+7,next,base,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,28,28,0,0,0,,,26,0,0,1,False,False,False,0,683584,4115
+8,opencode,base,litellm-head/default,eeeb8446f96c6845,6b245e2051e6634a,bc336142b397cfcf,32,32,1,0,0,,,26,0,0,2,False,False,False,0,1163841,2854

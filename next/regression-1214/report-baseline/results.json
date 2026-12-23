@@ -1,0 +1,397 @@
+[
+  {
+    "manifest": {
+      "product": true,
+      "tasks": [
+        "report"
+      ],
+      "clients": [
+        "next",
+        "opencode",
+        "pi"
+      ],
+      "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+      "rg": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613",
+      "opencode": "0b4d2d56cc1b2b09d58e55798c8be9a76eb0b3e7d8657d62792595de3e0cec7f",
+      "codex": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+      "image": "sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844",
+      "dsh": "sha256:d7a355458a52ae6387d50fc50054d734bfc7a5e99846027b87dc799507de2261",
+      "evaluator": {
+        "dsh-loopback.py": "fd607e2c132680b83163178bd4ea231af9b45ce3420f27fb2e217f2c8fc11ec7",
+        "workload_test.py": "4e1aaa7aa156726d89dad52e682f44fc4bdf437b5578e673e907758d5cf6dd2a",
+        "live-multi.ts": "221977a36cf4720a63d922728d9085673bc42b0d2ccd717c47aa3f586b587630",
+        "path-summary.py": "6ac29b9fd0c6e78790d61e77a631248fb29c03207e6b2f70cfdf652661d98af3",
+        "run.py": "c921d49bd865e112aaeca93ebb7a5febfe4ed7123726a8d57d87069e37ea0a8e",
+        "parser-self.py": "92af4e572ca71e3a4db0df9f80714c786f380a6a25bb4ad010101951833d9bc6",
+        "cli-worker.py": "2ad3b818d4195387a09de0ee73f4d71f63ef8a515ce118829c9bd158de18c314",
+        "independent-review.test.ts": "4ef0d62ebdb19e69b75fd87bb344b6e24012be545645bef5ce4ec0db810a6bb9",
+        "parser_task.py": "f5836d2e82a5f4695d57e0d0d14790089baee6be3346d9e14b73ad848c057009",
+        "parser_grade.py": "57b4ee149c68333462c08de5924d1811bf755ebbe05c1e3bf65490522366bc1e",
+        "report_worker.py": "9b427d5d62da61dd3722e8d165f319e68864686527e79860bbb6b9738299846f",
+        "shell-sample.py": "f44ca3f12b566af2c5e1689f9e79470479356e088a12fa4e399deb78bc73160c",
+        "live-context-history.ts": "232155b7a1292780192a598822c785c21a5fb25fcf05d758795e720b4498b1f1",
+        "provider-self.py": "cc5953c2c0714550a5dffa11ffd63798c1ac83ab9577569233fefeec99e99f8b",
+        "dsh-self.py": "46edf23164f28109cee254ca6a58edecdf80ee5306495e2ced4915981576aab4",
+        "isolated-check.py": "38b09ab8175c13a19a0512faed1de63dfeec9c407117914fbcb26f377cd21ce8",
+        "workload.py": "09947cde8a375e574f9d16a06cc8b8de0e3894b9fb222accbc8b7a1473e1cd23",
+        "path-compare.py": "05349c30f3f3e906268b2b951528a58dd114b95dfc993bac28f310e0fb309933",
+        "judge-self.py": "c4b22a022ed809cf58722889e64a61858844c475ae7d24903d419f6ea581c1bf",
+        "live-read.ts": "6e4f88cda18612c858efc21a5cd70ede64ec97b4ff812ad6ff275a41f36f1748",
+        "parser-compare.py": "a14f0676941f7d40e798b85e88519bf72cb315be1ae43952ca2af6e3b791b154",
+        "live-model.ts": "8c34ff3bae7731a9a50ddb9a7d3eeeb296029bc237a575375414582e17d1e35b",
+        "pi-eval.ts": "bf0d77ebca2578b6da74a916831b34ecc548658b17de638db0f6e5bec1b043ce",
+        "live-gate.ts": "bd094c75a1d606084f2e952bb17239342c8c47fca9f2259732912ab9b43a07e1",
+        "request-profile.test.ts": "845e4347f6a8f71d90fa1cc5e30f491e8cdda8d0711918991371f760596a8c6f",
+        "repair-client.py": "6c490d848e90765d0c092225863e8919d7e0c0995da7ad8c2b00dbf11f934a94",
+        "shell-history.test.ts": "08458809fca003ae327b727b73c55c24e0dbfae8a9a8affdeb7aa4a3497a2949",
+        "benchmark.py": "958957ad84f7192ae7751d083693f6ba7e2b01ef40de3fcdd528ff0107075f35",
+        "live-external.ts": "d501ba02229b7505892f10d9c6cd0b9b0df1b8b4ff3fd2f415415f7797d2aebb",
+        "judge-live-context.py": "d7036b53a332ae21a6d0c879593716ccdd502f0111909dff6597a8ecaefd7afb",
+        "shell-history.ts": "639c7b8fc0ddf737d591e03b4e27b8ac39ff5d8624fde104f00a1284f9810aa8",
+        "independent-review.ts": "94506b467859317840333407ebbf12afb25609ab5ce5269b439a8b02da6d6f07",
+        "request-profile.ts": "e567b14fdbb3d96d9d71de9950ca5f7e60e84c03c0c11bdbbd6a40416be8898b",
+        "first-action.ts": "fcfe4cf8ae5c78d55c8edd1c5429ac188343c99d997e0b849426f9a207edbd3a",
+        "live-cli.ts": "9004bfc2ca9324664fa9325fe5383557420869f6b7649d71c09373eaf71708e1",
+        "permit-bridge.py": "a85caa9cd9e05216decc295a4339d0057d3032ebc29a477c4a6e1abb3731d5a8",
+        "summarize.py": "6217a4a0164ef1ddf21ed2cb3c30b6ff6275c15918e20a95e809b3eed22f11a7",
+        "live-context.ts": "c1ff328956a31b990d4111659b62bd6b0dab6bb44d1cdd31ec4eb7adb7f595bc",
+        "pi_worker.py": "16fc5d0a1e177c51e5b842cf9d84c24e418a421185ef2c644e1cd6f193753a05",
+        "results-self.py": "1a37828536f1a93c2183a5743255b1a4d353d2a9530e2e23132c34d17bdd0161",
+        "first-action.test.ts": "91ac0dab632699bb93614dec76d90a015e69c90f4d6578de1ba17666b462baa6",
+        "workload_grade.py": "021ba42d44f6456e406c069c2fa5b9b3cddbd9f4e8aeb82f9dfcc715f6c142a1",
+        "judge.py": "a63b8da8876d41301e8ed9569a51b4622575215d9a9fad2869fefcbda8742094",
+        "isolated-check.ts": "ead14ce5703a31feab6c84b3fc535dedfda354c5f4574712f34678b67aa3a089"
+      },
+      "report": {
+        "revision": "000e320d92e3",
+        "source_sha256": "12b0737547b2309487649012cc4e2ed2dd163195a65fdb02fece96390e0325b0",
+        "paths": [
+          "README.md",
+          "Dockerfile",
+          "Makefile",
+          "requirements.txt",
+          "config",
+          "docs",
+          "examples",
+          "scripts",
+          "src",
+          "tests",
+          "web",
+          "docker-compose.yml",
+          "docker-compose.infra.yml"
+        ],
+        "image": "sha256:5d604f70c91d54abc007e21624d7c1a55d66ce47b598f5acb1016e10326fceb5",
+        "pi_version": "0.80.3"
+      }
+    },
+    "results": [
+      {
+        "client": "next",
+        "model": "litellm-head/default",
+        "reply": true,
+        "requests": 24,
+        "usage": {
+          "reported": 24,
+          "input": 1204605,
+          "output": 11466
+        },
+        "thinking": "off",
+        "wall_seconds": 106.99,
+        "timeout": false,
+        "request_limit_reached": false,
+        "first_html": null,
+        "outcome": "error",
+        "exit": 1,
+        "tool_calls": 66,
+        "tool_errors": 2,
+        "modified_sources": [],
+        "clarification_requests": 0,
+        "observed_verification": [
+          {
+            "kind": "pytest",
+            "evidence": false
+          },
+          {
+            "kind": "pytest",
+            "evidence": true,
+            "count": 65
+          }
+        ],
+        "reply_has_local_url": false,
+        "pages": [],
+        "largest_same_tool_input_result_run": {
+          "length": 2,
+          "start_request": 22,
+          "tool": "todowrite"
+        },
+        "structured_edit_results": 0,
+        "length_responses": 2,
+        "tail_finish_reasons": [
+          "tool_calls",
+          "tool_calls",
+          "length",
+          "length",
+          "stop"
+        ],
+        "truncated_tool_retry": true,
+        "response_contains_raw_write": true,
+        "completed": false,
+        "request_limit": 48,
+        "max_output_tokens": 4096,
+        "output_tokens_on_length": [
+          4096,
+          4096
+        ]
+      },
+      {
+        "client": "opencode",
+        "model": "litellm-head/default",
+        "reply": false,
+        "requests": 48,
+        "usage": {
+          "reported": 48,
+          "input": 4996987,
+          "output": 8874
+        },
+        "thinking": "off",
+        "wall_seconds": 86.74,
+        "timeout": false,
+        "request_limit_reached": true,
+        "first_html": null,
+        "outcome": null,
+        "exit": 0,
+        "tool_calls": 54,
+        "tool_errors": 0,
+        "modified_sources": [],
+        "clarification_requests": 0,
+        "observed_verification": [
+          {
+            "kind": "pytest",
+            "evidence": true,
+            "count": 65
+          }
+        ],
+        "reply_has_local_url": false,
+        "pages": [],
+        "largest_same_tool_input_result_run": {
+          "length": 18,
+          "start_request": 31,
+          "tool": "bash"
+        },
+        "structured_edit_results": 0,
+        "length_responses": 0,
+        "tail_finish_reasons": [
+          "tool_calls",
+          "tool_calls",
+          "tool_calls",
+          "tool_calls",
+          "tool_calls"
+        ],
+        "truncated_tool_retry": false,
+        "response_contains_raw_write": false,
+        "completed": false,
+        "request_limit": 48,
+        "max_output_tokens": 4096,
+        "output_tokens_on_length": []
+      },
+      {
+        "client": "pi",
+        "model": "litellm-head/default",
+        "reply": false,
+        "requests": 48,
+        "usage": {
+          "reported": 48,
+          "input": 4518118,
+          "output": 4944
+        },
+        "thinking": "off",
+        "wall_seconds": 62.74,
+        "timeout": false,
+        "request_limit_reached": true,
+        "first_html": null,
+        "outcome": "error",
+        "exit": 0,
+        "tool_calls": 49,
+        "tool_errors": 0,
+        "modified_sources": [],
+        "clarification_requests": 0,
+        "observed_verification": [
+          {
+            "kind": "pytest",
+            "evidence": false
+          },
+          {
+            "kind": "pytest",
+            "evidence": true,
+            "count": 65
+          }
+        ],
+        "reply_has_local_url": false,
+        "pages": [],
+        "largest_same_tool_input_result_run": {
+          "length": 10,
+          "start_request": 39,
+          "tool": "bash"
+        },
+        "structured_edit_results": 0,
+        "length_responses": 0,
+        "tail_finish_reasons": [
+          "tool_calls",
+          "tool_calls",
+          "tool_calls",
+          "tool_calls",
+          "tool_calls"
+        ],
+        "truncated_tool_retry": false,
+        "response_contains_raw_write": false,
+        "completed": false,
+        "request_limit": 48,
+        "max_output_tokens": 4096,
+        "output_tokens_on_length": []
+      }
+    ],
+    "batch": "three-harness-baseline"
+  },
+  {
+    "manifest": {
+      "product": true,
+      "tasks": [
+        "report"
+      ],
+      "clients": [
+        "next"
+      ],
+      "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+      "rg": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613",
+      "opencode": "0b4d2d56cc1b2b09d58e55798c8be9a76eb0b3e7d8657d62792595de3e0cec7f",
+      "codex": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+      "image": "sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844",
+      "dsh": "sha256:d7a355458a52ae6387d50fc50054d734bfc7a5e99846027b87dc799507de2261",
+      "evaluator": {
+        "dsh-loopback.py": "fd607e2c132680b83163178bd4ea231af9b45ce3420f27fb2e217f2c8fc11ec7",
+        "workload_test.py": "4e1aaa7aa156726d89dad52e682f44fc4bdf437b5578e673e907758d5cf6dd2a",
+        "live-multi.ts": "221977a36cf4720a63d922728d9085673bc42b0d2ccd717c47aa3f586b587630",
+        "path-summary.py": "6ac29b9fd0c6e78790d61e77a631248fb29c03207e6b2f70cfdf652661d98af3",
+        "run.py": "c921d49bd865e112aaeca93ebb7a5febfe4ed7123726a8d57d87069e37ea0a8e",
+        "parser-self.py": "92af4e572ca71e3a4db0df9f80714c786f380a6a25bb4ad010101951833d9bc6",
+        "cli-worker.py": "2ad3b818d4195387a09de0ee73f4d71f63ef8a515ce118829c9bd158de18c314",
+        "independent-review.test.ts": "4ef0d62ebdb19e69b75fd87bb344b6e24012be545645bef5ce4ec0db810a6bb9",
+        "parser_task.py": "f5836d2e82a5f4695d57e0d0d14790089baee6be3346d9e14b73ad848c057009",
+        "parser_grade.py": "57b4ee149c68333462c08de5924d1811bf755ebbe05c1e3bf65490522366bc1e",
+        "report_worker.py": "9b427d5d62da61dd3722e8d165f319e68864686527e79860bbb6b9738299846f",
+        "shell-sample.py": "f44ca3f12b566af2c5e1689f9e79470479356e088a12fa4e399deb78bc73160c",
+        "live-context-history.ts": "232155b7a1292780192a598822c785c21a5fb25fcf05d758795e720b4498b1f1",
+        "provider-self.py": "cc5953c2c0714550a5dffa11ffd63798c1ac83ab9577569233fefeec99e99f8b",
+        "dsh-self.py": "46edf23164f28109cee254ca6a58edecdf80ee5306495e2ced4915981576aab4",
+        "isolated-check.py": "38b09ab8175c13a19a0512faed1de63dfeec9c407117914fbcb26f377cd21ce8",
+        "workload.py": "09947cde8a375e574f9d16a06cc8b8de0e3894b9fb222accbc8b7a1473e1cd23",
+        "path-compare.py": "05349c30f3f3e906268b2b951528a58dd114b95dfc993bac28f310e0fb309933",
+        "judge-self.py": "c4b22a022ed809cf58722889e64a61858844c475ae7d24903d419f6ea581c1bf",
+        "live-read.ts": "6e4f88cda18612c858efc21a5cd70ede64ec97b4ff812ad6ff275a41f36f1748",
+        "parser-compare.py": "a14f0676941f7d40e798b85e88519bf72cb315be1ae43952ca2af6e3b791b154",
+        "live-model.ts": "8c34ff3bae7731a9a50ddb9a7d3eeeb296029bc237a575375414582e17d1e35b",
+        "pi-eval.ts": "bf0d77ebca2578b6da74a916831b34ecc548658b17de638db0f6e5bec1b043ce",
+        "live-gate.ts": "bd094c75a1d606084f2e952bb17239342c8c47fca9f2259732912ab9b43a07e1",
+        "request-profile.test.ts": "845e4347f6a8f71d90fa1cc5e30f491e8cdda8d0711918991371f760596a8c6f",
+        "repair-client.py": "6c490d848e90765d0c092225863e8919d7e0c0995da7ad8c2b00dbf11f934a94",
+        "shell-history.test.ts": "08458809fca003ae327b727b73c55c24e0dbfae8a9a8affdeb7aa4a3497a2949",
+        "benchmark.py": "958957ad84f7192ae7751d083693f6ba7e2b01ef40de3fcdd528ff0107075f35",
+        "live-external.ts": "d501ba02229b7505892f10d9c6cd0b9b0df1b8b4ff3fd2f415415f7797d2aebb",
+        "judge-live-context.py": "d7036b53a332ae21a6d0c879593716ccdd502f0111909dff6597a8ecaefd7afb",
+        "shell-history.ts": "639c7b8fc0ddf737d591e03b4e27b8ac39ff5d8624fde104f00a1284f9810aa8",
+        "independent-review.ts": "94506b467859317840333407ebbf12afb25609ab5ce5269b439a8b02da6d6f07",
+        "request-profile.ts": "e567b14fdbb3d96d9d71de9950ca5f7e60e84c03c0c11bdbbd6a40416be8898b",
+        "first-action.ts": "fcfe4cf8ae5c78d55c8edd1c5429ac188343c99d997e0b849426f9a207edbd3a",
+        "live-cli.ts": "9004bfc2ca9324664fa9325fe5383557420869f6b7649d71c09373eaf71708e1",
+        "permit-bridge.py": "a85caa9cd9e05216decc295a4339d0057d3032ebc29a477c4a6e1abb3731d5a8",
+        "summarize.py": "6217a4a0164ef1ddf21ed2cb3c30b6ff6275c15918e20a95e809b3eed22f11a7",
+        "live-context.ts": "c1ff328956a31b990d4111659b62bd6b0dab6bb44d1cdd31ec4eb7adb7f595bc",
+        "pi_worker.py": "16fc5d0a1e177c51e5b842cf9d84c24e418a421185ef2c644e1cd6f193753a05",
+        "results-self.py": "1a37828536f1a93c2183a5743255b1a4d353d2a9530e2e23132c34d17bdd0161",
+        "first-action.test.ts": "91ac0dab632699bb93614dec76d90a015e69c90f4d6578de1ba17666b462baa6",
+        "workload_grade.py": "021ba42d44f6456e406c069c2fa5b9b3cddbd9f4e8aeb82f9dfcc715f6c142a1",
+        "judge.py": "a63b8da8876d41301e8ed9569a51b4622575215d9a9fad2869fefcbda8742094",
+        "isolated-check.ts": "ead14ce5703a31feab6c84b3fc535dedfda354c5f4574712f34678b67aa3a089"
+      },
+      "report": {
+        "revision": "000e320d92e3",
+        "source_sha256": "12b0737547b2309487649012cc4e2ed2dd163195a65fdb02fece96390e0325b0",
+        "paths": [
+          "README.md",
+          "Dockerfile",
+          "Makefile",
+          "requirements.txt",
+          "config",
+          "docs",
+          "examples",
+          "scripts",
+          "src",
+          "tests",
+          "web",
+          "docker-compose.yml",
+          "docker-compose.infra.yml"
+        ],
+        "image": "sha256:5d604f70c91d54abc007e21624d7c1a55d66ce47b598f5acb1016e10326fceb5",
+        "pi_version": "0.80.3"
+      }
+    },
+    "results": [
+      {
+        "client": "next",
+        "model": "litellm-head/default",
+        "reply": false,
+        "requests": 35,
+        "usage": {
+          "reported": 35,
+          "input": 2695016,
+          "output": 6030
+        },
+        "thinking": "off",
+        "wall_seconds": 63.52,
+        "timeout": false,
+        "request_limit_reached": false,
+        "first_html": null,
+        "outcome": "error",
+        "exit": 1,
+        "tool_calls": 72,
+        "tool_errors": 3,
+        "modified_sources": [],
+        "clarification_requests": 0,
+        "observed_verification": [
+          {
+            "kind": "pytest",
+            "evidence": false
+          },
+          {
+            "kind": "pytest",
+            "evidence": true,
+            "count": 65
+          }
+        ],
+        "reply_has_local_url": false,
+        "pages": [],
+        "largest_same_tool_input_result_run": {
+          "length": 2,
+          "start_request": 34,
+          "tool": "shell"
+        },
+        "structured_edit_results": 0,
+        "length_responses": 0,
+        "tail_finish_reasons": [
+          "tool_calls",
+          "tool_calls",
+          "tool_calls",
+          "tool_calls",
+          "tool_calls"
+        ],
+        "truncated_tool_retry": false,
+        "response_contains_raw_write": false,
+        "completed": false,
+        "request_limit": 48,
+        "max_output_tokens": 4096,
+        "output_tokens_on_length": []
+      }
+    ],
+    "batch": "next-rerun"
+  }
+]

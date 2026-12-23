@@ -10,6 +10,17 @@ from run import setup
 
 with TemporaryDirectory() as directory:
     project = Path(directory)
+    if sys.argv[1] == "workload":
+        from workload import task
+        from workload_grade import grade
+        payload = json.load(sys.stdin)
+        name = payload["name"]
+        source, targets, _, _ = task(name)
+        if set(payload["files"]) != set(targets):
+            raise ValueError("Unexpected workload files")
+        setup(project, source={**source, **payload["files"]})
+        print(json.dumps(grade(project, name, payload["answer"])))
+        sys.exit(0)
     parser = sys.argv[1] == "parser"
     if parser:
         import parser_task

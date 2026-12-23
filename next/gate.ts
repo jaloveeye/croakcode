@@ -475,6 +475,12 @@ function validatePermitArgs(tool: PermitTool, args: Record<string, unknown>): vo
   if (tool === "apply_patch" && (args.patchText as string).trim().length === 0) permitArgsError()
 }
 
+export class PermitDeniedError extends Error {
+  constructor() {
+    super("permit_denied")
+  }
+}
+
 /**
  * 도구 실행 허가를 게이트에 요청하고 서명된 permit을 검증한다.
  * args 는 도구별로 정해진 키만 포함해야 하며, 그대로 해시되어 서명 대상이 된다.
@@ -501,6 +507,7 @@ async function requestPermit(
   } catch {
     throw new Error("permit_unavailable")
   }
+  if (response.status === 403) throw new PermitDeniedError()
   if (!response.ok) throw new Error("permit_unavailable")
 
   let data: unknown

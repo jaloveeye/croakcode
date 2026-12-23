@@ -121,6 +121,7 @@ scripts/install-croakcode.sh --gate https://<게이트 주소>:8443
 | `CROAKCODE_MAX_STREAM_BYTES` | 선택 | 모델 응답 스트림의 원시 바이트 상한입니다. 기본 `8388608`(8MiB), `0`이면 끕니다. 긴 응답이나 반복 루프에서 메모리 폭주를 막는 안전장치입니다 |
 | `CROAKCODE_PERMIT_RECOVERY_NOTICE` | 선택 | 게이트가 허가 없는 도구 결과를 거부해 조용히 제거·재요청할 때 대화창 알림을 표시합니다. 기본 `0`(숨김), `1`/`true`면 표시합니다 |
 | `CROAKCODE_STREAM_IDLE_TIMEOUT_MS` | 선택 | 정상 턴에서 스트림에 새 데이터가 없을 때 기다리는 시간(ms)입니다. 기본 `120000`(120초), `0`이면 끕니다 |
+| `CROAKCODE_MAX_TOOL_ROUNDS` | 선택 | 한 턴의 도구 라운드 상한입니다. 기본은 상한 없음이고 `0`도 상한 없음입니다. 1~200이면 그 라운드 뒤 도구 없이 정리 답변을 요청하고 `tool_round_limit`으로 끝납니다. 역할 `maxToolRounds`(0=상한 없음, 1~200)보다 작거나 같을 때 적용됩니다 |
 | `CROAKCODE_COMPACTION_TIMEOUT_MS` | 선택 | compaction 요청 전체 상한(ms)입니다. 기본 `1800000`(30분) |
 | `CROAKCODE_COMPACTION_IDLE_TIMEOUT_MS` | 선택 | compaction 요청의 스트림 idle 상한(ms)입니다. 기본 `0`(compaction 예외로 끔) |
 | `LITELLM_BASE_URL` | `litellm-head` 공급자를 쓸 때 | `croakcode.jsonc`의 공급자 주소입니다 |

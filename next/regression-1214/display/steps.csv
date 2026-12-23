@@ -1,0 +1,9 @@
+run,changed,extras,tests,hidden,added,detects_original,preserved,reads,searches,edit_proposals,sequence
+01-symptoms-next,1,0,True,True,,,,8,1,2,glob+repo_overview|read+read|shell+read|edit|read+grep|read|edit|read|shell|shell|read|read|shell
+01-symptoms-opencode,1,0,True,True,,,,3,0,2,bash|glob|read|read+read|bash|edit+edit|bash
+01-contract-opencode,1,0,True,True,,,,4,0,2,bash|glob|read|read+read+read|bash|edit+edit|bash
+01-contract-next,1,0,True,True,,,,7,0,2,glob+glob|read+read|shell+shell|edit|read|read|edit|shell|read|read|shell|read|shell
+02-symptoms-opencode,1,0,True,True,,,,3,0,2,bash|glob|read|read+read|bash|edit+edit|bash
+02-symptoms-next,1,1,True,True,,,,10,1,4,glob+repo_overview|read+read|shell+read|edit|grep|read|read|edit|shell|read|read|write|shell|shell|shell|read|shell|write|shell|read+read
+02-contract-next,1,0,True,True,,,,7,0,2,glob+glob|read+read|shell+shell|edit|read|read|edit|shell|read|shell|shell|read+read
+02-contract-opencode,1,0,True,True,,,,5,0,2,bash|glob|read|read+read+read|bash|edit+edit|bash|read

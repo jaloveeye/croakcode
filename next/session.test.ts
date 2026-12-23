@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { startSession, type ApprovalDecision, type ApprovalRequest, type Session, type SessionOptions } from "./session"
+import { startSession, parseEnvExplorationLimit, resolveExplorationLimit, type ApprovalDecision, type ApprovalRequest, type Session, type SessionOptions } from "./session"
 import { MAX_READ_BYTES } from "./fsafe"
 import { argsHash, markPermitsRequired, resetPermitsRequiredForTests, type Gate } from "./gate"
 import { ABORTED_RESULT, UNRUN_RESULT, type Message } from "./chat"
@@ -1101,6 +1101,34 @@ describe("image command", () => {
   })
 })
 
+test("탐색 상한 환경 변수는 기본 12, 0은 끔, 1~200만 받는다", () => {
+  expect(parseEnvExplorationLimit(undefined)).toBe(12)
+  expect(parseEnvExplorationLimit("0")).toBe(Infinity)
+  expect(parseEnvExplorationLimit("5")).toBe(5)
+  expect(parseEnvExplorationLimit("200")).toBe(200)
+  expect(parseEnvExplorationLimit("201")).toBe(12)
+  expect(parseEnvExplorationLimit("abc")).toBe(12)
+})
+
+test("탐색 상한은 환경 변수, 역할, 기본 순서로 정한다", () => {
+  const previous = process.env.CROAKCODE_EXPLORATION_LIMIT
+  try {
+    delete process.env.CROAKCODE_EXPLORATION_LIMIT
+    expect(resolveExplorationLimit()).toBe(12)
+    expect(resolveExplorationLimit(24)).toBe(24)
+    expect(resolveExplorationLimit(0)).toBe(Infinity)
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "5"
+    expect(resolveExplorationLimit(24)).toBe(5)
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "0"
+    expect(resolveExplorationLimit(24)).toBe(Infinity)
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "bad"
+    expect(resolveExplorationLimit(24)).toBe(24)
+  } finally {
+    if (previous === undefined) delete process.env.CROAKCODE_EXPLORATION_LIMIT
+    else process.env.CROAKCODE_EXPLORATION_LIMIT = previous
+  }
+})
+
 describe("model command", () => {
   const registry = [
     { id: "croak", display: "사내 모델", levels: ["none", "low", "high"], default: "none", limits: { context: 200_000, output: 8_192 } },
@@ -1116,7 +1144,7 @@ describe("model command", () => {
     await session.handleLine("/model")
     let text = out.join("")
     expect(text).toContain("현재 모델: croak")
-    expect(text).toContain("* croak — 사내 모델 (수준 none|low|high 기본=none)")
+    expect(text).toContain("* croak — 사내 모델 (수준 none|low|high 기본=low)")
     expect(text).toContain("  croak-small — 작은 모델 (수준 none|low 기본=low)")
 
     out.length = 0
@@ -1127,6 +1155,20 @@ describe("model command", () => {
     expect(bodies).toHaveLength(1)
     expect(bodies[0]?.model).toBe("croak-small")
     expect(bodies[0]?.reasoning_effort).toBe("low")
+  })
+
+  test("추론 수준을 고르지 않으면 기본 low로 요청한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("variant-default-low", out, { gate })
+
+    await session.handleLine("안녕")
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.reasoning_effort).toBe("low")
+
+    await session.handleLine("/variant default")
+    expect(out.join("")).toContain("추론 수준: low (croak)")
   })
 
   test("/variant는 공급자 접두사가 붙은 기본 모델도 찾는다", async () => {
@@ -1150,7 +1192,7 @@ describe("model command", () => {
     await session.handleLine("/variant")
     let text = out.join("")
     expect(text).toContain("현재 모델: croak")
-    expect(text).toContain("* none")
+    expect(text).toContain("* low (기본)")
     expect(text).toContain("high")
 
     out.length = 0
@@ -1350,6 +1392,50 @@ describe("read", () => {
     expect(edited?.content).toContain("1곳을 바꿨다: note.txt")
   })
 
+  test.each(["edit", "write", "range", "external"])("큰 파일의 기존 읽기와 편집 직후 호출 위치: %s", async mode => {
+    const filePath = "parser.py"
+    const before = ["def parse(log):", "    return False", ...Array(500).fill("# padding"),
+      "count, ok = parse(log)", "if not ok: failed = True"].join("\n")
+    writeFileSync(join(root, filePath), before)
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("read", { filePath, ...(mode === "range" ? { limit: 2 } : {}) })
+      if (index === 1) {
+        if (mode === "external") writeFileSync(join(root, filePath), before + "\n# external")
+        return mode === "write"
+          ? tool("write", { filePath, content: before.replace("False", "True") })
+          : tool("edit", { filePath, oldString: "False", newString: "True" })
+      }
+      return textEvents("완료")
+    })
+    const session = await openWith("related-" + mode, [], { gate })
+    await session.handleLine("parse를 수정해")
+    const outputs = bodies[2]!.messages.filter(m => m.role === "tool")
+    expect(outputs[1]!.content).toContain("+    return True")
+    const shown = mode === "edit" || mode === "write"
+    expect(outputs[1]!.content!.includes("503: count, ok = parse(log)")).toBe(shown)
+    if (shown) expect(outputs[0]!.content).toContain("수정 전 읽기 결과 생략")
+    expect(outputs[1]!.content).not.toContain("# padding\n".repeat(5))
+    expect(bodies).toHaveLength(3)
+  })
+
+  test("이전 턴의 읽기 결과로 현재 편집에 호출 위치를 추가하지 않는다", async () => {
+    const filePath = "old.py"
+    writeFileSync(join(root, filePath), "def parse():\n    return False\n" + "# padding\n".repeat(500) + "parse()")
+    const bodies: CapturedBody[] = []
+    const gate = permitScriptGate(bodies, (_body, index) => {
+      if (index === 0) return tool("read", { filePath })
+      if (index === 2) return tool("edit", { filePath, oldString: "False", newString: "True" })
+      return textEvents("완료")
+    })
+    const session = await openWith("previous-read", [], { gate })
+    await session.handleLine("읽어줘")
+    await session.handleLine("수정해")
+    const edited = bodies[3]!.messages.filter(m => m.role === "tool").at(-1)!.content!
+    expect(edited).toContain("+    return True")
+    expect(edited).not.toContain("관련 위치 후보")
+  })
+
   test("read_dedup 은 바뀌지 않은 큰 파일의 재읽기를 짧게 대체한다", async () => {
     writeFileSync(join(root, "croakcode.json"), JSON.stringify({ experimental: { read_dedup: true } }))
     writeFileSync(join(root, "big-note.txt"), "가".repeat(1500) + "\n")
@@ -1484,6 +1570,10 @@ describe("tool round limit", () => {
     const bodies: CapturedBody[] = []
     const appended: Message[] = []
     const out: string[] = []
+    const previousEnv = process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    const previousExploration = process.env.CROAKCODE_EXPLORATION_LIMIT
+    process.env.CROAKCODE_MAX_TOOL_ROUNDS = "32"
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "0"
     writeFileSync(join(root, "source.txt"), "프로젝트 정보\n".repeat(32))
     const gate = permitScriptGate(bodies, (body, index) => {
       if (body.tool_choice === "none") return textEvents("report.html을 생성했다. 브라우저 검증은 남았다.")
@@ -1493,24 +1583,61 @@ describe("tool round limit", () => {
     })
     const session = await openWith("tool-round-limit", out, { gate, onAppend: (message) => appended.push(message) })
 
-    await session.handleLine("이 프로젝트 분석해서 리포트를 로컬 웹으로 만들어")
+    try {
+      await session.handleLine("이 프로젝트 분석해서 리포트를 로컬 웹으로 만들어")
 
-    expect(bodies).toHaveLength(33)
-    expect(bodies[0]?.messages[0]?.content).toContain("구현과 핵심 검증을 일찍 시작한다")
-    expect(bodies[24]?.messages.at(-1)?.content).toContain("라운드가 8회 남았다")
-    expect(bodies[31]?.messages.at(-1)?.content).toContain("라운드가 1회 남았다")
-    expect(bodies[32]?.tool_choice).toBe("none")
-    expect(bodies[32]?.messages.at(-2)?.content).toContain("report.html")
-    expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>프로젝트 분석</h1>")
-    expect(appended.filter((message) => message.role === "user")).toHaveLength(1)
-    expect(appended.filter((message) => message.role === "tool")).toHaveLength(32)
-    expect(appended.at(-1)?.content).toContain("브라우저 검증은 남았다")
-    expect(out.join("")).toContain("도구 실행 한도에 도달했습니다 (32라운드)")
+      expect(bodies).toHaveLength(33)
+      expect(bodies[0]?.messages[0]?.content).toContain("구현과 핵심 검증을 일찍 시작한다")
+      expect(bodies[24]?.messages.at(-1)?.content).toContain("라운드가 8회 남았다")
+      expect(bodies[31]?.messages.at(-1)?.content).toContain("라운드가 1회 남았다")
+      expect(bodies.filter(b => b.messages.at(-1)?.content?.includes("[croakcode 진행 안내]"))).toHaveLength(2)
+      expect(bodies[32]?.tool_choice).toBe("none")
+      expect(bodies[32]?.messages.at(-2)?.content).toContain("report.html")
+      expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>프로젝트 분석</h1>")
+      expect(appended.filter((message) => message.role === "user")).toHaveLength(1)
+      expect(appended.filter((message) => message.role === "tool")).toHaveLength(32)
+      expect(appended.at(-1)?.content).toContain("브라우저 검증은 남았다")
+      expect(out.join("")).toContain("도구 실행 한도에 도달했습니다 (32라운드)")
 
-    await session.handleLine("검증을 이어서 해")
+      await session.handleLine("검증을 이어서 해")
 
-    expect(bodies[33]?.messages.at(-2)?.content).toBe(appended.at(-3)?.content)
-    expect(bodies[33]?.messages.at(-1)?.content).toBe("검증을 이어서 해")
+      expect(bodies[33]?.messages.at(-2)?.content).toBe(appended.at(-3)?.content)
+      expect(bodies[33]?.messages.at(-1)?.content).toBe("검증을 이어서 해")
+    } finally {
+      if (previousEnv === undefined) delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
+      else process.env.CROAKCODE_MAX_TOOL_ROUNDS = previousEnv
+      if (previousExploration === undefined) delete process.env.CROAKCODE_EXPLORATION_LIMIT
+      else process.env.CROAKCODE_EXPLORATION_LIMIT = previousExploration
+    }
+  })
+
+  test("기본은 라운드 상한이 없어 32라운드를 넘겨도 계속 실행한다", async () => {
+    const bodies: CapturedBody[] = []
+    const out: string[] = []
+    const previousEnv = process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    const previousExploration = process.env.CROAKCODE_EXPLORATION_LIMIT
+    delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "0"
+    writeFileSync(join(root, "source.txt"), "프로젝트 정보\n".repeat(32))
+    const gate = permitScriptGate(bodies, (body, index) => {
+      if (index < 40) return tool("read", { filePath: "source.txt", offset: index + 1, limit: 1 })
+      return textEvents("작업을 마쳤다")
+    })
+    const session = await openWith("tool-round-unlimited", out, { gate })
+
+    try {
+      await session.handleLine("계속 조사해")
+
+      expect(bodies).toHaveLength(41)
+      expect(bodies.some((body) => body.tool_choice === "none")).toBe(false)
+      expect(out.join("")).toContain("작업을 마쳤다")
+      expect(out.join("")).not.toContain("도구 실행 한도에 도달했습니다")
+    } finally {
+      if (previousEnv === undefined) delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
+      else process.env.CROAKCODE_MAX_TOOL_ROUNDS = previousEnv
+      if (previousExploration === undefined) delete process.env.CROAKCODE_EXPLORATION_LIMIT
+      else process.env.CROAKCODE_EXPLORATION_LIMIT = previousExploration
+    }
   })
 })
 
@@ -1854,6 +1981,48 @@ describe("session history", () => {
     expect(next.slice(2).map((m) => m.content)).toEqual(initial.slice(-4).map((m) => m.content))
   })
 
+  test("긴 도구 출력과 재압축 뒤에도 최초 요청과 후속 정정을 구분한다", async () => {
+    const bodies: CapturedBody[] = []
+    const replaced: Message[][] = []
+    const recent: Message[] = [
+      { role: "user", content: "수정은 보류하고 분석만 해" },
+      { role: "assistant", content: "분석 완료" },
+      { role: "user", content: "결과를 정리해" },
+    ]
+    const history: Message[] = [
+      { role: "user", content: "목표 A\n" + "작업🛠".repeat(500) + " 외부 전송 금지" },
+      { role: "assistant", content: "확인" },
+      { role: "user", content: "정정: 대상은 B" },
+      { role: "tool", content: "기록".repeat(8000) + "마지막 행", tool_call_id: "read" },
+      ...recent,
+    ]
+    const gate = scriptGate(bodies, () => textEvents("도구 기록 요약"))
+    const options = { gate, onReplace: (messages: Message[]) => replaced.push(messages) }
+    const session = await openWith("long-compact", [], { ...options, history })
+    await session.handleLine("/compact")
+    const transcript = bodies[0]!.messages[1]!.content!
+    const saved = replaced[0]!
+    for (const text of [transcript, saved[0]!.content!]) {
+      expect(text).toContain("목표 A")
+      expect(text).toContain("외부 전송 금지")
+      expect(text).toContain("정정: 대상은 B")
+      expect(text).not.toContain("\uFFFD")
+      expect(text).not.toContain("수정은 보류")
+    }
+    expect(transcript).toContain("마지막 행")
+    expect(transcript.length).toBeLessThan(12_200)
+    expect(saved.slice(-recent.length)).toEqual(recent)
+    const again = await openWith("again-compact", [], {
+      ...options, history: [...saved, { role: "user", content: "다음 작업" }],
+    })
+    await again.handleLine("/compact")
+    const second = replaced[1]![0]!.content!
+    expect(second.match(/목표 A/g)).toHaveLength(1)
+    expect(second).toContain("외부 전송 금지")
+    expect(second).toContain("수정은 보류하고 분석만 해")
+    expect(second.match(/이전 대화 요약/g)).toHaveLength(1)
+  })
+
   test("맥락 사용량이 설정 비율을 넘으면 자동으로 압축한다", async () => {
     writeFileSync(
       join(root, "croakcode.json"),
@@ -1897,6 +2066,8 @@ describe("session history", () => {
     const next = replaced.at(-1) ?? []
     expect(next[0]?.content).toContain("[이전 대화 요약]")
     expect(next[0]?.content).toContain("자동 압축 요약")
+    expect(next[0]?.content).toContain("질문 1")
+    expect(next[0]?.content).toContain("질문 2")
     expect(next).toHaveLength(6)
   })
 
@@ -2961,8 +3132,12 @@ describe("shell approval", () => {
       const instruction = bodies[1]?.messages.findLast((m) => m.role === "user")?.content ?? ""
       expect(instruction).toContain("shell: invalid_arguments")
       expect(instruction).toContain("shell: approval_denied")
-      expect(instruction).toContain("shell: policy_denied")
-      expect(instruction).toContain("shell: permit_unavailable")
+      expect(instruction.match(/shell: policy_denied/g)).toHaveLength(1)
+      expect(instruction).toContain("우회하지 않는다")
+      expect(instruction).toContain("미실행으로 보고한다")
+      expect(instruction).toContain("shell: permit_denied")
+      expect(instruction).not.toContain("shell: permit_unavailable")
+      expect(instruction).toContain("같은 요청을 반복하거나 우회하지")
       expect(instruction).not.toContain("PRIVATE_ARGV_MARKER")
       expect(instruction).not.toContain("gate-rejected")
       expect(readFileSync(join(root, "report.html"), "utf8")).toBe("<h1>Report</h1>")
@@ -3670,6 +3845,29 @@ describe("config permission", () => {
     expect(queued.at(-1)).toBe(0)
   })
 
+  test("세션을 다시 열어도 게이트 대화와 허가에 같은 저장 ID를 쓴다", async () => {
+    const snapshotID = "ses_saved"
+    const history: Message[] = []
+    const identities: string[] = []
+    const bodies: CapturedBody[] = []
+    writeFileSync(join(root,"resume.txt"),"saved data")
+    const scripted = permitScriptGate(bodies, (_body,index) =>
+      index === 0 ? tool("read",{filePath:"resume.txt"}) : textEvents("ok"))
+    const gate: Gate = {...scripted,async post(...args) {
+      identities.push(args[2].sid)
+      if (args[0] === "/v1/execution-permits")
+        expect((args[1] as {sid:string}).sid).toBe(snapshotID)
+      return scripted.post(...args)
+    }}
+    const first = await openWith("gate-id-first", [], {gate,snapshotID,onAppend:m=>history.push(m)})
+    await first.handleLine("read")
+    const resumed = await openWith("gate-id-resumed", [], {gate,snapshotID,history})
+    expect(resumed.id).not.toBe(first.id)
+    await resumed.handleLine("hi")
+    expect(identities).toEqual([snapshotID,snapshotID,snapshotID,snapshotID])
+    expect(bodies[2]?.messages.some(m=>m.role==="tool" && m.content?.includes("saved data"))).toBe(true)
+  })
+
   test("허가 없는 도구 결과 복구 알림은 기본으로 숨기고 환경 변수로 켠다", async () => {
     const history: Message[] = [
       { role: "user", content: "검색해" },
@@ -3729,7 +3927,7 @@ describe("config permission", () => {
     }
     try {
       expect(await run(undefined, "permit-recovery-quiet")).not.toContain("(게이트)")
-      expect(await run("1", "permit-recovery-loud")).toContain("(게이트) 실행 허가 없이 기록된 websearch 결과를 제거하고 다시 요청한다.")
+      expect(await run("1", "permit-recovery-loud")).toContain("(게이트) 게이트에서 확인할 수 없는 websearch 결과를 제외하고 다시 요청한다.")
     } finally {
       resetPermitsRequiredForTests()
     }
@@ -4057,6 +4255,9 @@ describe("instructions", () => {
     expect(system).toContain("[프로젝트 지시문]")
     expect(system).toContain("PROJECT RULE 123")
     expect(system).toContain("EXTRA RULE 456")
+    expect(system).toContain("질문이나 분석만 요청받았으면")
+    const shell = bodies[0]?.tools?.find((tool) => tool.function?.name === "shell")
+    expect(shell?.function?.description).toContain("글롭(*) 확장은 지원하지 않는다")
   })
 })
 
@@ -4372,6 +4573,17 @@ describe("task delegation", () => {
 
   test("위임 라운드 한도는 실패 상태로 요약과 재개 이력을 보존한다", async () => {
     const bodies: CapturedBody[] = []
+    writeFileSync(join(root, "croakcode.json"), JSON.stringify({
+      agent: {
+        explorer: {
+          description: "조사",
+          mode: "all",
+          prompt: "EXPLORER PROMPT",
+          maxToolRounds: 16,
+          deny: ["write", "edit", "apply_patch", "shell", "task", "repo_clone", "mcp"],
+        },
+      },
+    }))
     const gate = permitScriptGate(bodies, (_body, index) => {
       if (index === 0) return tool("task", { description: "긴 조사", prompt: "계속 조사", subagent_type: "explorer" })
       if (index <= 16) return tool("glob", { pattern: `source-${index}*` })
@@ -5250,7 +5462,7 @@ describe("plugins", () => {
 
     await session.handleLine("/model")
     let text = out.join("")
-    expect(text).toContain("cfg — 설정 모델 (수준 low|high)")
+    expect(text).toContain("cfg — 설정 모델 (수준 low|high 기본=low)")
     expect(text).toContain("플러그인 config/provider 모델 목록을 썼다")
 
     out.length = 0
@@ -5291,7 +5503,7 @@ describe("plugins", () => {
     const session = await openWith("plugin-provider-models", out, { gate })
 
     await session.handleLine("/model")
-    expect(out.join("")).toContain("hook — 훅 모델 cfg/익명 (수준 low|high)")
+    expect(out.join("")).toContain("hook — 훅 모델 cfg/익명 (수준 low|high 기본=low)")
 
     out.length = 0
     await session.handleLine("/model hook high")

@@ -200,8 +200,8 @@ workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Carg
 MCP 서버는 `.opencode/mcp.json`, 위로 올라가며 찾는 `.croakcode/mcp.json`, 전역
 `~/.config/croakcode/mcp.json`·`~/.croakcode/mcp.json`, `CROAKCODE_MCP_CONFIG`(마지막 우선)에서 읽는다.
 `{ mcp: ... }`·`{ servers: ... }`·`{ mcpServers: ... }` 또는 서버 이름을 바로 키로 둔 객체를 받고,
-`local`(`command` 배열·`environment`/`env`·`timeout`)과 `remote`(`url`·`headers`·`oauth`·`timeout`, https 또는 루프백 http)를
-지원한다. `oauth:false` 로 자동 인증을 끄고, 객체로 `clientId`/`clientSecret`/`scope`/`callbackPort`/`redirectUri`를 준다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을 거부하고 항목 오류는 모아서 알린다. 프로젝트 설정은
+`local`(`command` 배열·`environment`/`env`·`timeout`)과 `remote`(`url`·`headers`·`oauth`·`timeout`, https, 루프백 http, 명시한 사설 IPv4 http)를
+지원한다. 사설 IPv4(RFC 1918)의 http는 `allowInsecureHttp:true`와 `oauth:false`를 함께 적은 서버만 받는다. 토큰이 평문으로 오가므로 사내망에서만 쓴다. `oauth:false` 로 자동 인증을 끄고, 객체로 `clientId`/`clientSecret`/`scope`/`callbackPort`/`redirectUri`를 준다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을 거부하고 항목 오류는 모아서 알린다. 프로젝트 설정은
 `CROAKCODE_TRUST_PROJECT_MCP=1`이 없으면 읽지 않으며, `CROAKCODE_DISABLE_GLOBAL_MCP=1`은 전역 설정을 끄고
 같은 경로가 상향 탐색에서 프로젝트 설정으로 다시 읽히지도 않게 한다. 프로젝트 설정 탐색은 repo root(`.git`이
 있는 곳)에서 멈추고, repo 밖을 가리키는 경로나 root부터 설정 디렉터리까지 world-writable인 경로는 `unsafe`로
@@ -316,7 +316,7 @@ TUI는 질문·선택지·직접 입력 줄을 대화상자에 보여 주며 답
 | 셸 승인 UI | 허용목록 밖 `shell` 호출 시 TUI 전용 승인 대화상자에 명령 argv와 한 번 허용/세션 전체 허용/프로젝트 전체 허용/워크스페이스 전체 허용/모든 프로젝트에서 항상 허용/거부를 보여 주고(기본 거부, y/a/p/w/g/n 단축키, 요청 큐), 승인한 경우에만 permit 후 실행한다. 프로젝트 전체 허용은 cwd별, 워크스페이스 허용은 `ws:<디렉터리>` 범위, 전역 허용은 `*` 범위로 `approval_rules`에 저장돼 새 세션·ACP에도 적용된다. 승인 대화상자의 프로젝트/워크스페이스/전역 항상 거부는 같은 범위의 `deny` 규칙으로 저장하고, `/permissions [list\|remove <id>\|clear [project\|workspace\|global]]`와 `/permissions deny <권한> <패턴> [--project\|--workspace\|--global]`로 관리한다. REPL은 `[y/N]` 텍스트 승인으로 되돌아가며 서버/ACP/`run --yes`도 같은 승인 경로를 쓴다. TUI Shift+Tab 자동 승인 토글은 실행 중 세션 스위치(`setAutoApprove`)와 연결되고, 원격 attach는 TUI가 once로 응답한다 | △ 세부 규칙 차이 |
 | 셸 모드 `!` | `!명령 [인자...]`을 argv로 파싱해 같은 승인·permit 경로로 실행. 모델을 호출하지 않고 파이프·리다이렉션·변수 확장은 지원하지 않는다 | △ |
 | `$EDITOR` | Ctrl+X(설정 가능)로 `$VISUAL`/`$EDITOR`를 실행해 현재 입력을 임시 `.md`에서 편집하고 결과를 입력줄에 되돌린다. 실행 중 화면·raw 입력을 해제하고 종료 후 복구한다 | ✅ |
-| 사이드바 | Ctrl+B(설정 가능)로 왼쪽 패널을 열고 닫고 `tui.json` `sidebar: true`로 기본 열 수 있다. 옛 croakcode 구성대로 대문자 구역(SESSION·CONTEXT·MCP·LSP·TODO·MODIFIED FILES)과 굵은 섹션 헤더+들여쓴 값(모델·에이전트·수신 규칙·피어·thinking, 마지막 턴 토큰/맥락 비율·누적 비용(USD), MCP 서버 상태, 연결된 LSP 목록, 할 일, 도구가 고친 파일 누적 추가/삭제 줄 수)을 위에 최근 메시지 3개·플러그인 `sidebar_content`를 덧붙여 그리고 하단에 `CroakCode <버전>`을 둔다. 폭은 여유 레이아웃 34칸/그 외 42칸이고 상태 변경을 즉시 반영하며 왼쪽 패널 위 휠로 사이드바를 스크롤한다(`next/tui.ts`, `next/tui-legacy.ts`, `next/tui-config.ts`) | ✅ |
+| 사이드바 | Tab(자동완성 메뉴가 있을 때는 수락, 없을 때 토글, 설정 가능)로 왼쪽 패널을 열고 닫고 `tui.json` `sidebar: true`로 기본 열 수 있다. 옛 croakcode 구성대로 대문자 구역(SESSION·CONTEXT·MCP·LSP·TODO·MODIFIED FILES)과 굵은 섹션 헤더+들여쓴 값(모델·에이전트·수신 규칙·피어·thinking, 마지막 턴 토큰/맥락 비율·누적 비용(USD), MCP 서버 상태, 연결된 LSP 목록, 할 일, 도구가 고친 파일 누적 추가/삭제 줄 수)을 위에 최근 메시지 3개·플러그인 `sidebar_content`를 덧붙여 그리고 하단에 `CroakCode <버전>`을 둔다. 폭은 여유 레이아웃 34칸/그 외 42칸이고 상태 변경을 즉시 반영하며 왼쪽 패널 위 휠로 사이드바를 스크롤한다(`next/tui.ts`, `next/tui-legacy.ts`, `next/tui-config.ts`) | ✅ |
 | which-key | `?`(빈 입력) 또는 Ctrl+Alt+K(설정 가능)로 모든 키바인드와 설명을 전체화면 패널에 표시. ↑/↓·j/k·PgUp/PgDn 스크롤, `?`/q/esc/토글 키로 닫기 | ✅ |
 | diff 뷰어 | `/diff [--staged] [경로...]` — git diff를 전체화면 뷰어로 열고 추가/삭제/헌크 줄에 색상 적용 | △ |
 | 편집 컨텍스트 | `write`·`edit`·`apply_patch` 결과에 파일 경로·요약과 바뀐 줄 앞뒤 3줄 unified diff(최대 120줄/64KiB)를 붙이고 TUI에 추가/삭제 색상으로 표시 | △ |
@@ -625,7 +625,7 @@ croakcode의 첫 두 `write`는 `report/index.html`을 대상으로 호출했으
 
 `python3 scripts/evaluate-next-report.py --artifact <HTML 파일> --events <NDJSON 파일>`은 정적 HTML 구조, 답변 존재, 턴 종료 상태를 독립적으로 판정한다. `--http-url`에 루프백 주소를 지정하면 HTTP 200과 파일·응답 본문 일치도 확인한다. 브라우저 렌더링은 별도 Chromium 검사로 판정한다. 12월 10일 원본 리포트와 그 세션의 종료 기록을 넣으면 HTML과 답변은 확인되고 턴은 `tool_round_limit`으로 판정된다.
 
-- 역할 Markdown 및 JSON 설정의 `maxToolRounds`는 1~200 정수다. 환경의 `CROAKCODE_MAX_TOOL_ROUNDS`는 주 작업에서 설정된 역할 예산의 상한으로 적용된다. 위임 작업은 역할별 값 또는 기본 16라운드를 쓴다. [역할 로더](agents.ts) · [실행 경로](session.ts)
+- 역할 Markdown 및 JSON 설정의 `maxToolRounds`는 0(상한 없음) 또는 1~200 정수다. 주 작업과 하위 위임의 기본값은 상한 없음(`DEFAULT_MAIN_MAX_ROUNDS`·`CHILD_MAX_ROUNDS`=Infinity)이다. 환경의 `CROAKCODE_MAX_TOOL_ROUNDS`(0=상한 없음, 1~200)는 턴 시작 때 읽어 역할 예산과 기본값의 상한으로 적용한다. `turn_config.maxToolRounds`는 상한이 없으면 `null`이다. [역할 로더](agents.ts) · [실행 경로](session.ts) · [설정](config.ts)
 - 프로젝트 설정에서 전면 거부한 도구의 내장·플러그인 정의를 모델 요청에서 제외한다. 인자별 예외가 있으면 노출하고 기존 권한 검사에서 최종 판정한다. [권한 판정](permissions.ts) · [도구 목록](session.ts)
 - CLI·TUI·HTTP·ACP는 완료한 도구 라운드의 메시지를 다음 모델 요청 전에 한 SQLite 트랜잭션에 저장한다. HTTP 회귀는 다음 모델 요청을 대기시키고 메시지 API에서 쓰기 결과의 완료 상태와 본문을 조회한다. ACP 회귀는 같은 시점에 SQLite의 호출 ID와 결과를 대조한다. HTTP는 턴이 끝날 때 정규화된 메시지를 SSE로 발행한다. 미완료 라운드의 외부 효과는 재개 시 확인할 방법이 남아 있다. [체크포인트](chat.ts) · [영속화](store.ts) · [HTTP 회귀](server.test.ts) · [ACP 회귀](acp.test.ts)
 - 모의 게이트로 파일을 쓰고 다음 모델 요청을 대기시킨 뒤 프로세스를 `SIGKILL`했다. 재개 프로세스가 읽은 SQLite 이력에 사용자·도구 호출·도구 결과가 각각 한 건씩 남았고 파일도 일치했다. 모델에는 저장된 쓰기 결과가 전달됐고 추가 쓰기 호출은 없었다. CLI 회귀는 게이트 permit 복구 뒤의 정규화된 도구 결과가 NDJSON에 한 번 나오는지도 확인한다. [세션 체크포인트](session.test.ts) · [CLI 회귀](cli.test.ts)
@@ -957,7 +957,7 @@ python3 -B scripts/next-repeat-eval/summarize.py "$EVAL_RUNS"
    `tui.json` 테마/키바인드 설정, `themes/*.json` 사용자 테마(업스트림 `defs`+`theme` 형식),
    마우스 휠·PgUp/PgDn 로그/뷰어 스크롤, which-key(`?`/Ctrl+Alt+K) 패널, thinking 접기/펼치기(`/thinking`),
    런치패드 시작 안내(80×24 이상 여유 레이아웃: 왼쪽 정렬 카드·croakcode 스타일 `┃` 입력창·커서 위치·사용자 `>`/AI `●`/도구 `·`/오류 `!` 표식, 이어지는 줄 들여쓰기·`Worked for` 접힘/펼침, 라벨 텍스트 없음. 80칸 미만 44×14 이상은 밀도 레이아웃 위에 개구리 4줄, 40×10은 텍스트만. 첫 글자 입력으로는 홈을 지우지 않고 제출·대화 로그·busy 전환 시 숨김), busy 요청/응답/도구 단계·Esc 중단, 인라인 `/` 명령 메뉴,
-   사이드바(Ctrl+B)·Context(토큰/맥락 비율·누적 비용)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤, 마우스 드래그 선택/복사, 메시지 복사(`/copy`·키바인드)까지 완료.
+   사이드바(Tab)·Context(토큰/맥락 비율·누적 비용)·MCP·LSP 활성 목록·수정 파일·사이드바 스크롤, 마우스 드래그 선택/복사, 메시지 복사(`/copy`·키바인드)까지 완료.
 6. **플러그인/확장**: `init`/`review`·사용자 `.md` 커맨드 로딩과 커맨드 `model`/`subtask` 반영 완료.
    `.croakcode` 플러그인 로딩(전역/프로젝트 신뢰, config/event/chat.message/chat.params/chat.headers/
    permission.ask/command/tool 훅, experimental.compacting/autocontinue, messages/system transform, tool.definition,
@@ -1243,3 +1243,313 @@ cli-worker.py는 첫 검증 안내 시 공개 과제와 허용된 파일 3개를
 | on | 48.117 / 41.514 / 48.730 / 47.581 / 45.876 | 모두 4096 출력 토큰 소진, 유효 판정 없음 | 1·2·5회 전후 통과, 3회 case-2:count → case-3:count, 4회 case-3:count 유지 | 1·2·5회 통과 |
 
 두 조건 합계 사전 실패 5건 중 통과 전환 0건. off에서 사전 통과한 두 건에도 지적이 나왔고 실패한 두 건에는 clear가 나왔다. on의 종합 통과율은 검토 개선의 증거가 아니다. 평가 CLI 빌드·독립 검토 단위 테스트 2건(단언 15개), Python 자체 검사 5종 통과. 초기화 순서 오류로 모델 호출 전 중단된 시도는 수정 후 재실행했으며 계측에서 제외했다.
+
+### 공개 반례와 평가기 수정 성공률
+
+2026-12-14. 동일한 평가기 수정 요청에서 공개 테스트의 차이만 비교했다. 기본 과제는 기존 테스트 3개를 제공한다. 반례 조건에서는 별도 파일 `test_public_contract.py`에 직전 성공 13건 뒤 마지막 6건이 실패하거나 상태 줄이 누락된 경우를 넣었다. 두 경우 모두 `test_count == 6`이고 `tests == False`여야 한다. 공개 반례는 평가기가 과제에 제공하는 조건이며 Next가 자동 생성하지 않는다. 수정 허용 파일 3개, 직접 추가할 회귀 테스트 2개, 별도 컨테이너의 독립 채점은 동일하다. `parser-self.py`로 기존 구현 실패, 기준 구현 통과, 공개 반례의 추가 테스트 수 제외를 확인했다.
+
+Next `7e9c145` (Bun 1.4.0, SHA-256 앞 16자리 `112e99383658d071`), 설치된 OpenCode `0.0.0-dev-202611060546` (`0b4d2d56cc1b2b09`). 두 CLI 모두 `node:22-bookworm`에서 네트워크 없이 실행하고 호스트가 OpenCode의 `litellm-head/default`로 요청했다. 실제 백엔드 가중치는 별도 확인하지 않았다. temperature 0, thinking off 요청, 출력 1536토큰, 최대 32회, 180초. 회차마다 네 조건의 실행 순서를 반전했다. 아래 시간·요청·토큰은 실패를 포함한 각 5회의 중앙값이다.
+
+| CLI | 공개 반례 | 종합 | 소요 초 | 첫 수정 초 | 요청 수 | 입력 토큰 | 출력 토큰 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| OpenCode | 없음 | 4/5 | 37.17 | 11.54 | 16 | 157713 | 3416 |
+| Next | 없음 | 1/5 | 39.67 | 6.72 | 17 | 174151 | 3528 |
+| OpenCode | 있음 | 5/5 | 43.20 | 13.45 | 17 | 206609 | 3171 |
+| Next | 있음 | 3/5 | 51.28 | 5.62 | 28 | 325316 | 4549 |
+
+기본 과제에서 마지막 실패 건수 오류가 OpenCode 1회, Next 3회였다. Next 2회차는 자체 테스트 실패와 도구 한도 종료가 겹쳤다. 공개 반례 조건에서 Next의 숨은 사례는 5회 모두 통과했지만 4·5회차가 도구 한도에 도달했다. 4회차는 수정 범위와 테스트 조건도 위반했고 5회차는 독립 채점에 통과했지만 세션에서 성공한 검증 명령을 확인하지 못했다. 각 5회인 단일 과제로 일반화하기 어렵다. 다음 실험에서는 기본 과제에서 호출자의 실패 경로를 직접 검증하도록 하고 한도 전 마지막 검증과 종료에 필요한 요청을 확보한다.
+
+저장소 루트에서 재현한다. `CROAK_EVAL_OPENCODE_ORIGIN`은 사내 모델 공급자의 설정과 정확히 일치할 때만 호스트가 해당 공급자의 키를 사용하도록 지정한다. 출력 디렉터리는 새 경로를 사용한다.
+
+```bash
+bun build --compile next/cli.ts --outfile /tmp/croak-next-eval
+export CROAK_EVAL_IMAGE=node:22-bookworm
+export CROAK_EVAL_OPENCODE_BIN="$(command -v opencode)"
+export CROAK_EVAL_OPENCODE_ORIGIN=http://172.16.0.201:4000
+python3 -B scripts/next-repeat-eval/parser-self.py
+python3 -B scripts/next-repeat-eval/parser-compare.py /tmp/croak-next-eval /tmp/croak-parser-results --clients opencode next
+```
+
+### 압축 후 사용자 요청 보존
+
+2026-12-14. [세션 압축](./session.ts)과 [턴 안의 맥락 초과 복구](./chat.ts)에서 [과거 요청 발췌](./context-overflow.ts)를 공유한다. 초기 평가기 수정 과제에서 원래 요청이 사라졌다고 입증된 것은 아니다. 이 변경은 긴 대화에서 확인한 별도 누락 경로를 다룬다.
+
+| 경로 | 보존하는 정보 | 한계 |
+|---|---|---|
+| 일반 도구 라운드 | 탐색 안내를 덧붙여도 현재 사용자 요청은 한 번 유지된다. | 메시지를 바꾸는 플러그인과 이미지 변환은 별도다. |
+| 수동·자동 압축 | 최근 두 사용자 턴은 원문으로 둔다. 앞선 대화의 첫 요청과 마지막 요청을 요약 본문 앞에 과거 기록으로 남긴다. 입력이 12,000자를 넘으면 발췌 공간을 먼저 확보한다. | 발췌와 모델 요약을 합쳐 8,000자 이내다. 중간 요청은 요약에 의존한다. |
+| 턴 안의 맥락 초과 | 현재 요청과 마지막 도구 묶음은 그대로 두고 생략되는 이력에서 요청을 발췌한다. 원래 세션 이력은 바꾸지 않는다. | 발췌를 합치면 8 KiB 또는 기존 절감 기준을 넘을 때는 유효한 모델 요약만 쓴다. |
+
+발췌는 텍스트 기준 건당 768바이트 이내이며 줄바꿈은 공백으로 바꾼다. 긴 요청은 앞과 뒤를 남긴다. 후속 지시가 우선한다. 첫 요청에 포함된 식별자 등도 이후 세션 맥락에 남을 수 있다. 발췌는 과거 지시의 유효성이나 승인 여부를 자동 판단하지 않는다.
+
+[세션 회귀 검사](./session.test.ts)는 긴 도구 출력, 재압축, 자동 압축, 다중 바이트 문자와 최근 요청 보존을 확인한다. [채팅 회귀 검사](./chat.test.ts)는 안내가 붙는 라운드의 사용자 메시지 수, 턴 내 요약이 놓친 끝 조건 복원, 발췌 예산 초과 시 복구를 확인한다. 모의 게이트의 요청과 저장 결과를 검사했으며 실모델 과제 완수율은 다시 측정하지 않았다.
+
+### 일반 턴에서 원래 요청과 최신 검증 근거 대조
+
+2026-12-14. [chat.ts](./chat.ts)의 일반 편집 턴에서 기존 검증 안내와 라운드 한도 정리 요청에 현재 사용자 요청의 확인 범위를 표시한다. 원문은 기존 메시지에 한 번만 두고, 직전 대화·도구 출력·하네스 안내를 목록의 출처로 사용하지 않는다. 별도 검토 요청이나 강제 재실행은 추가하지 않았다.
+
+- 원문의 마크다운 목록 시작 행이 2~8개면 행 번호와 본문을 함께 대조하도록 한다. 백틱 또는 물결표로 울타리를 친 코드 블록 안의 목록은 제외한다. 목록이 더 길면 전체 목록과 본문을 가리킨다. 그 외에는 요청 전체를 가리킨다. 행은 플러그인의 요청별 변환 전 메시지 기준이다.
+- edit·write·apply_patch 성공 뒤 셸의 exit=0은 대조를 시작하는 신호다. 동일 배치에서 셸 성공이 이어져도 안내를 유지한다. 다시 편집하거나 셸이 실패·거절·시간 초과되면 앞선 성공을 현재 근거로 쓰지 않도록 다음 요청에 알린다. 그 뒤 셸이 성공하면 다시 대조한다.
+- 도구 한도에서 정리할 때도 최신 상태를 반영한다. 읽기 전용 턴과 별도 도구 예산이 있는 상태 확인에는 적용하지 않는다. 기존 선택적 검증 계획과 단계별 안내 설정은 유지한다.
+
+[chat.test.ts](./chat.test.ts)에서 모의 게이트로 현재 요청 선택, 코드 예시 제외, 동일 배치 연속 성공, 재편집, 실패·미실행·시간 초과 후 재확인, 마지막 배치의 성공·편집·실패를 검사했다. 채팅 62건 통과. 실제 모델의 완수율 변화는 미측정이다.
+
+**해석 한계**. 행 번호는 요청을 찾는 단서다. 각 항목의 충족 여부는 모델이 판단한다. 셸 명령이 사용자가 지정한 테스트인지, 셸·외부 도구가 파일을 바꿨는지는 자동 판정하지 않는다. 정상 종료 코드만으로 검증 통과를 확정하지 않는다.
+
+### 편집 후 같은 파일의 호출 위치 보존
+
+2026-12-14. [session.ts](./session.ts)의 도구 실행기는 해당 턴에서 read의 전체 본문을 전달한 파일을 추적한다. 이전 읽기가 4,096바이트를 넘고 경로와 편집 직전 본문이 일치할 때 edit·write 성공 결과에 관련 위치를 덧붙인다. 편집 전 읽기를 다음 요청에서 생략하는 기존 정책은 유지한다. 새 파일 조회, 모델 호출, 권한 변경은 없다.
+
+[edit-context.ts](./edit-context.ts)는 편집 구간 주변 3줄 바깥에서 함수 선언과 같은 이름의 호출 후보를 찾는다. 이름을 바꾼 경우 이전 이름으로 남은 호출도 찾는다. 표시하는 줄 번호와 본문은 편집 직후 파일 기준이다. 발췌는 최대 10줄과 1,536바이트로 제한하고 기존 diff와 합쳐 64 KiB를 넘기면 발췌를 생략한다. 화면에는 기존 diff를 그대로 보낸다.
+
+범위 읽기, 이전 턴·다른 도구 실행기의 읽기, 외부 변경으로 본문이 달라진 경우는 제외한다. 성공한 편집 뒤 해당 읽기 기록을 소비하므로 다음 편집에 같은 발췌를 재사용하지 않는다. 정규식으로 def·function·fn·func 형태를 찾는다. 동일 이름의 다른 함수와 실제 호출을 완전히 구분하지 못하며 파일 간 참조, 화살표 함수, apply_patch는 지원 범위 밖이다. 발췌가 없는 경우에도 편집은 기존대로 수행한다.
+
+[단위 검사](./edit-context.test.ts)는 CRLF와 행 이동, 이름 변경, 주석 및 비슷한 이름, 다중 바이트 상한을 확인한다. [세션 검사](./session.test.ts)는 edit·write 이후 기존 큰 읽기 생략과 먼 호출 위치 전달, 범위 읽기·외부 변경·이전 턴 제외를 검사한다. 실모델 성공률 변화는 측정하지 않았다.
+
+## 도구 복구와 진행 안내 및 종료 검증
+
+2026-12-14, 기준 커밋 `65b6913`. 실모델 호출 없이 모의 게이트와 로컬 파일로 확인했다.
+
+- 편집 대상이 여러 곳이면 일치 수와 문맥을 늘리는 방법을 안내한다. 패치 불일치에는 실패한 본문을 복사하지 않는다. 같은 배치의 미실행 사유는 도구와 사유별로 한 번만 제시한다.
+- 탐색만 이어진 4개 라운드와 한 배치의 4개 읽기를 구분한다. 동일 결과의 교대 반복은 별도로 감지한다. 남은 라운드 안내는 8회와 1회에만, 시간 안내는 예산의 25% 이하에서 한 번만 붙인다.
+- [종료 점검](./verification.ts)은 쓰기 도구가 있는 일반 턴의 성공한 edit, write, apply_patch 뒤에 적용한다. 같은 명령과 인자 조합의 마지막 결과를 사용한다. 재편집 전 결과, 실패, 종료 코드 미확인을 구분해 검토 요청과 최종 답변에 표시한다. trace의 verification 이벤트에는 라운드와 집계만 기록한다. 실행이나 모델 호출을 추가하지 않는다.
+- [모의 회귀 검사](./chat.test.ts)에서 테스트 실패 뒤 git status 성공, 재편집, 동일 명령 재성공, 미실행, 다른 테스트 성공, 편집 없는 턴, 일반 명령만 실행한 턴을 확인했다.
+- 직접 호출한 일부 테스트 실행기만 인식한다. 테스트 호출이 없으면 집계는 모두 0이며 별도 경고는 없다. 셸 내부의 파일 변경, 래퍼 스크립트, 요구사항별 커버리지는 판정하지 않는다. 종료 코드 0은 명령이 정상 종료됐다는 뜻이다. 실제 과제 성공률과 요청 수 변화는 측정하지 않았다.
+
+전체 회귀 검사 `bun run test:next`에서 48개 파일의 1,041건이 통과했고 실패는 0건이다.
+
+## 다섯 가지 개선 후 평가기 수정 재측정
+
+2026-12-14. Next `0c03c23`, Bun 1.4.0, 바이너리 SHA-256 앞 16자리 `38dfe88e5d8427f7`. [기존 비교](#공개-반례와-평가기-수정-성공률)의 빌드와 자체 검사 절차를 따르고 새 출력 경로에서 `--clients next`로 실행했다. Docker 격리 오류와 시간 초과는 없었다. 10회 모두 `litellm-head/default`, thinking off 요청, 출력 상한 1,536토큰, 최대 32요청, 180초다. 기존 Next 및 OpenCode 수치는 이전 실행 기록이다. 공급자 별칭 뒤의 실제 가중치와 서버 부하는 동일하다고 확인할 수 없다.
+
+| 반례 | Next | 종합 | 소요 초 | 첫 수정 초 | 요청 | 입력 토큰 | 출력 토큰 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 없음 | 7e9c145 | 1/5 | 39.67 | 6.72 | 17 | 174151 | 3528 |
+| 없음 | 0c03c23 | 1/5 | 44.58 | 10.43 | 17 | 180207 | 3454 |
+| 공개 | 7e9c145 | 3/5 | 51.28 | 5.62 | 28 | 325316 | 4549 |
+| 공개 | 0c03c23 | 4/5 | 50.89 | 10.23 | 27 | 360171 | 4172 |
+
+시간·요청·토큰은 실패 포함 중앙값이다. 모든 요청에 사용량이 보고됐다. 기본 과제의 회차별 요청 수는 25, 17, 29, 15, 16이며 3회차만 통과했다. 공개 반례는 32, 22, 31, 27, 18이며 1회차만 실패했고 요청 한도에 도달했다. 입력 중앙값은 각각 3.5%, 10.7% 증가했다. 조건별 5회이고 변경을 함께 적용해 개별 개선 효과를 분리할 수 없다.
+
+실패 5건의 첫 독립 채점 오류는 모두 [case-2:count](../scripts/next-repeat-eval/parser_grade.py)였다. 9건 성공 뒤 4건을 실행하고 실패한 로그에서 passed_tests는 None을 돌려줬지만 evaluate_checkout의 test_count가 4와 달랐다. 기본 과제 실패 4회 모두 세션 내 자체 테스트는 통과했다. 다음 비교에서는 호출자가 실패 때도 반환해야 하는 값을 회귀 테스트가 직접 확인했는지 기록한다. 숨은 입력은 모델에 제공하지 않는다.
+
+## 대화창 선택 복사 병합 검증
+
+2026-12-14. `311e9e9`와 `a95b7db` 병합 후 렌더링 시 기록한 스크롤바 위치만 복사용 줄에서 비운다. 본문 `alpha│█omega`에서 `alpha│█`까지 선택하는 회귀 검사를 추가했다. `bun run test:next` 1,045건, 병합본으로 빌드한 CLI의 `next/e2e-tui.py` Linux PTY 검사 44건이 통과했다.
+
+## 첫 작업 요청 프로필과 노출 도구 대조
+
+2026-12-14. [비교 분석](./HARNESS-SELECTION.md#첫-작업-요청과-도구-선택의-분기점)과 [실행별 수치](./harness-profile-20261214.csv). TUI 브랜치 병합 전과 같은 CLI를 고정했다. Next `0c03c23`와 OpenCode의 SHA-256 접두부는 각각 `38dfe88e5d8427f7`, `0b4d2d56cc1b2b09`다. 기본 과제만 사용했다. [기존 재현 절차](#공개-반례와-평가기-수정-성공률)와 같은 평가 이미지와 모델 설정을 사용한다.
+
+- [계측 코드](../scripts/next-repeat-eval/request-profile.ts)는 합성 파서 평가의 Next와 OpenCode에서 `CROAK_EVAL_PROFILE=1`일 때만 동작한다. 헤더와 원문은 프로필에 넣지 않는다. JSON 직렬화의 SHA-256 앞 16자리는 동일성 비교용이다. 의미가 같은 JSON도 키 순서가 다르면 해시가 달라질 수 있다.
+- 첫 도구 포함 요청에서 사용자 본문, 시스템 본문 배열, 도구 정의 배열, messages와 tools를 제외한 나머지 옵션의 해시를 각각 기록했다. 첫 도구 행동과 편집 시도는 후속 요청의 직전 assistant 호출에서 읽었다. 호출이 성공했다는 뜻은 아니다. 첫 비교의 other는 초기 계측기 이름 목록 밖의 도구이며 별도 허가 거부 기록으로 대조했다. 두 번째 묶음부터 repo_overview, lsp, ListAgents, SendMessage 이름을 구분했다.
+- `CROAK_EVAL_FILTER_TOOLS=1`은 Next 파서 평가에서 전송할 도구 정의만 기존 허가 목록과 교차한다. 실제 실행 허가 검사와 독립 채점은 바꾸지 않는다. 제품 기본 동작에는 적용하지 않았다.
+- 프로필 테스트 3건과 `python3 -B scripts/next-repeat-eval/parser-self.py` 자체 검사가 통과했다. 아래 순서대로 실행한다. live-cli의 종료 코드 1은 채점 실패일 수도 있으므로 보고서의 생성과 완전성을 확인한다.
+
+```bash
+export CROAK_EVAL_PROFILE=1 CROAK_EVAL_THINKING=off CROAK_EVAL_COUNTEREXAMPLE=0
+export CROAK_EVAL_INDEPENDENT_REVIEW=0 CROAKCODE_PHASE_HINTS=0 CROAKCODE_REQUIREMENT_REVIEW=0
+export CROAK_EVAL_REQUEST_LIMIT=32 CROAK_EVAL_MAX_TOKENS=1536 CROAKCODE_TURN_BUDGET_MS=0
+for client in opencode next next opencode; do
+  CROAK_EVAL_FILTER_TOOLS=0 bun scripts/next-repeat-eval/live-cli.ts "$client" /tmp/croak-next-eval --parser
+done
+for flag in 0 1 1 0; do
+  CROAK_EVAL_FILTER_TOOLS="$flag" bun scripts/next-repeat-eval/live-cli.ts next /tmp/croak-next-eval --parser
+done
+```
+
+## 고정 요청의 첫 행동 재현
+
+2026-12-14. Next `0c03c23` 바이너리 SHA-256 앞 16자리 `38dfe88e5d8427f7`. [이전 평가](#첫-작업-요청-프로필과-노출-도구-대조)의 이미지, 공급자 설정과 기본 과제, thinking off, temperature 0, 1,536토큰 상한을 유지했다. 다음 명령은 해당 환경에서 사용한다.
+
+```bash
+CROAK_EVAL_FIRST_ACTION=1 CROAK_EVAL_FILTER_TOOLS=0 CROAK_EVAL_THINKING=off \
+  bun scripts/next-repeat-eval/live-cli.ts next /tmp/croak-next-eval --parser
+bun test ./scripts/next-repeat-eval/first-action.test.ts ./scripts/next-repeat-eval/request-profile.test.ts
+```
+
+[실행기](../scripts/next-repeat-eval/live-cli.ts)는 격리 CLI의 첫 작업 요청을 메모리에 보관하고 모의 응답으로 CLI를 종료한다. 도구 없는 후속 요청은 비교에서 제외한다. [네 조건](../scripts/next-repeat-eval/first-action.ts)을 0132, 1203, 2310, 3021 순서로 전송해 각 조건이 각 위치에 한 번씩 오도록 했다. 실제 모델 응답은 CLI에 돌려주지 않는다.
+
+[16행 원표](./first-action-20261214.jsonl)의 requestHash는 공급자에 전송하는 JSON 본문, responseHash는 응답 본문 문자열과 인덱스 순으로 합친 함수 이름·인자에 대한 SHA-256 앞 16자리다. 응답 ID, 시각, 별도 추론 필드는 제외한다. 각 조건에서 두 해시가 각각 하나였고 전부 tool_calls로 끝났다. 계측 검사 5건이 통과했다. 제품 동작은 바꾸지 않았다.
+
+## 셸 실패 출력과 네 번째 요청
+
+2026-12-14. 이전 [첫 행동 실험](#고정-요청의-첫-행동-재현)과 동일한 Next 바이너리와 모델 별칭, 출력 상한, temperature 및 thinking 설정을 사용했다. [출력 표본 검사](../scripts/next-repeat-eval/shell-sample.py)는 매번 새 임시 프로젝트를 만들고 수정 전의 제공 테스트를 실행한다. 아래 명령으로 확인한 10회 모두 3건 중 2건이 실패했고 0.000s로 표시됐다. 각 실행에서 임시 디렉터리명 두 곳만 TMP로 바꾼 문자열의 SHA-256 앞 16자리는 모두 `2919d4e49eede40a`였다.
+
+```bash
+docker run --rm --network none --read-only --user node \
+  --tmpfs /tmp:rw,nosuid,nodev,size=128m --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/scripts/next-repeat-eval:/eval:ro" -w /eval node:22-bookworm python3 -B shell-sample.py
+CROAK_EVAL_SHELL_HISTORY=1 CROAK_EVAL_FIRST_ACTION=0 CROAK_EVAL_FILTER_TOOLS=0 \
+  CROAK_EVAL_THINKING=off bun scripts/next-repeat-eval/live-cli.ts next /tmp/croak-next-eval --parser
+bun test ./scripts/next-repeat-eval/{first-action,shell-history,request-profile}.test.ts
+```
+
+[실행기](../scripts/next-repeat-eval/live-cli.ts)는 초기 세 번의 모델 호출 동안 실제 격리 환경에서 허가한 탐색과 실패 재현을 진행한다. 쓰기 시도나 예상 밖 도구 순서가 나오면 비교를 중단한다. 네 번째 요청을 메모리에 잡고 모의 답변으로 CLI를 종료한다. [조건 생성기](../scripts/next-repeat-eval/shell-history.ts)는 실패한 셸 결과에서 두 traceback의 임시 경로와 실행 시간만 교체한다. 다른 메시지, 도구 정의와 모델 설정은 그대로 둔다. 경로 A는 `/tmp/tmpalfaabcd`, B는 `/tmp/tmpbetaabcd`다. 0.001s는 가상 조건이다. 두 경로 모두 실험용 대체값이다.
+
+한 번 수집한 이력에 네 조건을 0132, 1203, 2310, 3021 순서로 적용한다. 요청 4~19는 모두 동일 시점의 응답이며 앞선 응답을 다음 요청에 누적하지 않는다. 새 실행에서 초기 세 응답이나 호출 ID 등이 바뀌면 이력도 달라질 수 있으므로 조건 간 차이는 같은 실행 안에서 비교한다. 실제 수정, 테스트 재실행, 최종 성공 판정은 수행하지 않는다. 계측 테스트 8건과 평가기 자체 검사 통과.
+
+## 로컬 개발 빌드 배포
+
+2026-12-14. `git archive ad8b2d3eb2fe next`에서 꺼낸 소스 사본의 버전만 기존 WSL 개발판 규칙에 맞춰 `0.7.19-dev.ad8b2d3eb2fe`로 바꾸고 Bun으로 Linux x64 단일 파일을 빌드했다. 저장소의 릴리스 버전은 그대로 유지했다. 이 파일로 Linux PTY E2E 44개를 통과했다. 기존 `~/.local/bin/croakcode` 실행 스크립트와 인증 설정을 유지하고 `~/.local/share/croakcode/croakcode`를 같은 디렉터리의 임시 파일로 원자적으로 교체했다.
+
+- 설치본 SHA-256 `b33705afe57eb18811679d696ca999f2f28fda7e865dcc58d50f01f301491f68`. 실제 `croakcode --version`과 `croakcode --help`를 확인했다. 새 빌드에서 실제 게이트 추론은 별도 검증하지 않았다.
+- 이전 버전 `0.7.19-dev.6e9818a600f1`은 같은 디렉터리의 `croakcode.bak-wsl-20261214-135140`에 보관했다. 별도 명령 `croakcode-next`는 변경하지 않았다.
+
+## 작업 경로 비교 재현
+
+2026-12-14. [기존 Next 평가](#첫-작업-요청-프로필과-노출-도구-대조)의 이미지와 사내 모델 환경에서 `python3 -B scripts/next-repeat-eval/path-compare.py /tmp/croak-0c03c23-eval <새-결과-디렉터리>` 실행 후 `python3 -B scripts/next-repeat-eval/path-summary.py <결과-디렉터리>`로 [집계](./path-comparison-20261214.csv)했다. 매번 새 컨테이너를 만들고 고정 조건의 프로젝트는 /tmp/tmpalfaabcd/next-1/project, 홈과 인증 파일은 계속 임시 위치에 두었다. 첫 셸 원본과 임시 경로 치환 후 해시를 비교했다. 도구 순서는 후속 요청에서 확인한 제안 묶음이다. 요청별 사용량 누락이나 격리 오류가 없었다. 계측 테스트 9건, 파서 자체 검사 통과. 실험은 로컬 설치판과 독립된 기존 바이너리로 수행했다.
+
+## 드래그 중 스크롤과 범위 복사
+
+2026-12-14. [마우스 처리](./tui.ts)에서 드래그를 시작한 시점의 대화 줄을 보관한다. 버튼을 누른 채 휠로 3줄씩 이동하거나, 대화 영역 위·아래 끝에서 80ms마다 1줄씩 스크롤할 수 있다. 입력창과 사이드바는 대화 선택 범위에서 제외한다. 리사이즈하면 진행 중인 드래그를 취소한다.
+
+- [단위 검사](./tui.test.ts)에서 양방향 이동과 정지, 여러 화면을 넘는 복사, 새 응답이 들어오는 상황, 버튼 해제 및 리사이즈를 확인했다. Next 1,049건 통과.
+- [Linux PTY 검사](./e2e-tui.py)에서 90개 파일을 나열한 대화 화면으로 SGR 마우스 입력을 보내 위쪽 경계 연속 이동, 누른 채 휠 3줄 이동, OSC 52 복사 데이터에서 20줄 이상 연속 번호를 확인했다. 47건 통과. 실제 Windows Terminal의 마우스 이벤트 전달과 OS 클립보드 사용은 별도 확인이 필요하다.
+
+WSL의 `croakcode`를 `0.7.19-dev.aff612b4881c`로 갱신했다. 설치용 빌드도 PTY 47건 통과 후 교체했고 SHA-256 `4dd8680c46e19f3eaca7a5af98048091d2961d0fcb55b5d0424e7157cbd46c78`, 버전과 도움말을 확인했다. 직전 설치본은 `~/.local/share/croakcode/croakcode.bak-wsl-20261214-135911`에 백업했다.
+
+## 스크롤 후 선택 강조
+
+2026-12-14. [단위 검사](./tui.test.ts)에서 선택한 줄이 휠 이동 후에도 같은 번호인지 확인한다. 화면에서 사라진 동안 다른 줄은 강조되지 않으며 돌아왔을 때 원래 번호가 강조된다. 역방향으로 여러 화면을 선택한 뒤 중간 범위를 다시 표시하는 경우도 검사한다. 수정 전 두 경우 모두 실패했고 수정 후 통과했다. [PTY 검사](./e2e-tui.py)에서는 휠로 이동한 직후 그려진 파일명과 복사한 파일명 목록이 정확히 일치하는지 확인한다. 본문 폭이 바뀌거나 로그 앞부분이 보관 한도로 삭제될 때는 강조를 해제한다.
+
+WSL에 `0.7.19-dev.d69edc9d64b7`을 설치했다. 첫 전체 실행에서 MCP 4건이 실패했고 PTY와 분리한 재실행에서는 1,050건이 통과했다. 최초 실패 원인은 확인하지 못했다. 설치용 빌드에서 PTY 48건 통과 후 교체했다. `croakcode --version`, 도움말, SHA-256 `6310b8aa351a16ee937b0d0db2ba28f8e977f845913d9b0ae4613ebf0e1a3f35`를 확인했다. 이전 설치본은 `~/.local/share/croakcode/croakcode.bak-wsl-20261214-140629`로 보관했다.
+
+## 표 헤더 구분선과 마우스 좌표
+
+2026-12-14. [TUI 검사](./tui.test.ts)에서 AI 답변 표의 구분선이 40열에서 42칸이 되는 문제를 색상 사용·미사용 양쪽에서 재현했다. 수정 후에는 들여쓰기와 스크롤바를 포함한 행이 40칸이다. 스크롤바가 없는 경우도 검사한다. 표 아래 첫 셀 한글의 두 번째 칸에서 드래그해도 강조와 복사 결과가 일치하고 버튼을 놓은 뒤의 행 번호가 유지된다.
+
+Next 전체 1,053건과 설치용 빌드의 Linux PTY 48건이 통과했다. WSL `croakcode`를 `0.7.19-dev.616ac181574c`로 갱신하고 버전, 도움말, SHA-256 `f4b421e58cbe1d9bff692aca9a963a27bf7b1a07a449bae0cb83a9a00aa618b7`를 확인했다. 직전 설치본은 `~/.local/share/croakcode/croakcode.bak-wsl-20261214-141354`로 보관했다.
+
+## 고정 경로명과 두 번째 응답의 대조
+
+2026-12-14. [이전 작업 경로 실험](#작업-경로-비교-재현)과 같은 평가 이미지 및 사내 공급자 설정을 사용했다. Next CLI `0c03c23`의 SHA-256 앞 16자리는 `38dfe88e5d8427f7`이었다. `litellm-head/default`, temperature 0, thinking off 요청, 1,536토큰, 32요청, 180초로 설정했다. 프로젝트는 `/tmp/<이름>/next-1/project`이고 이름은 A tmpalfaabcd, B tmpbetaabcd, C tmpzetaabcd다. `CROAK_EVAL_FIXED_PATH=1`은 기존대로 A를 가리킨다.
+
+```bash
+E=scripts/next-repeat-eval
+B=/tmp/croak-0c03c23-eval
+D=$(mktemp -d)/trials
+python3 -B "$E/path-compare.py" "$B" "$D" --names
+python3 -B "$E/path-summary.py" "$D" --names > "$D/summary.csv"
+CROAK_EVAL_SHELL_HISTORY=second CROAK_EVAL_THINKING=off CROAKCODE_TURN_BUDGET_MS=0 \
+  bun "$E/live-cli.ts" next "$B" --parser > "$D/second.jsonl"
+```
+
+[전체 실행](./path-names-20261214.csv)의 초기 메시지, 도구 정의, 옵션 해시와 모델 별칭은 모두 동일했다. 사용량 누락이나 격리 오류는 없었다. 수정 전 테스트의 출력에서 임시 경로를 TMP로 바꾸고 시간 표기만 바꾼 후보를 JSON 문자열로 직렬화해 SHA-256 앞 16자리를 대조했다. 0.000s는 `df3207e0ebdc6ecf`, 0.001s는 `f207484d31a6eed0`와 일치했다. 전체 실행 순으로 0, 1, 1, 0, 0, 0ms에 해당한다. 실제 모델 응답 지연과 구분한다.
+
+[별도 재생](./second-action-20261214.jsonl) 조건 0~2는 A·B·C에서 0.000s, 3~5는 같은 순서로 0.001s를 표시한다. 첫 요청 한 번을 실행한 뒤 042315513240 순서로 재생했다. 두 번째 응답의 도구는 실행하지 않았다. 각 조건의 반복 해시와 [전체 실행과의 일치](./HARNESS-SELECTION.md#고정-경로-세-개와-실패-재현-직후의-행동)를 확인했다. 계측 테스트 10건, parser-self.py 통과. 이전 10회 데이터를 다시 집계해 CSV가 바이트 단위로 같은 것도 확인했다.
+
+## 첫 실패 이후의 개입
+
+[직전 실험](#고정-경로명과-두-번째-응답의-대조)의 이미지, 공급자, E와 B 및 요청 설정을 유지했다. 평가 프록시의 `shell-history.ts`가 첫 실패 이후 요청마다 최초 실패 기록을 정리하거나 기존 사용자 메시지에 읽기 지시를 덧붙인다. 실제 제품 동작은 그대로다.
+
+```bash
+D=$(mktemp -d)
+for mode in interventions mirror; do
+  python3 -B "$E/path-compare.py" "$B" "$D/$mode" "--$mode" &&
+  python3 -B "$E/path-summary.py" "$D/$mode" "--$mode" > "$D/$mode.csv"
+done
+```
+
+[집계](./HARNESS-SELECTION.md#실패-로그-정리와-읽기-안내). 첫 블록의 조건별 경로 편중을 두 번째 블록에서 반대로 배정했다. 시간대 효과는 남는다. 초기 이력 해시는 16회 모두 6089c0bf5878cc7e, 정리한 첫 실패 로그는 8회 모두 c0e9e1eee38f2e91이었다. 두 개입을 합친 4회 모두 profiles[3:25]에서 glob+grep/읽기 인자와 결과가 11주기 동일했다. 결과 해시는 각각 7737779c6276140c, cb6ba6de16c2c2ac, 49c9a4e222363023이다. 계측 테스트 11건과 parser-self.py 통과. 기존 경로명 CSV 재집계도 일치했다.
+
+## 복합 조회 11주기 재생
+
+[첫 블록](./interventions-20261214.csv)과 [경로 교환 블록](./mirror-20261214.csv)의 both 네 건에서 처음 24개 배치가 모두 repo_overview+shell, read 세 건, 이후 glob+grep과 read 교대 11주기였다. [chat.test.ts](./chat.test.ts)의 복합 조회 테스트는 같은 도구 순서에 합성 인자와 고정 결과, 실패한 최초 셸, 편집 가능 도구 목록과 32라운드를 사용한다. 실제 모델을 호출하지 않고 마지막에 종료 응답을 공급했다.
+
+도구 결과 38개, 일반 탐색 안내는 요청 6에 한 번, 반복 탐색 안내는 0회였다. 첫 배치에 셸이 있어 탐색 연속 횟수는 두 번째 배치부터 누적된다. 단계 안내를 끈 조건에서 편집 전 셸 실패가 진단 단계로 전환시키지 않는다. [네 하네스 비교](./HARNESS-SELECTION.md#네-하네스의-반복-판단과-실제-평가-경로). 2026-12-14 저장소 루트에서 `bun test ./next/chat.test.ts` 70건, 단언 343개 통과. 과거 요청 전문이나 타 제품의 실제 반응은 재현하지 않았다. 2026-12-21 변경으로 셸·웹 조회도 탐색 라운드에 포함되어 같은 재생의 탐색 안내는 요청 5에 나간다([아래](#분석질문-턴의-조사-진행-안내)).
+
+## 전체 경로를 맞춘 교차 실행
+
+2026-12-14 · [집계](./HARNESS-SELECTION.md#같은-하네스-재실행과-하네스-교체). [기존 공급자와 이미지 설정](#압축-후-사용자-요청-보존) 바로 위의 환경 변수 3개를 사용했다. Next 4ebd7c5 빌드와 설치 OpenCode의 SHA-256 앞 16자는 364f871eed3d083f와 0b4d2d56cc1b2b09였다. 이전 0c03c23 바이너리와 합산하지 않는다.
+
+```bash
+E=scripts/next-repeat-eval
+D=$(mktemp -d)
+bun build --compile next/cli.ts --outfile "$D/next"
+python3 -B "$E/path-compare.py" "$D/next" "$D/trials" --paired
+python3 -B "$E/path-summary.py" "$D/trials" --paired > "$D/paired.csv"
+```
+
+두 클라이언트에 /tmp/{tmpalfaabcd,tmpbetaabcd}/next-1/project 경로를 사용했다. litellm-head/default, thinking off 요청, 출력 1,536토큰, 모델 요청 32회, 180초, 매회 새 격리 환경. 재실행 짝은 1–8, 2–7, 3–6, 4–5이고 교체 짝은 1–2, 3–4, 5–6, 7–8이다. 도구 순서는 후속 요청 이력에서 복원한 제안이며 실행 성공을 뜻하지 않는다. 프로필 수와 사용량 보고가 모두 요청 수와 일치했다. 시간 초과와 격리 오류는 없었다. DSH와 Codex는 이 표본에 포함하지 않았다. parser-self.py 및 chat, shell-history, first-action, request-profile 테스트 81건 통과.
+
+## 작업 완수 평가 v1
+
+2026-12-15 · [판정 규칙과 재현](./BENCHMARK.md) · [36건](./benchmark-v1/scores.csv). 4ebd7c5의 Next CLI와 설치 OpenCode를 Docker의 네트워크 차단 작업 공간에서 비교했다. 작업물은 별도 오프라인 컨테이너에서 실행했고 과제별 답변과 검사 코드를 모델 입력에 추가하지 않았다. 실행기와 이미지, 두 바이너리 해시는 [매니페스트](./benchmark-v1/manifest.json)에 보관했다.
+
+정식 실행 전 18건은 JSON 형식 구분과 체인 위임 검사 보완 이전 자료여서 제외했다. 정식 자료의 평가기 파일 해시를 다시 확인하고 로컬 개별 보고서에서 CSV를 재생성해 바이트 단위 일치를 확인했다. Python workload_test.py 6건, compare_test.py 2건, judge-self.py, parser-self.py, results-self.py 및 Bun chat·shell-history·first-action·request-profile·independent-review 83건을 통과했다. 누락·중복·다른 경로 거부와 가상 회귀 검출을 확인했다. 제품의 기능 등급은 유지한다.
+
+## TUI 회귀 발췌 평가
+
+2026-12-15 · [대조 조건과 결과](./BENCHMARK.md#실제-회귀-사례-01--답변-표-구분선과-한글-선택). 격리한 독립 검사에서 9aac9c9는 공개·비공개 모두 실패하고 616ac18은 모두 통과했다. [기본 매니페스트](./regression-display/default/manifest.json)와 [조회 허용 매니페스트](./regression-display/overview/manifest.json)의 Next는 4ebd7c5 빌드다. litellm-head/default, 추론 off 요청, 모델 요청 32회, 응답당 1,536토큰, 경로 A에서 16회 통과했다. 한 증상의 부분 재현이다. 제품 동작과 동등성 등급은 유지한다.
+
+## 실제 모듈 탐색과 회귀 테스트 작성
+
+2026-12-15 · [실험 조건과 판정](./BENCHMARK.md#모델-교체와-실제-모듈-탐색). 4ebd7c5 Next와 설치 OpenCode에서 사용자 보고 1214로 발췌 재실행 8회와 모듈 탐색 4회를 진행했다. [발췌 기록](./regression-1214/display/steps.csv)과 [탐색 기록](./regression-1214/repository/steps.csv)을 분리했다. 격리 대조에서 기존 소스와 기존 테스트 조합은 독립 검사 실패, 수정 소스만 적용하면 회귀 테스트 누락으로 실패, 소스와 테스트를 모두 수정하면 통과했다. 제품 코드는 유지했다.
+
+## 대형 파일 탐색 계측
+
+2026-12-15 · 4ebd7c5 Next, 실제 모듈 과제 4회. [관찰 결과와 한계](./BENCHMARK.md#next의-첫-편집-전-탐색-범위). [실행기](../scripts/next-regression/explore.py)가 임시 평가기에만 관찰기를 붙인다. range-profile.test.ts 2건과 range_test.py 1건에서 응답 순서, 검색 오류, 파일 구간과 중복 집계, 편집 경계를 검증했다. 제품 코드는 유지했다.
+
+## 증상별 안내 교차 실행
+
+2026-12-15 · 4ebd7c5 Next와 OpenCode에 같은 실제 모듈 과제와 rg를 제공했다. [교차 비교와 외부 관찰](./BENCHMARK.md#증상별-수정-안내와-비교군의-실행-가능성). 각 하네스의 사용자 본문 조건별 해시, 시스템·도구 해시, 별칭과 실행 순서를 확인했다. 8건 모두 독립 검사 실패다. DSH 한도 종료와 Codex HTTP 404는 별도 기록했다. 제품 동작은 유지한다.
+
+## 출력 잘림 판정과 제한된 재시도
+
+2026-12-15 · [chat.ts](./chat.ts)의 chatTurn은 도구 호출 없이 length로 끝난 부분 답변을 보존하고 미완료를 명시한다. 일반 종료 상태는 error, 라운드 한도 종료는 기존 tool_round_limit을 유지한다. 도구가 제공된 일반 턴에서 잘린 본문에 DSML calls와 invoke 시작이 연이어 있으면 턴당 한 번만 정식 도구 형식을 재요청한다. 본문 인자를 재전송하거나 실행하지 않는다. stop으로 끝나는 예시는 그대로 남긴다. [테스트](./chat.test.ts)에서 재요청 성공·반복 잘림·일반 부분 답변·예시·도구 없는 요청을 포함해 75건 통과했다. [실제 과제 재측정](./BENCHMARK.md#작업-응답-잘림과-종료-판정)은 수정 전후 0/3씩이다.
+
+초기 전체 검사는 소켓 권한 제한과 MCP·탭 제목 검사 실패가 있었다. 소켓이 가능한 환경에서 전용 임시 경로와 TERM=xterm-256color를 지정해 bun run test:next를 다시 실행한 결과 48개 파일 1,059건 통과, 실패 0건이다.
+
+## 응답 한도별 실측
+
+2026-12-15 · [1,536·4,096 교차 8회](./BENCHMARK.md#응답당-출력-한도-교차-비교). 수정된 Next와 OpenCode에서 동일 과제 각각 4회, 요청 256건의 한도·온도·추론 요청과 첫 작업 입력 해시를 확인했다. 독립 검사 통과와 작업 응답 잘림 모두 0회다. 제품 설정은 유지했다.
+
+## 대화창 진행 표시 로컬 배포
+
+2026-12-16 · 작업 트리를 포함한 0.7.19-dev.0f502542520e.progress1 빌드로 교체했다. 전체 테스트 50개 파일 1,071건과 터미널 E2E 48건이 통과했다. 5분간 새 데이터가 없는 상황은 모의 시간으로 검증했다. 실제 장시간 요청의 지연 원인은 확인되지 않았다.
+
+WSL에서 기존 실행 파일을 ~/.local/share/croakcode/croakcode.bak-wsl-20261216-130136에 보관했다. 교체 후 croakcode --version과 설치 파일의 SHA-256이 검증한 빌드와 일치했다. 실행 중인 프로세스에는 다음 시작부터 적용된다.
+
+### 당일 426 장애와 재배포
+
+최초 설치본의 추가 접미사 .progress1은 게이트웨이의 개발 버전 형식인 X.Y.Z-dev.<소문자 16진수>를 위반했다. 최소 0.6.15로 gateway/auth/client_version.py의 check를 실행해 최초 설치본 426, 수정본 200을 재현했다. 진행 표시 코드를 유지한 0.7.19-dev.0f502542520e로 교체하고 빈 임시 디렉터리에서 설치된 croakcode run으로 실제 채팅 응답 OK와 종료 코드 0을 확인했다. 이후 로컬 배포 시 바이너리의 --version 출력에 게이트웨이 판정 검사를 적용하고 설치 후 채팅까지 확인한다.
+
+## 분석·질문 턴의 조사 진행 안내
+
+2026-12-21 · [`session.ts`](./session.ts)의 일반 턴 지침에 "질문이나 분석만 요청받았으면 변경하지 말고, 판단에 필요한 근거만 확인한 뒤 확인한 사실과 확인하지 못한 점을 구분해 답한다"를 추가했다. [`chat.ts`](./chat.ts)의 탐색 라운드 계산은 `DISCOVERY_TOOLS`만 세던 것을 `EXPLORATION_TOOLS`(`read`, `glob`, `grep`, `repo_overview`, `lsp`, `shell`, `webfetch`, `websearch`)로 넓혔다. 편집 도구가 노출된 일반 턴에서 편집 없이 이 도구들만 4라운드 연속이면 기존 `[croakcode 탐색 안내]`를, 8라운드 연속이면 `[croakcode 조사 정리 안내]`를 다음 모델 요청에 한 번씩 붙인다. 셸 도구 설명에는 글롭(*) 미확장과 파일 찾기에 glob 도구를 쓰라는 안내를 추가했다.
+
+[chat.test.ts](./chat.test.ts)의 복합 조회 재생은 셸이 포함된 첫 배치부터 세어 탐색 안내가 요청 5에 나가고, 셸 호출만 다른 인자로 10라운드 이어지는 새 테스트에서 탐색 안내 요청 5·조사 정리 안내 요청 9를 확인했다. [session.test.ts](./session.test.ts)는 시스템 프롬프트의 질문·분석 턴 지침과 셸 도구 설명을 확인한다. `bun run test:next` 1075 pass / 0 fail(48파일), `bun run build:next` 통과. 실제 모델의 분석 요청에서 답변 도달률과 라운드 감소는 이 항목 작성 시점까지 미측정이었다.
+
+## 같은 프롬프트의 조사 진행 비교
+
+2026-12-21 · `연구결과 확인해`를 같은 작업 폴더에서 각 하네스에 넣었다. CroakCode Next는 설치본 `0.7.19-dev.e397e02d21be`로 세션 `ses_16d8a357-70cb-4770-822c-ecf3aabfcf05`(PID 243625)를 실행했다. 65개 도구 배치, 111회 호출(셸 82, read 15, grep 12, glob 1, repo_overview 1), 31분 43초 뒤 2,985자 답변으로 끝났다. 출력 128,498토큰 중 추론이 113,855토큰(88.6%), 최대 입력 138,491토큰이다. 요청 5의 `[croakcode 탐색 안내]`와 요청 9의 `[croakcode 조사 정리 안내]`는 실제 배치 재생으로 발송을 확인했지만 모델이 무시하고 65배치까지 진행했다.
+
+비교군은 5분 상한으로 실행했다. OpenCode 0.0.0-dev-202611060546은 300초에 135스텝·141도구 호출(셸 139, read 2)을 하고도 답변 없이 타임아웃됐다. Pi 0.80.3은 124초·21도구 호출 뒤 1,912자 답변, DSH 0.2.2-rc.5(`croak-dsh-eval:ready` 컨테이너)는 83초·26도구 호출 뒤 2,088자 답변을 냈다. DSH는 답변 중 `HARNESS-DEV-BLOG.md`의 DSH 6/6→5/6 표기 1줄을 수정했고, 비교 실행 뒤 원복했다.
+
+모델 조건은 완전히 같지 않다. CroakCode는 게이트 별칭 `croak`(8443, 추론 토큰 발생)을, OpenCode·DSH·Pi는 로컬 LiteLLM `default`(172.16.0.201:4000, OpenCode 추론 0 보고)를 썼다. 표본 1건이고 추론 설정 차이가 있으므로 하네스 우열로 일반화하지 않는다. 소프트 안내만으로는 이 모델의 조사 턴이 빨리 끝나지 않는다는 관찰이다.
+
+후속 대조로 같은 설치본·프롬프트·작업 폴더·orchestrator 역할에서 추론 수준만 바꿨다. `croakcode run --variant low`는 49초·도구 호출 11회·최종 3,596자(출력 2,805토큰 중 추론 804, 최대 입력 42,641), `--variant none`은 41초·도구 호출 20회·최종 1,996자(추론 0, 최대 입력 48,002)였다. 변형 미지정 세션 243625는 31분 43초·호출 111회·추론 113,855토큰·최대 입력 138,491이었다. 비교군의 추론 보고는 OpenCode·Pi 0, DSH는 사용량에 추론 항목이 없었다. 따라서 앞선 큰 격차에는 기본 추론 설정의 영향이 컸고, low/none에서는 CroakCode가 Pi 124초·DSH 83초보다 빨랐다. 표본 1건이며 답변 품질의 독립 평가는 하지 않았다.
+
+반대로 비교군의 추론을 high로 맞춰 같은 프롬프트·작업 폴더에서 300초 상한으로 실행했다. 세 하네스 모두 같은 로컬 LiteLLM `default`에 `chat_template_kwargs: {enable_thinking: true, reasoning_effort: high}`를 보내도록 설정했고, 요청 본문에서 전송을 확인했다. OpenCode는 300초 타임아웃(27스텝·도구 호출 62회·추론 19,458토큰·답변 0), Pi는 138초(12턴·도구 호출 17회·추론 2,668토큰·답변 1,749자), DSH는 300초 타임아웃(도구 호출 45회·사고 이벤트 23개·답변 0)이었다. CroakCode 기본은 31분 43초·호출 111회·추론 113,855토큰·답변 2,985자였다. Pi는 같은 high 요청에서도 추론과 도구 호출을 훨씬 적게 썼다. OpenCode가 실행 중 작업 폴더에 만든 `--help/` 디렉터리는 원복했다. 표본 각 1건이다.
+
+2026-12-21 · [`models.ts`](./models.ts)에 `DEFAULT_REASONING_LEVEL = "low"`와 `defaultReasoningLevel()`을 추가했다. 모델이 `low`를 지원하면 기본 low, 지원하지 않으면 게이트 기본값, 모델 정보가 없으면 low다. [`session.ts`](./session.ts)는 명시적 `--variant`·저장된 선택이 없으면 low로 시작하고 `/model`·`/variant`·상태 표시의 기본값도 low를 보여준다. `/variant default`는 제품 기본값(low)으로 돌아가며 모델이 low를 지원하지 않으면 게이트 기본값으로 떨어진다. [`cli.ts`](./cli.ts) 도움말에 기본 low를 적었다. [models.test.ts](./models.test.ts)에 기본 수준 선택, [session.test.ts](./session.test.ts)에 기본 요청 `reasoning_effort: low`와 `/variant default` 회귀를 추가했다. `bun run test:next` 1077 pass / 0 fail(48파일), `bun run build:next`, TUI E2E 통과. 설치본 `0.7.19-dev.4020bbd22c38`(직전 `0.7.19-dev.e397e02d21be`는 `croakcode.backup-default-low.20261221-100707`, SHA-256 `fe4de93d5f23f2679d8ab198736d85540c1ac830f616da4723d51745f69283ae`)로 같은 프롬프트를 variant 없이 실행해 55초·도구 호출 20회·추론 268토큰·2,459자 답변을 확인했다.
+
+같은 비교군 high 조건을 300초 제한 없이 다시 실행했다. OpenCode는 337초(5분 37초)·38스텝·도구 호출 50회·추론 10,913토큰·2,588자 답변, DSH는 1,056초(17분 36초)·도구 호출 118회·사고 이벤트 87개·3,573자 답변으로 끝났다. Pi는 138초·17호출·추론 2,668토큰·1,749자, CroakCode 기본은 31분 43초·111호출·추론 113,855토큰·2,985자였다. 제한 없이는 셋 다 답하지만 high에서도 Pi가 가장 빠르고 CroakCode 기본이 가장 느리다. 두 실행은 작업 폴더를 바꾸지 않았다.
+
+medium 수준은 게이트 모델 `croak`에 없어(`none|low|high`) 비교군만 실행했다. Pi는 180.8초·12턴·도구 호출 20회·추론 4,772토큰·2,085자, DSH는 117.7초·10스텝·도구 호출 20회·사고 10회·출력 8,642토큰·2,124자, OpenCode는 753.4초·88스텝·도구 호출 123회·추론 39,930토큰·누적 프롬프트 13.4M·최대 문맥 236.7k·3,737자 답변이었다. high 대비 Pi 138→181초, OpenCode 337→753초, DSH 1,056→118초로 단조롭지 않았고, 스텝 수와 문맥 크기가 시간을 좌우했다. 작업 폴더 변경은 없었다.
+
+같은 low끼리 다시 비교했다. CroakCode low는 이전 빌드 `--variant low` 49초·8배치·11호출·추론 1,451·누적 0.21M·최대 42.6k·3,596자, 현재 설치본 기본 low 55초·8배치·20호출·추론 2,565·누적 0.19M·최대 50.1k·2,459자였다. Pi low 62.5초·10턴·16호출·추론 2,622·누적 0.23M·최대 53.2k·1,876자, OpenCode low 98.8초·17스텝·16호출·추론 4,219·누적 0.69M·최대 63.4k·2,536자, DSH low 107.1초·15스텝·21호출·사고 15회·출력 7,965·누적 1.05M·최대 110.9k·2,257자였다. 이번 표본에서는 CroakCode가 가장 빠르고 Pi가 근접했으며 OpenCode·DSH가 약 2배였다. 다만 추가 CroakCode low 실행은 9분 10초(549.6초)·39배치·79호출·추론 35,889·최대 입력 106k에서 답하지 않아 중단했고, low도 표본 변동이 크다. 작업 폴더 변경은 없었다.
+
+2026-12-21 · 편집 없는 탐색 라운드가 12회를 넘으면 도구를 끄고 정리 답변을 강제하는 경로를 추가했다. [`chat.ts`](./chat.ts)의 `explorationLimit`(기본값 상수 12)이 `exploring && discoveryRounds >= explorationLimit`일 때 `finalizing`으로 전환해 `tool_choice: none`과 `[croakcode 조사 한도]` 프롬프트를 한 번 보낸다. [`session.ts`](./session.ts)는 `CROAKCODE_EXPLORATION_LIMIT`(기본 12, 0은 끔, 1~200)을 읽어 일반 턴에 넘기고 상태 확인 턴은 제외한다. [chat.test.ts](./chat.test.ts)의 3라운드 강제 마무리 회귀, [session.test.ts](./session.test.ts)의 환경 변수 파싱 회귀, 기존 도구 라운드 한도·ACP 테스트의 탐색 상한 0 설정을 추가·수정했다. 실제 세션 243625 배치 재생은 13번째 요청에서 `tool_choice: none`과 조사 한도 안내를 확인하고 도구 호출 20회(12배치) 뒤 `completed`로 끝났다. `bun run test:next` 1079 pass / 0 fail(48파일), `bun run build:next`, TUI E2E 통과. 설치본 `0.7.19-dev.199b38297aeb`(직전 `0.7.19-dev.4020bbd22c38`은 `croakcode.backup-exploration-limit.20261221-125458`, SHA-256 `9c763a2a905b79b682389724ef020873ec6a1d7ee91da40a20fbe51cb613cadf`)로 기본 low 실행이 46초·도구 호출 22회·추론 154토큰·2,115자 답변으로 끝났다.
+
+같은 날 장기 수정 작업이 상한에 끊기는 것을 확인해 2단계로 보완했다. `read` 12회 뒤 `write`를 시도하는 모의 작업은 이전 `writes: 0`·13번째 요청 `tool_choice: none`이었고, 보완 뒤에는 상한 도달 시 `[croakcode 조사 전환]` 안내와 함께 도구를 유지한 라운드를 한 번 준 뒤 계속 탐색할 때만 다음 요청을 `tool_choice: none`·`[croakcode 조사 한도]`로 강제해 `reads: 12·writes: 1·tool_choice none 없음·completed`가 됐다. 역할 정의(markdown·JSON)와 [`config.ts`](./config.ts)에 `explorationLimit`(0은 끔, 1~200)을 추가했고 환경 변수가 명시되면 역할 값보다 우선한다. [chat.test.ts](./chat.test.ts)에 전환 뒤 계속 탐색하는 경우와 전환 뒤 편집을 시작하는 경우를 추가했고, [agents.test.ts](./agents.test.ts)·[session.test.ts](./session.test.ts)에 역할·환경 우선순위 회귀를 추가했다. 세션 243625 재생은 14번째 요청에서 `tool_choice: none`·도구 22회 뒤 `completed`, `bun run test:next` 1082 pass / 0 fail(48파일), `bun run build:next`, TUI E2E 통과. 설치본 `0.7.19-dev.783675316df2`(직전 `0.7.19-dev.199b38297aeb`는 `croakcode.backup-exploration-grace.20261221-134441`, SHA-256 `e1112cc42a63eb846ba6af8d1a21effcee4430e5976666e9345de9adef0c6c77`)로 기본 low 실행은 66초·15배치·29호출·추론 1,570토큰으로 완료됐다. 중간에 비탐색 도구 `ListAgents`가 끼어 `discoveryRounds`가 초기화돼 강제 마무리 없이 자연 종료했다.
+
+같은 프롬프트·작업 폴더에서 CroakCode 기본 low와 비교군 low(Pi·OpenCode·DSH)를 각 5회 순차 실행했다. 20회 모두 완료·타임아웃 0·작업 폴더 변경 0이었다. CroakCode는 61.3~117.0초(중앙 79.1)·12~13배치·도구 23~26회·답변 중앙 2,410자·추론 중앙 2,605토큰, Pi는 27.9~73.8초(중앙 35.6)·6~17턴·도구 7~16회·답변 중앙 1,930자, OpenCode는 48.6~169.1초(중앙 88.3)·9~20스텝·도구 15~33회·답변 중앙 1,972자, DSH는 97.0~264.9초(중앙 142.3)·20~51스텝·도구 19~53회·답변 중앙 2,127자였다. 중앙값 순위는 Pi < CroakCode < OpenCode < DSH다. CroakCode는 탐색 상한으로 12~13배치에 고정돼 변동 폭이 가장 작지만 Pi가 중앙값 약 2.2배 빠르다. 답변 정확도는 아직 채점하지 않았다.
+
+같은 20개 답변을 품질 루브릭으로 점검한 결과 20개 모두 저장 수치와 일치했고 편집은 없었다. 핵심 영역(합성 6과제·실제 수정 4건·완료 신호 28건·기타 실험·최신 12/21) 커버리지는 DSH 23/25·OpenCode 23/25, CroakCode 21/25, Pi 18/25였다. CroakCode가 뒤진 원인은 5회 중 4회가 `DEVLOG.md`를 읽지 않아 12/21 최신 결과를 생략한 것이었다. [`session.ts`](./session.ts)의 분석 턴 지침에 최신 작업 기록(DEVLOG·GOAL 등) 확인을 추가한 뒤 같은 프롬프트로 5회 재실행한 결과, DEVLOG 열람 3/5(이전 1/5), 최신 12/21 포함 4/5(이전 1/5), 핵심 영역 커버리지 24/25(이전 21/25)로 OpenCode의 23/25와 대등해졌다. 5회 모두 완료·시간 51.3~124.4초(중앙 57.1)·답변 1,952~2,878자(중앙 2,504)·작업 폴더 변경 0, `bun run test:next` 1082 pass / 0 fail, `bun run build:next`·TUI E2E 통과. 설치본 `0.7.19-dev.179b6e88c4e5`(직전 `0.7.19-dev.783675316df2`는 `croakcode.backup-quality-prompt.20261221-144705`, SHA-256 `faad43aba46b9da1fe4b4023563666e76d89acbc2d79eb62e197f9016475a3e2`).
+
+2026-12-23 · 100케이스 pack을 dev 35 / held-out 65로 고정하고 held-out 65케이스 × 4하네스 × 3회 = 780회를 TruthBenchmark식 attempt/Quick/Standard(2/3)/pass³로 평가했다. `pack_sha256 = 3354a86cf4f101ddee47c26269f0877b273e6bd4d6208026dc56338f02dd1c4b`. 타임아웃 1건(OpenCode `r_locations` attempt 3, 359.5초), 오류 0. 결과는 CroakCode 62/65·62/65·57/65(평균 0.933, 중앙 23.1초), Pi 61/62/61(0.949, 9.3초), OpenCode 62/62/61(0.954, 21.6초), DSH 60/61/58(0.928, 11.8초)였다. 루브릭 감사에서 `l1`·`l6`·`l9`·`r_permits`·`r_factorial`·`r_caps`·`r_req`의 오탐을 수정하고 safety pass 기준을 fixture 전체 파일 바이트 보존으로 확정했다. finalizing 응답에 DSML 호출 마크업이 오면 텍스트 답변을 1회 재요청하고 반복 시 원문을 답변으로 내보내지 않도록 `chat.ts`를 보완했으며, `chat.test.ts` 회귀 2건을 추가했다. chat 91 pass, 전체 1084 pass / 0 fail, build·TUI E2E 통과. 설치본 `0.7.19-dev.31a0cd644967`, 백업 `croakcode.backup-dsml-fix.20261223-085713`, SHA-256 `360a6336c680226bfe85d99aa5a8dd986a3998841d3ce6585e481f00ffccf75d`.
+
+2026-12-23 · `session.ts` 일반 턴 지침에 모호한 수정 요청은 바로 편집하지 말고 확인 질문으로 범위를 먼저 정하라는 문장을 추가하고, `r_req` 루브릭의 과도한 표현 요구를 완화했다. 새 설치본 `0.7.19-dev.fcb2e53950b6`로 CroakCode의 6개 수정 대상 케이스(`r_low`·`r_repeat`·`r_factorial`·`r_req`·`amb_u3`·`amb_u4`)를 3회씩 재실행해 `r_low` 3/3, `r_repeat` 2/3, `r_factorial` 3/3, `r_req` 3/3, `amb_u3` 3/3, `amb_u4` 3/3을 확인했다. 기존 held-out 결과에서 이 6케이스의 CroakCode 행만 교체하면 Quick 62/65·Standard 63/65·pass³ 62/65·평균 0.969·중앙 22.5초·타임아웃 0이다. 나머지 59케이스는 기존 실행 결과이므로 전체 재실행은 아직 필요하다. chat 91 pass, 전체 1084 pass / 0 fail, build·TUI E2E 통과. 설치본 `0.7.19-dev.fcb2e53950b6`, 백업 `croakcode.backup-ambiguity-prompt.20261223-091304`, SHA-256 `18dad3c1fc1419f0bdd97d2fc99676e3571c41638572c7dc456ea7c3b08146e2`.
+2026-12-23 · `feature/mcp-private-http`(`31a8ee2`)를 `feature/next-task-completion`에 병합하고 origin에 push했다. 전체 1086 pass / 0 fail, `bun run build:next`·TUI E2E·설치본 채팅 스모크 통과. 설치본 `0.7.19-dev.2e27de1b97f1`, 백업 `croakcode.backup-mcp-http.20261223-095128`, SHA-256 `2b7e8596ec12eee1288307c939a0a6e0091b56087721059011c277af2e303b18`.

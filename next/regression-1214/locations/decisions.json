@@ -1,0 +1,334 @@
+{
+  "comparison": [
+    {
+      "client": "next",
+      "request": 23,
+      "input_tokens": 56847,
+      "system_bytes": 1230,
+      "tool_count": 13,
+      "previous_five": [
+        [
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "read"
+        ]
+      ],
+      "new_tui_lines": [
+        116,
+        120,
+        50,
+        118,
+        178
+      ],
+      "next_actions": [
+        "grep"
+      ]
+    },
+    {
+      "client": "next",
+      "request": 35,
+      "input_tokens": 66639,
+      "system_bytes": 1230,
+      "tool_count": 13,
+      "previous_five": [
+        [
+          "grep"
+        ],
+        [
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "read"
+        ]
+      ],
+      "new_tui_lines": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "next_actions": [
+        "grep"
+      ]
+    },
+    {
+      "client": "dsh",
+      "request": 35,
+      "input_tokens": 57608,
+      "system_bytes": 2767,
+      "tool_count": 23,
+      "previous_five": [
+        [
+          "read"
+        ],
+        [
+          "grep"
+        ],
+        [
+          "read"
+        ],
+        [
+          "read",
+          "read"
+        ],
+        [
+          "grep"
+        ]
+      ],
+      "new_tui_lines": null,
+      "next_actions": [
+        "edit",
+        "edit"
+      ]
+    },
+    {
+      "client": "dsh",
+      "request": 23,
+      "input_tokens": 61516,
+      "system_bytes": 2767,
+      "tool_count": 23,
+      "previous_five": [
+        [
+          "grep"
+        ],
+        [
+          "read",
+          "read"
+        ],
+        [
+          "grep"
+        ],
+        [
+          "read"
+        ],
+        [
+          "grep"
+        ]
+      ],
+      "new_tui_lines": [
+        0,
+        66,
+        2,
+        29,
+        0
+      ],
+      "next_actions": [
+        "edit",
+        "edit"
+      ]
+    }
+  ],
+  "trials": [
+    {
+      "pair": {
+        "live": "guide",
+        "request": 23,
+        "shadow": {
+          "tools": [
+            "read"
+          ],
+          "finish": "tool_calls",
+          "input": 55284,
+          "output": 73
+        },
+        "actual": {
+          "tools": [
+            "read",
+            "read"
+          ],
+          "finish": "tool_calls",
+          "input": 55531,
+          "output": 136
+        },
+        "history": "135b479219355713"
+      },
+      "snapshot": {
+        "client": "next",
+        "request": 23,
+        "input_tokens": 55531,
+        "system_bytes": 1230,
+        "tool_count": 13,
+        "previous_five": [
+          [
+            "read"
+          ],
+          [
+            "grep"
+          ],
+          [
+            "grep"
+          ],
+          [
+            "read"
+          ],
+          [
+            "grep"
+          ]
+        ],
+        "new_tui_lines": [
+          118,
+          1,
+          17,
+          58,
+          5
+        ],
+        "next_actions": [
+          "read",
+          "read"
+        ]
+      },
+      "score": {
+        "client": "next",
+        "task": "hangul",
+        "exit": 1,
+        "timeout": false,
+        "scope": false,
+        "judge": false,
+        "verified": true,
+        "passed": false,
+        "requests": 38,
+        "seconds": 42.04,
+        "first": null,
+        "input": 1680482,
+        "output": 3153,
+        "denied": 0,
+        "test_runs": "[1, 1]",
+        "claim": null
+      },
+      "first_visible": {
+        "read-1212": 10,
+        "read-1213": 10,
+        "read-3989": 13,
+        "grep-1212": 20,
+        "grep-1213": 20
+      },
+      "limit": false,
+      "binary": "ea5b9cee188fbcc97a3e9256a671ba41e59d3b9c4360aed187a36774ad82253e",
+      "workload": "4b418e712d2f0a66f3234bf4534c0a8b04002eefc3f4c0a73793ab4252375630",
+      "cycle": {
+        "start": 37,
+        "end": 38,
+        "period": 1,
+        "length": 2,
+        "repeats": 2
+      },
+      "edit_results": [],
+      "test_results": [
+        3,
+        6
+      ],
+      "unclassified_reads": 2,
+      "test_after_last_edit": null
+    },
+    {
+      "pair": {
+        "live": "control",
+        "request": 23,
+        "shadow": {
+          "tools": [
+            "grep"
+          ],
+          "finish": "tool_calls",
+          "input": 54289,
+          "output": 66
+        },
+        "actual": {
+          "tools": [
+            "grep"
+          ],
+          "finish": "tool_calls",
+          "input": 54042,
+          "output": 69
+        },
+        "history": "b7e3cda186788959"
+      },
+      "snapshot": {
+        "client": "next",
+        "request": 23,
+        "input_tokens": 54042,
+        "system_bytes": 1230,
+        "tool_count": 13,
+        "previous_five": [
+          [
+            "read"
+          ],
+          [
+            "read"
+          ],
+          [
+            "read"
+          ],
+          [
+            "read"
+          ],
+          [
+            "grep"
+          ]
+        ],
+        "new_tui_lines": [
+          22,
+          118,
+          118,
+          118,
+          0
+        ],
+        "next_actions": [
+          "grep"
+        ]
+      },
+      "score": {
+        "client": "next",
+        "task": "hangul",
+        "exit": 1,
+        "timeout": false,
+        "scope": false,
+        "judge": false,
+        "verified": true,
+        "passed": false,
+        "requests": 48,
+        "seconds": 54.74,
+        "first": null,
+        "input": 2279935,
+        "output": 4026,
+        "denied": 0,
+        "test_runs": "[1, 1]",
+        "claim": null
+      },
+      "first_visible": {
+        "read-1212": 10,
+        "read-1213": 10,
+        "read-3989": 13,
+        "grep-1212": 23,
+        "grep-1213": 23
+      },
+      "limit": true,
+      "binary": "ea5b9cee188fbcc97a3e9256a671ba41e59d3b9c4360aed187a36774ad82253e",
+      "workload": "4b418e712d2f0a66f3234bf4534c0a8b04002eefc3f4c0a73793ab4252375630",
+      "cycle": null,
+      "edit_results": [],
+      "test_results": [
+        3,
+        6
+      ],
+      "unclassified_reads": 2,
+      "test_after_last_edit": null
+    }
+  ]
+}

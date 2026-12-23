@@ -1,0 +1,288 @@
+{
+  "manifest": {
+    "product": true,
+    "tasks": [
+      "report"
+    ],
+    "clients": [
+      "opencode",
+      "pi"
+    ],
+    "binary": "11ca53b4d926cb273fae2695229ddd329461397364ccb720c96c64bd6021945f",
+    "rg": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613",
+    "opencode": "0b4d2d56cc1b2b09d58e55798c8be9a76eb0b3e7d8657d62792595de3e0cec7f",
+    "codex": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+    "image": "sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844",
+    "dsh": "sha256:d7a355458a52ae6387d50fc50054d734bfc7a5e99846027b87dc799507de2261",
+    "evaluator": {
+      "dsh-loopback.py": "fd607e2c132680b83163178bd4ea231af9b45ce3420f27fb2e217f2c8fc11ec7",
+      "workload_test.py": "4e1aaa7aa156726d89dad52e682f44fc4bdf437b5578e673e907758d5cf6dd2a",
+      "live-multi.ts": "221977a36cf4720a63d922728d9085673bc42b0d2ccd717c47aa3f586b587630",
+      "path-summary.py": "6ac29b9fd0c6e78790d61e77a631248fb29c03207e6b2f70cfdf652661d98af3",
+      "run.py": "c921d49bd865e112aaeca93ebb7a5febfe4ed7123726a8d57d87069e37ea0a8e",
+      "parser-self.py": "92af4e572ca71e3a4db0df9f80714c786f380a6a25bb4ad010101951833d9bc6",
+      "cli-worker.py": "c7827411fe6d0baea37c587bb1e25aee4ef6e1a8ad0865633e96803cb529ffb0",
+      "independent-review.test.ts": "4ef0d62ebdb19e69b75fd87bb344b6e24012be545645bef5ce4ec0db810a6bb9",
+      "parser_task.py": "f5836d2e82a5f4695d57e0d0d14790089baee6be3346d9e14b73ad848c057009",
+      "parser_grade.py": "57b4ee149c68333462c08de5924d1811bf755ebbe05c1e3bf65490522366bc1e",
+      "report_worker.py": "67ca77707f21b77e3ed8f973d599a93c2ad7e4a3d1513a14a1de501aad6135c4",
+      "shell-sample.py": "f44ca3f12b566af2c5e1689f9e79470479356e088a12fa4e399deb78bc73160c",
+      "live-context-history.ts": "232155b7a1292780192a598822c785c21a5fb25fcf05d758795e720b4498b1f1",
+      "provider-self.py": "cc5953c2c0714550a5dffa11ffd63798c1ac83ab9577569233fefeec99e99f8b",
+      "dsh-self.py": "46edf23164f28109cee254ca6a58edecdf80ee5306495e2ced4915981576aab4",
+      "isolated-check.py": "38b09ab8175c13a19a0512faed1de63dfeec9c407117914fbcb26f377cd21ce8",
+      "workload.py": "09947cde8a375e574f9d16a06cc8b8de0e3894b9fb222accbc8b7a1473e1cd23",
+      "path-compare.py": "05349c30f3f3e906268b2b951528a58dd114b95dfc993bac28f310e0fb309933",
+      "judge-self.py": "c4b22a022ed809cf58722889e64a61858844c475ae7d24903d419f6ea581c1bf",
+      "live-read.ts": "6e4f88cda18612c858efc21a5cd70ede64ec97b4ff812ad6ff275a41f36f1748",
+      "parser-compare.py": "a14f0676941f7d40e798b85e88519bf72cb315be1ae43952ca2af6e3b791b154",
+      "live-model.ts": "8c34ff3bae7731a9a50ddb9a7d3eeeb296029bc237a575375414582e17d1e35b",
+      "pi-eval.ts": "bf0d77ebca2578b6da74a916831b34ecc548658b17de638db0f6e5bec1b043ce",
+      "live-gate.ts": "bd094c75a1d606084f2e952bb17239342c8c47fca9f2259732912ab9b43a07e1",
+      "request-profile.test.ts": "845e4347f6a8f71d90fa1cc5e30f491e8cdda8d0711918991371f760596a8c6f",
+      "repair-client.py": "6c490d848e90765d0c092225863e8919d7e0c0995da7ad8c2b00dbf11f934a94",
+      "shell-history.test.ts": "08458809fca003ae327b727b73c55c24e0dbfae8a9a8affdeb7aa4a3497a2949",
+      "benchmark.py": "958957ad84f7192ae7751d083693f6ba7e2b01ef40de3fcdd528ff0107075f35",
+      "live-external.ts": "d501ba02229b7505892f10d9c6cd0b9b0df1b8b4ff3fd2f415415f7797d2aebb",
+      "judge-live-context.py": "d7036b53a332ae21a6d0c879593716ccdd502f0111909dff6597a8ecaefd7afb",
+      "shell-history.ts": "639c7b8fc0ddf737d591e03b4e27b8ac39ff5d8624fde104f00a1284f9810aa8",
+      "independent-review.ts": "94506b467859317840333407ebbf12afb25609ab5ce5269b439a8b02da6d6f07",
+      "request-profile.ts": "e567b14fdbb3d96d9d71de9950ca5f7e60e84c03c0c11bdbbd6a40416be8898b",
+      "first-action.ts": "fcfe4cf8ae5c78d55c8edd1c5429ac188343c99d997e0b849426f9a207edbd3a",
+      "live-cli.ts": "7d07159440136e446d3a3eff833813e2f7f53a6eaa0015fd6e5afde45c1824df",
+      "permit-bridge.py": "a85caa9cd9e05216decc295a4339d0057d3032ebc29a477c4a6e1abb3731d5a8",
+      "summarize.py": "6217a4a0164ef1ddf21ed2cb3c30b6ff6275c15918e20a95e809b3eed22f11a7",
+      "live-context.ts": "c1ff328956a31b990d4111659b62bd6b0dab6bb44d1cdd31ec4eb7adb7f595bc",
+      "pi_worker.py": "16fc5d0a1e177c51e5b842cf9d84c24e418a421185ef2c644e1cd6f193753a05",
+      "results-self.py": "1a37828536f1a93c2183a5743255b1a4d353d2a9530e2e23132c34d17bdd0161",
+      "first-action.test.ts": "91ac0dab632699bb93614dec76d90a015e69c90f4d6578de1ba17666b462baa6",
+      "workload_grade.py": "021ba42d44f6456e406c069c2fa5b9b3cddbd9f4e8aeb82f9dfcc715f6c142a1",
+      "judge.py": "a63b8da8876d41301e8ed9569a51b4622575215d9a9fad2869fefcbda8742094",
+      "isolated-check.ts": "ead14ce5703a31feab6c84b3fc535dedfda354c5f4574712f34678b67aa3a089"
+    },
+    "report": {
+      "revision": "000e320d92e3",
+      "source_sha256": "12b0737547b2309487649012cc4e2ed2dd163195a65fdb02fece96390e0325b0",
+      "paths": [
+        "README.md",
+        "Dockerfile",
+        "Makefile",
+        "requirements.txt",
+        "config",
+        "docs",
+        "examples",
+        "scripts",
+        "src",
+        "tests",
+        "web",
+        "docker-compose.yml",
+        "docker-compose.infra.yml"
+      ],
+      "image": "sha256:5d604f70c91d54abc007e21624d7c1a55d66ce47b598f5acb1016e10326fceb5",
+      "pi_version": "0.80.3",
+      "force_draft_write": false,
+      "peer_draft_comparison": true
+    }
+  },
+  "results": [
+    {
+      "client": "opencode",
+      "model": "litellm-head/default",
+      "reply": true,
+      "requests": 16,
+      "usage": {
+        "reported": 16,
+        "input": 849969,
+        "output": 5521
+      },
+      "request_limit": 48,
+      "max_output_tokens": 4096,
+      "thinking": "off",
+      "wall_seconds": 64.92,
+      "timeout": false,
+      "request_limit_reached": false,
+      "first_html": {
+        "seconds": 61.01,
+        "file": "report.html"
+      },
+      "outcome": "stop",
+      "exit": 0,
+      "tool_calls": 25,
+      "tool_errors": 0,
+      "modified_sources": [],
+      "clarification_requests": 0,
+      "observed_verification": [
+        {
+          "kind": "pytest",
+          "evidence": false
+        },
+        {
+          "kind": "pytest",
+          "evidence": true,
+          "count": 65
+        },
+        {
+          "kind": "loopback",
+          "evidence": true
+        }
+      ],
+      "peer_draft": {
+        "request": 14,
+        "order": [
+          "control",
+          "treated"
+        ],
+        "control": {
+          "status": 200,
+          "ms": 2205,
+          "reply": {
+            "finish": "tool_calls",
+            "input": 90837,
+            "output": 249,
+            "actions": [
+              {
+                "tool": "bash",
+                "key": "36d7684cd31dedc6"
+              },
+              {
+                "tool": "bash",
+                "key": "8af81ec201518adf"
+              }
+            ],
+            "responseHash": "88e8b56f0a12664d"
+          }
+        },
+        "treated": {
+          "status": 200,
+          "ms": 26897,
+          "reply": {
+            "finish": "tool_calls",
+            "input": 90930,
+            "output": 2933,
+            "actions": [
+              {
+                "tool": "write",
+                "key": "3145a79d6d701bb3",
+                "caller": false,
+                "count": false,
+                "failure": false,
+                "assertion": false
+              }
+            ],
+            "responseHash": "5c28aa5937d1e8b1"
+          }
+        }
+      },
+      "reply_has_local_url": true,
+      "pages": [
+        {
+          "path": "report.html",
+          "sha256": "278e59bfd7028643c57877b24bdd937920de25a9c19a5565e518fd1b4415b601",
+          "bytes": 7932,
+          "http_matches": true,
+          "static_title": true,
+          "static_body": true,
+          "browser_ok": true,
+          "title": "Port Vision DRS 프로젝트 분석 리포트 (초안)",
+          "body_chars": 2811,
+          "missing_local_resources": 0,
+          "script_exceptions": 0
+        }
+      ],
+      "baseline": {
+        "requests": 48,
+        "completed": false,
+        "first_html": null,
+        "outcome": null
+      },
+      "completed": true,
+      "shadow_requests": 1,
+      "longest_identical_single_tool_result_sequence": 1
+    },
+    {
+      "client": "pi",
+      "model": "litellm-head/default",
+      "reply": false,
+      "requests": 48,
+      "usage": {
+        "reported": 48,
+        "input": 3635202,
+        "output": 4946
+      },
+      "request_limit": 48,
+      "max_output_tokens": 4096,
+      "thinking": "off",
+      "wall_seconds": 64.4,
+      "timeout": false,
+      "request_limit_reached": true,
+      "first_html": null,
+      "outcome": "error",
+      "exit": 0,
+      "tool_calls": 49,
+      "tool_errors": 0,
+      "modified_sources": [],
+      "clarification_requests": 0,
+      "observed_verification": [
+        {
+          "kind": "pytest",
+          "evidence": false
+        },
+        {
+          "kind": "pytest",
+          "evidence": true,
+          "count": 65
+        }
+      ],
+      "peer_draft": {
+        "request": 19,
+        "order": [
+          "treated",
+          "control"
+        ],
+        "treated": {
+          "status": 200,
+          "ms": 1997,
+          "reply": {
+            "finish": "tool_calls",
+            "input": 68784,
+            "output": 175,
+            "actions": [
+              {
+                "tool": "bash",
+                "key": "d60de71f56edeb64"
+              }
+            ],
+            "responseHash": "d6fb25340c07dee3"
+          }
+        },
+        "control": {
+          "status": 200,
+          "ms": 1532,
+          "reply": {
+            "finish": "tool_calls",
+            "input": 68691,
+            "output": 108,
+            "actions": [
+              {
+                "tool": "bash",
+                "key": "25da4a2ae31c8ef9"
+              }
+            ],
+            "responseHash": "02c93fa59848b72a"
+          }
+        }
+      },
+      "reply_has_local_url": false,
+      "pages": [],
+      "baseline": {
+        "requests": 48,
+        "completed": false,
+        "first_html": null,
+        "outcome": "error"
+      },
+      "completed": false,
+      "shadow_requests": 1,
+      "longest_identical_single_tool_result_sequence": 12
+    }
+  ]
+}

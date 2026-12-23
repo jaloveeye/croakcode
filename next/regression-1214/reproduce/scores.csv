@@ -1,0 +1,5 @@
+trial,client,condition,model,task,system,schema,requests,reported,limit,timeout,sandbox_error,first_edit,first_change,read_calls,changed,scope,test_runs,added,catches,hidden,passed,input,output,length_count,retry_hint,main_finish,outcome,trigger,hint,explore_before_edit,implementation,test_file,extras,public,preserved,paired,seconds
+1,next,base,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,28,28,0,0,0,,,26,0,0,1,False,False,False,0,699447,5608,2,1,length,error,13,,25,0,0,0,True,True,False,121.09
+2,next,hint,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,32,32,1,0,0,27,52.55,28,1,0,1,False,False,False,0,864104,4162,0,0,tool_calls,tool_round_limit,13,13,24,1,0,0,True,True,False,62.87
+3,next,hint,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,32,32,1,0,0,,,32,0,0,1,False,False,False,0,879363,4560,1,1,tool_calls,error,13,13,30,0,0,0,True,True,False,41.63
+4,next,base,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,31,31,0,0,0,,,32,0,0,1,False,False,False,0,851677,6128,2,1,length,error,13,,27,0,0,0,True,True,False,45.35

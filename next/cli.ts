@@ -7,6 +7,7 @@ import { PassThrough, Writable } from "node:stream"
 import { dirname, join, resolve } from "node:path"
 import { authorizeRead, openGate, type Gate } from "./gate"
 import { completion, type Call, type Message } from "./chat"
+import { runEvidence } from "./verification"
 import type { TurnOutcome } from "./turn-timing"
 import { readFileBounded, SafeError, validateFilename } from "./fsafe"
 import {
@@ -136,7 +137,7 @@ const USAGE = `사용법: croakcode-next [project] [options]
     --fork                   이어가기 전에 새 세션으로 복제
     --title <제목>           새 세션 제목
     --dir <경로>             실행 디렉터리
-    --variant <수준>         추론 수준 (예: low, high)
+    --variant <수준>         추론 수준 (기본 low, 예: none, low, high)
     --thinking               추론 본문 표시
     --check                  읽기 전용 상태 확인 (최대 4라운드)
     --yes                    허용목록 밖 shell 명령을 비대화형으로 승인
@@ -509,7 +510,7 @@ async function commandRun(argv: string[]): Promise<void> {
         "                            출력 형식 (기본: text, json=이벤트, final-json=최종 객체, trace-json=추적 NDJSON)",
         "  --agent <역할>             에이전트 역할",
         "  --model, -m <별칭>         게이트 모델 별칭",
-        "  --variant <수준>           추론 수준 (예: low, high)",
+        "  --variant <수준>           추론 수준 (기본 low, 예: none, low, high)",
         "  --check                    읽기 전용 상태 확인 (최대 4라운드)",
         "  --thinking                 추론 본문 표시",
         "  --attach, -a <이미지>      이미지 첨부(여러 번 사용 가능)",
@@ -797,6 +798,7 @@ async function runAgent(
   })
   let lastActivity = ""
   const runState: { outcome?: TurnOutcome } = {}
+  let evidence = runEvidence()
   let session: Awaited<ReturnType<typeof startSession>>
   try {
     session = await startSession({
@@ -850,8 +852,10 @@ async function runAgent(
           turnOutcome: activity.turnOutcome,
         })
       },
-      onChatTrace: options.format === "trace-json"
+      onChatTrace: ["trace-json", "json", "final-json"].includes(options.format)
         ? (event) => {
+            if (event.type === "verification") evidence = runEvidence(event)
+            if (options.format !== "trace-json") return
             const { type, ...data } = event
             if (type === "turn_config") {
               emitTrace(type, {
@@ -938,8 +942,8 @@ async function runAgent(
   }
 
   const usage = messages.findLast((message) => message.usage !== undefined)?.usage ?? null
-  emitJson("done", { status: outcome, turnOutcome: outcome, text: final, usage })
-  emitTrace("done", { status: outcome, turnOutcome: outcome, answerPresent: Boolean(final.trim()), usage })
+  emitJson("done", { status: outcome, turnOutcome: outcome, ...evidence, text: final, usage })
+  emitTrace("done", { status: outcome, turnOutcome: outcome, ...evidence, answerPresent: Boolean(final.trim()), usage })
 
   if (options.format === "trace-json") return
   if (options.format === "final-json") {
@@ -948,6 +952,7 @@ async function runAgent(
         sessionID: store.id,
         status: outcome,
         turnOutcome: outcome,
+        ...evidence,
         text: final,
         messages,
       }) + "\n",

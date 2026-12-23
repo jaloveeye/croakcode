@@ -1,0 +1,12 @@
+{"client":"next","mode":"PASS","requests":2,"exit":0,"errors":0,"answer":true,"outcome":"completed","unchanged":true,"tools":0}
+{"client":"next","mode":"FAIL","requests":2,"exit":0,"errors":0,"answer":true,"outcome":"completed","unchanged":true,"tools":0}
+{"client":"next","mode":"limit","requests":1,"exit":1,"errors":2,"answer":false,"outcome":"error","unchanged":true,"tools":0}
+{"client":"opencode","mode":"PASS","requests":2,"exit":0,"errors":0,"answer":true,"outcome":"stop","unchanged":true,"tools":0}
+{"client":"opencode","mode":"FAIL","requests":2,"exit":0,"errors":0,"answer":true,"outcome":"stop","unchanged":true,"tools":0}
+{"client":"opencode","mode":"limit","requests":2,"exit":0,"errors":1,"answer":false,"outcome":null,"unchanged":true,"tools":0}
+{"client":"dsh","mode":"PASS","requests":2,"exit":0,"errors":0,"answer":true,"outcome":"completed","unchanged":true,"tools":0}
+{"client":"dsh","mode":"FAIL","requests":2,"exit":0,"errors":0,"answer":true,"outcome":"completed","unchanged":true,"tools":0}
+{"client":"dsh","mode":"limit","requests":2,"exit":1,"errors":0,"answer":false,"outcome":"error","unchanged":true,"tools":0}
+{"client":"codex","mode":"PASS","requests":1,"exit":0,"errors":0,"answer":true,"outcome":"completed","unchanged":true,"tools":0}
+{"client":"codex","mode":"FAIL","requests":1,"exit":0,"errors":0,"answer":true,"outcome":"completed","unchanged":true,"tools":0}
+{"client":"codex","mode":"limit","requests":1,"exit":1,"errors":2,"answer":false,"outcome":"incomplete","unchanged":true,"tools":0}

@@ -1,3 +1,4 @@
+import { compactedHistory, historicalRequests, LARGE_TOOL_RESULT_BYTES } from "./context-overflow"
 import { formatElapsed, type TurnActivity, type TurnOutcome, type TurnPhase } from "./turn-timing"
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
@@ -5,10 +6,10 @@ import { createInterface } from "node:readline"
 import { existsSync, statSync } from "node:fs"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
+import { PermitDeniedError, authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { ChatTimeoutError, chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage, type ToolUnrunCode } from "./chat"
+import { ChatTimeoutError, DEFAULT_EXPLORATION_LIMIT, chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage, type ToolUnrunCode } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -28,6 +29,7 @@ import {
   normalizeLevel,
   providerModelMap,
   resolveReasoningLevel,
+  defaultReasoningLevel,
   normalizeModelId,
   type ModelCost,
   type ModelInfo,
@@ -75,6 +77,7 @@ import {
   type FileSnapshot,
   type TurnSnapshot,
 } from "./snapshot"
+import { turnProgress } from "./turn-progress"
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { parseShellInput, runShellArgv, validateShellRequest } from "./shell"
@@ -169,7 +172,7 @@ import {
 } from "./plugins"
 import type { TuiSessionSnapshot } from "./tui-plugins"
 import { applyPatch, parsePatch } from "./patch"
-import { diffContext, diffStat, patchContext } from "./edit-context"
+import { diffContext, diffStat, editReferences, patchContext, MAX_EDIT_CONTEXT_BYTES } from "./edit-context"
 import { shareSession, unshareSession } from "./share"
 import {
   agentAllows,
@@ -204,17 +207,65 @@ import { toLocalPath, type Inbound } from "./paths"
 const NOTIFY_TTL_MS = 12 * 60 * 60 * 1000
 const MAX_NAME_LEN = 64
 const MAX_DIFF_BYTES = 1024 * 1024
-const CHILD_MAX_ROUNDS = 16
+/** 하위 위임의 기본 도구 라운드 상한. 상한 없음이며 역할별 `maxToolRounds`로 제한할 수 있다. */
+const CHILD_MAX_ROUNDS = Infinity
 const CHECK_MAX_ROUNDS = 4
 const CHECK_MAX_TOOL_CALLS = 8
 const CHECK_TOOLS = new Set(["read", "glob", "grep", "repo_overview"])
-/** 한 턴에서 도구 실행을 허용하는 라운드 수. 한도 뒤에는 답변만 요청한다. */
-const DEFAULT_MAIN_MAX_ROUNDS = 32
-/** 환경 변수로 지정한 라운드 상한. 없거나 범위를 벗어나면 undefined. */
-const ENV_MAX_ROUNDS = (() => {
-  const raw = Number(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
+/** 한 턴에서 도구 실행을 허용하는 기본 라운드 수. 상한 없음이며 설정·환경 변수로 제한할 수 있다. */
+const DEFAULT_MAIN_MAX_ROUNDS = Infinity
+/** 환경 변수로 지정한 라운드 상한. 0은 상한 없음(Infinity), 없거나 범위를 벗어나면 undefined. */
+export function parseEnvToolRounds(value: string | undefined): number | undefined {
+  const text = value?.trim()
+  const raw = text ? Number(text) : NaN
+  if (raw === 0) return Infinity
   return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : undefined
-})()
+}
+/** 턴을 시작할 때 환경 변수를 다시 읽는다. */
+export function envMaxToolRounds(): number | undefined {
+  return parseEnvToolRounds(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
+}
+
+function explicitEnvExplorationLimit(value: string | undefined): number | undefined {
+  const text = value?.trim()
+  if (!text) return undefined
+  const raw = Number(text)
+  if (raw === 0) return Infinity
+  return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : undefined
+}
+/** 환경 변수로 지정한 편집 없는 탐색 라운드 상한. 0은 끔(Infinity), 없거나 잘못되면 기본 12. */
+export function parseEnvExplorationLimit(value: string | undefined): number {
+  return explicitEnvExplorationLimit(value) ?? DEFAULT_EXPLORATION_LIMIT
+}
+/** 턴을 시작할 때 환경 변수를 다시 읽는다. */
+export function envExplorationLimit(): number {
+  return parseEnvExplorationLimit(process.env.CROAKCODE_EXPLORATION_LIMIT)
+}
+/** 환경 변수가 명시되면 우선하고, 아니면 역할 상한, 아니면 기본 12를 쓴다. 0은 끔(Infinity). */
+export function resolveExplorationLimit(role?: number): number {
+  const env = explicitEnvExplorationLimit(process.env.CROAKCODE_EXPLORATION_LIMIT)
+  if (env !== undefined) return env
+  if (role === 0) return Infinity
+  return role !== undefined && Number.isInteger(role) && role > 0 && role <= 200 ? role : DEFAULT_EXPLORATION_LIMIT
+}
+
+/**
+ * 역할·환경 예산을 합쳐 주 작업의 라운드 상한을 정한다.
+ * 0은 상한 없음, undefined는 기본값(상한 없음)이다. 환경 값은 역할 예산의 상한이자 기본값의 대체값이다.
+ */
+export function resolveMainToolRounds(
+  roleRounds?: number,
+  envRounds?: number,
+): { rounds: number; source: "role" | "environment" | "default" } {
+  const role = roleRounds === 0 ? Infinity : roleRounds
+  const env = envRounds === 0 ? Infinity : envRounds
+  const base = role ?? env ?? DEFAULT_MAIN_MAX_ROUNDS
+  const rounds = Math.min(base, env ?? Infinity)
+  const source = role !== undefined && role <= (env ?? Infinity)
+    ? "role"
+    : env !== undefined ? "environment" : "default"
+  return { rounds, source }
+}
 const MCP_LIST_LINES = 50
 
 /** 기본 도구별 authorizeTool 경로에서 이미 permit을 받는 도구. */
@@ -396,7 +447,7 @@ export type SessionOptions = {
       | {
           type: "turn_config"
           agent: string
-          maxToolRounds: number
+          maxToolRounds: number | null
           reasoningSource: "explicit" | "session" | "default"
           budgetSource: "role" | "environment" | "default" | "check"
         },
@@ -490,7 +541,7 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "edit",
       description:
-        "현재 디렉터리 안의 텍스트 파일에서 oldString을 newString으로 바꾼다(허가 필요). 일치가 여러 곳이면 replaceAll=true가 필요하다.",
+        "현재 디렉터리 안의 텍스트 파일에서 oldString을 newString으로 바꾼다(허가 필요). 여러 곳에 일치하면 주변 줄을 포함해 한 곳을 지정한다. 전체 교체 요청에만 replaceAll=true를 쓴다.",
       parameters: {
         type: "object",
         properties: {
@@ -543,7 +594,7 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "shell",
       description:
-        "실행 파일 하나를 argv로 실행한다(게이트 허가 필요). 예: command='git', args=['status','--short']. 파이프, 리다이렉션, 명령 연결은 지원하지 않는다. 허용목록 밖 명령은 사용자 승인을 받는다.",
+        "실행 파일 하나를 argv로 실행한다(게이트 허가 필요). 예: command='git', args=['status','--short']. 파이프, 리다이렉션, 명령 연결, 글롭(*) 확장은 지원하지 않는다. 파일 찾기는 glob 도구를 쓴다. 허용목록 밖 명령은 사용자 승인을 받는다.",
       parameters: {
         type: "object",
         properties: {
@@ -1083,11 +1134,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${requestedModel}`)
     activeModel = model
   }
+  const savedReasoning = options.tui ? readVariantPreference(activeModel) : null
   let activeReasoning = options.reasoning
     ? normalizeLevel(options.reasoning)
-    : options.tui
-      ? readVariantPreference(activeModel)
-      : null
+    : (savedReasoning ?? defaultReasoningLevel(null))
   if (options.reasoning && !activeReasoning) {
     throw new SessionError("reasoning_invalid", `추론 수준이 올바르지 않다: ${options.reasoning}`)
   }
@@ -1389,8 +1439,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       model: activeModel,
       reasoning: activeReasoning ?? undefined,
       configSources,
-      defaultReasoning: ((knownModels ?? cachedModels)?.find((model) => model.id === activeModel) ??
-        pluginModels.find((model) => model.id === activeModel))?.defaultLevel ?? undefined,
+      defaultReasoning: defaultReasoningLevel((knownModels ?? cachedModels)?.find((model) => model.id === activeModel) ??
+        pluginModels.find((model) => model.id === activeModel)) ?? undefined,
       agent: activeAgent.name,
       thinking: thinkingMode,
       sessionId: snapshotID,
@@ -1493,7 +1543,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const excerpt = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 1500)
     const result = await chatTurn(
       getGate(),
-      { sid: inbox.info.id, rid: `title_${randomUUID()}` },
+      { sid: gateSessionID, rid: `title_${randomUUID()}` },
       [
         {
           role: "system",
@@ -1541,6 +1591,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   // 모든 세션은 루트 principal/run 아래에서 시작한다. 위임 실행은 이 run을 부모로 삼는다.
   beginSessionRun({ sessionId: taskParentID, agent: activeAgent.name })
   const snapshotID = options.snapshotID?.trim() || inbox.info.id
+  // 재개해도 저장 세션 ID는 유지된다. 게이트가 기존 허가를 같은 ID에서 찾게 한다.
+  const gateSessionID = snapshotID
   try {
     turnSnapshots = loadTurnSnapshots(snapshotID, cwd)
   } catch {
@@ -1641,7 +1693,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (messages.length === 0) throw new Error("MCP sampling 요청에 텍스트 메시지가 없다")
       const result = await completion(
         getGate(),
-        { sid: inbox.info.id, rid: `sampling_${randomUUID()}` },
+        { sid: gateSessionID, rid: `sampling_${randomUUID()}` },
         [...(system.trim() ? [{ role: "system" as const, content: system }] : []), ...messages],
         false,
         {
@@ -2154,7 +2206,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   const executeTool = async (
-    call: Call, agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, onPermit?: () => void,
+    turnReads: Map<string, string>, call: Call, agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, onPermit?: () => void,
     onUnrun?: (code: ToolUnrunCode) => void,
   ): Promise<string> => {
     const name = call.function.name
@@ -2352,7 +2404,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       try {
         const permit = await authorizeAnyTool(
           getGate(),
-          { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
+          { sid: gateSessionID, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
           "lsp",
           args,
           claimNonce,
@@ -2407,10 +2459,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       return await readTool(args.filePath, args.offset, args.limit, recordPermit, args)
     }
     if (name === "write") {
-      return await writeTool(args.filePath, args.content, recordPermit, args)
+      return await writeTool(turnReads, args.filePath, args.content, recordPermit, args)
     }
     if (name === "edit") {
-      return await editTool(args.filePath, args.oldString, args.newString, args.replaceAll, recordPermit, args)
+      return await editTool(turnReads, args.filePath, args.oldString, args.newString, args.replaceAll, recordPermit, args)
     }
     if (name === "glob") {
       return await globTool(args.pattern, args.path, recordPermit, args)
@@ -2447,7 +2499,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   }
 
   /** 플러그인 훅을 먼저 통과시킨 뒤 내장 도구를 실행한다. */
-  const runTool = (agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, builtinsOnly = false) => async (call: Call): Promise<ToolExecutionResult> => {
+  const runTool = (
+    agent: AgentDefinition, depth: number, signal: AbortSignal, taskId?: string, builtinsOnly = false,
+    // 도구 실행기마다 분리해 이전 턴이나 다른 위임 작업의 읽기를 재사용하지 않는다.
+    turnReads = new Map<string, string>(),
+  ) => async (call: Call): Promise<ToolExecutionResult> => {
     const name = call.function.name
     const pluginTool = builtinsOnly ? undefined : plugins.tools[name]
     const requiresPermits = permitsRequired()
@@ -2471,16 +2527,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       try {
         const permit = await authorizeAnyTool(
           getGate(),
-          { sid: inbox.info.id, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
+          { sid: gateSessionID, rid: `run_${randomUUID()}`, pid: `apr_${randomUUID()}` },
           name,
           authorityArgs,
           claimNonce,
         )
         permitVerified = true
         if (taskId) auditChildPermit(taskId, agent.name, name, permit)
-      } catch {
+      } catch (error) {
         auditChildTool(taskId, agent.name, "tool.denied", name, "deny", "permit")
-        return { unrun: "오류: 게이트 실행 허가를 받지 못했다", code: "permit_unavailable" }
+        return { unrun: "오류: 게이트 실행 허가를 받지 못했다", code: error instanceof PermitDeniedError ? "permit_denied" : "permit_unavailable" }
       }
     }
     if (taskId) {
@@ -2626,13 +2682,23 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         call = { ...call, function: { ...call.function, arguments: JSON.stringify(hookArgs) } }
       }
     }
-    const result = await executeTool(call, agent, depth, signal, taskId, () => { permitVerified = true }, (code) => { unrunCode = code })
+    const result = await executeTool(turnReads, call, agent, depth, signal, taskId, () => { permitVerified = true }, (code) => { unrunCode = code })
     const output = await runToolAfter(
       plugins,
       { tool: name, sessionID: inbox.info.id, callID: call.id, args: hookArgs ?? {} },
       result,
     )
-    return resultForGate(output)
+    const delivered = resultForGate(output)
+    const readArgs = hookArgs ?? authorityArgs
+    if (name === "read" && typeof readArgs.filePath === "string") {
+      const path = readArgs.filePath.trim()
+      turnReads.delete(path)
+      if (readArgs.offset === undefined && readArgs.limit === undefined && delivered === result &&
+          Buffer.byteLength(result) > LARGE_TOOL_RESULT_BYTES) {
+        turnReads.set(path, result)
+      }
+    }
+    return delivered
   }
 
   const sendTo = async (to: string, text: string): Promise<string> => {
@@ -2691,7 +2757,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (offset !== undefined) permitArgs.offset = offset
     if (limit !== undefined) permitArgs.limit = limit
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "read", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "read", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2745,12 +2811,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const stat = statSync(abs)
     const seen = readStamps.get(abs)
     if (!seen || seen.mtimeMs !== stat.mtimeMs || seen.size !== stat.size) {
-      return `오류: 파일을 먼저 읽어야 한다(변경되었거나 이 세션에서 읽지 않음): ${filePath}`
+      return `오류: 파일을 먼저 읽어야 한다(변경되었거나 이 세션에서 읽지 않음): ${filePath}. 최신 내용을 확인하고 기존 변경을 보존해 편집을 다시 구성하라.`
     }
     return null
   }
 
+  const editOutput = (context: string, references: string) => {
+    const parts = [context]
+    if (references && Buffer.byteLength(context) + 2 + Buffer.byteLength(references) <= MAX_EDIT_CONTEXT_BYTES) {
+      parts.push(references)
+    }
+    return parts.filter(Boolean).map(part => `\n\n${part}`).join("")
+  }
+
   const writeTool = async (
+    turnReads: Map<string, string>,
     rawPath: unknown,
     content: unknown,
     onPermit?: (permit: PermitPayload) => void,
@@ -2769,7 +2844,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "write", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "write", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2785,6 +2860,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       captureForUndo(filePath)
       const bytes = writeFileBounded(cwd, filePath, content)
+      const references = turnReads.get(filePath) === before ? editReferences(before, content) : ""
+      turnReads.delete(filePath)
       try {
         const stamp = statSync(abs)
         readStamps.set(abs, { mtimeMs: stamp.mtimeMs, size: stamp.size, content })
@@ -2794,13 +2871,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       recordFileChanges([{ path: filePath, before, after: content }])
       const context = diffContext(filePath, before, content)
       if (context) emitDiff(context)
-      return `파일을 썼다: ${filePath} (${bytes} bytes)${context ? `\n\n${context}` : ""}`
+      return `파일을 썼다: ${filePath} (${bytes} bytes)${editOutput(context, references)}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
   }
 
   const editTool = async (
+    turnReads: Map<string, string>,
     rawPath: unknown,
     oldString: unknown,
     newString: unknown,
@@ -2824,7 +2902,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const pid = `apr_${randomUUID()}`
     const args = { filePath, oldString, newString, replaceAll: replaceAll === true }
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "edit", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "edit", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2850,6 +2928,9 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         // 결과가 편집 한도를 넘어도 편집 자체는 성공으로 돌려준다.
         afterRead = false
       }
+      const references = beforeRead && afterRead && turnReads.get(filePath) === before
+        ? editReferences(before, after) : ""
+      turnReads.delete(filePath)
       try {
         const stamp = statSync(abs)
         readStamps.set(abs, { mtimeMs: stamp.mtimeMs, size: stamp.size, content: afterRead ? after : undefined })
@@ -2859,7 +2940,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       if (beforeRead && afterRead) recordFileChanges([{ path: filePath, before, after }])
       const context = diffContext(filePath, before, after)
       if (context) emitDiff(context)
-      return `${count}곳을 바꿨다: ${filePath}${context ? `\n\n${context}` : ""}`
+      return `${count}곳을 바꿨다: ${filePath}${editOutput(context, references)}`
     } catch (error) {
       return `오류: ${(error as Error).message}`
     }
@@ -2897,7 +2978,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "glob", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "glob", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -2933,7 +3014,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const permitArgs: Record<string, unknown> = { pattern, include }
     if (rawPath !== undefined) permitArgs.path = rawPath
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "grep", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "grep", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -3068,10 +3149,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "shell", modelArgs ?? { command, args }, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "shell", modelArgs ?? { command, args }, claimNonce)
       onPermit?.(permit)
     } catch (error) {
-      onUnrun?.("permit_unavailable")
+      onUnrun?.(error instanceof PermitDeniedError ? "permit_denied" : "permit_unavailable")
       return `오류: 허가 실패: ${(error as Error).message}`
     }
     try {
@@ -3111,7 +3192,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`
     try {
-      const permit = await authorizeAnyTool(getGate(), { sid: inbox.info.id, rid, pid }, "apply_patch", modelArgs, claimNonce)
+      const permit = await authorizeAnyTool(getGate(), { sid: gateSessionID, rid, pid }, "apply_patch", modelArgs, claimNonce)
       onPermit?.(permit)
     } catch (error) {
       return `오류: 허가 실패: ${(error as Error).message}`
@@ -3297,11 +3378,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const prior = (task.messages ?? []).filter((message) => message.role !== "system")
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [{ role: "system", content: childSystem }, ...prior, { role: "user", content: task.prompt }],
         childTools,
         runTool(child, depth + 1, signal, task.id),
-        child.maxToolRounds ?? CHILD_MAX_ROUNDS,
+        child.maxToolRounds === 0 ? Infinity : (child.maxToolRounds ?? CHILD_MAX_ROUNDS),
         undefined,
         undefined,
         pluginContext(child),
@@ -3523,6 +3604,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     let currentPhase: TurnPhase | undefined
     let currentDetail: string | undefined
     const durations = new Map<TurnPhase, number>()
+    const progressLines = options.tui ? turnProgress() : undefined
     let previewText = ""
     const recordPhase = (now: number) => {
       if (currentPhase) durations.set(currentPhase, (durations.get(currentPhase) ?? 0) + Math.max(0, now - phaseStartedAt))
@@ -3584,7 +3666,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         : agentTools(activeAgent, 0)
       const turnPrompt = check
         ? "\n\n로컬 상태 확인 요청이다. 관련 근거를 읽기 전용 도구로 신속하게 확인한다. 관련 호출은 한 라운드에 묶고 같은 자료를 반복해서 찾지 않는다. 로컬에서 확인할 수 없는 부분은 답변에 밝힌다."
-        : "\n\n변경이나 산출물을 요청받으면 구현에 필요한 근거부터 확인하고, 구현과 핵심 검증을 일찍 시작한다. 독립적인 조회는 한 라운드에 묶고, 이미 확인한 자료나 같은 조건에서 실패한 조회는 반복하지 않는다."
+        : "\n\n질문이나 분석만 요청받았으면 변경하지 말고, 판단에 필요한 근거만 확인한 뒤 확인한 사실과 확인하지 못한 점을 구분해 답한다. 최근 변경이나 진행 중인 작업이 관련되면 문서·원자료와 함께 최신 작업 기록(예: DEVLOG·GOAL)도 확인해 오래된 문서와 최신 결과를 구분한다. 대상이나 범위가 불명확한 수정 요청은 바로 편집하지 말고 확인 질문으로 범위를 먼저 정한다. 변경이나 산출물을 요청받으면 구현에 필요한 근거부터 확인하고, 구현과 핵심 검증을 일찍 시작한다. 독립적인 조회는 한 라운드에 묶고, 이미 확인한 자료나 같은 조건에서 실패한 조회는 반복하지 않는다."
       // 체크포인트·중단·완료 저장을 한 경로로 모은다. 실패한 저장은 다음 저장에서 다시 시도한다.
       let committed: Message[] = conversation
       const saveProgress = (messages: Message[], repaired: string | undefined, kind: "checkpoint" | "partial" | "complete") => {
@@ -3643,16 +3725,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         )
         return answer.trim() === "계속" || /^(y|yes|예|continue)$/i.test(answer.trim()) ? "continue" : "stop"
       }
-      const roleRounds = activeAgent.maxToolRounds
-      const mainRounds = Math.min(roleRounds ?? DEFAULT_MAIN_MAX_ROUNDS, ENV_MAX_ROUNDS ?? Infinity)
+      const { rounds: mainRounds, source: mainBudgetSource } =
+        resolveMainToolRounds(activeAgent.maxToolRounds, envMaxToolRounds())
       const effectiveRounds = check ? Math.min(mainRounds, CHECK_MAX_ROUNDS) : mainRounds
-      const budgetSource: "role" | "environment" | "default" | "check" = check && CHECK_MAX_ROUNDS < mainRounds
-        ? "check"
-        : roleRounds !== undefined && roleRounds <= (ENV_MAX_ROUNDS ?? Infinity)
-          ? "role"
-          : ENV_MAX_ROUNDS !== undefined
-            ? "environment"
-            : "default"
+      const budgetSource: "role" | "environment" | "default" | "check" =
+        check && CHECK_MAX_ROUNDS < mainRounds ? "check" : mainBudgetSource
       const reasoningSource: "explicit" | "session" | "default" = reasoning === undefined
         ? "default"
         : options.reasoning !== undefined
@@ -3663,7 +3740,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           options.onChatTrace({
             type: "turn_config",
             agent: activeAgent.name,
-            maxToolRounds: effectiveRounds,
+            maxToolRounds: Number.isFinite(effectiveRounds) ? effectiveRounds : null,
             reasoningSource,
             budgetSource,
           })
@@ -3673,7 +3750,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [{ role: "system", content: prefix + (stablePrefix ? "" : runtimeContext) + turnPrompt }, ...conversation, user],
         tools,
         runTool(activeAgent, 0, controller.signal, undefined, check),
@@ -3694,7 +3771,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           // 복구는 조용히 하고, 원할 때만 대화창에 남긴다(기본 숨김).
           const notice = process.env.CROAKCODE_PERMIT_RECOVERY_NOTICE?.trim().toLowerCase()
           if (notice === "1" || notice === "true" || notice === "yes" || notice === "on") {
-            emit(`(게이트) 실행 허가 없이 기록된 ${tool} 결과를 제거하고 다시 요청한다.`)
+            emit(`(게이트) 게이트에서 확인할 수 없는 ${tool} 결과를 제외하고 다시 요청한다.`)
           }
         },
         {
@@ -3706,11 +3783,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           allowContextSummary: autoCompact,
           deferToolDefinitions: !check && config.experimental?.deferredTools === true,
           runtimeContext: stablePrefix ? runtimeContext : undefined,
+          explorationLimit: check ? undefined : resolveExplorationLimit(activeAgent.explorationLimit),
           toolBudget: check ? CHECK_MAX_TOOL_CALLS : undefined,
           onToolBegin: options.toolJournal?.beginToolAttempt,
           onPartial: persistPartial,
-          onCheckpoint: options.onCheckpoint
-            ? (messages, repaired) => saveProgress(messages, repaired, "checkpoint")
+          onCheckpoint: options.onCheckpoint || progressLines
+            ? (messages, repaired) => {
+                if (options.onCheckpoint) saveProgress(messages, repaired, "checkpoint")
+                if (progressLines && options.tui) {
+                  previewText = ""
+                  options.tui.setTurnPreview?.(null)
+                  for (const line of progressLines(messages)) options.tui.writeLine(line)
+                }
+              }
             : undefined,
           onTrace: options.onChatTrace,
           onImageLimit: (omitted) => emit(`(이미지) 이전 이미지 ${omitted}개를 모델 요청에서 생략했다. 필요하면 다시 첨부해 주세요.`),
@@ -4515,12 +4600,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           : undefined
       return {
         note,
-        items: (knownModels ?? []).map((model) => ({
-          value: model.id,
-          label: model.id,
-          description: `${model.display} (수준 ${model.levels.join("|") || "-"}${model.defaultLevel ? `, 기본 ${model.defaultLevel}` : ""})`,
-          current: model.id === activeModel,
-        })),
+        items: (knownModels ?? []).map((model) => {
+          const preferred = defaultReasoningLevel(model)
+          return {
+            value: model.id,
+            label: model.id,
+            description: `${model.display} (수준 ${model.levels.join("|") || "-"}${preferred ? `, 기본 ${preferred}` : ""})`,
+            current: model.id === activeModel,
+          }
+        }),
       }
     }
     if (kind === "variants") {
@@ -4534,6 +4622,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           items: ["none", "low", "medium", "high"].map((level) => ({ value: level, label: level, current: level === activeReasoning })),
         }
       }
+      const preferred = defaultReasoningLevel(info)
       return {
         note:
           info.levels.length === 0
@@ -4542,14 +4631,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         items: info.levels.length > 0 ? [
           ...info.levels.map((level) => ({
             value: level,
-            label: level === info.defaultLevel ? `${level} (기본)` : level,
-            current: level === activeReasoning,
+            label: level === preferred ? `${level} (기본)` : level,
+            current: level === (activeReasoning ?? preferred),
           })),
-          {
+          ...(preferred ? [] : [{
             value: "default",
             label: info.defaultLevel ? `모델 기본값 (${info.defaultLevel})` : "모델 기본값",
             current: activeReasoning === null,
-          },
+          }]),
         ] : [],
       }
     }
@@ -4789,7 +4878,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       for (const model of knownModels ?? []) {
         const mark = model.id === activeModel ? "*" : " "
         const levels = model.levels.length > 0 ? model.levels.join("|") : "-"
-        const fallback = model.defaultLevel ? ` 기본=${model.defaultLevel}` : ""
+        const preferred = defaultReasoningLevel(model)
+        const fallback = preferred ? ` 기본=${preferred}` : ""
         emit(`${mark} ${model.id} — ${model.display} (수준 ${levels}${fallback})`)
       }
       if (modelsFromCache) emit("(게이트에 닿지 않아 마지막 캐시를 썼다)")
@@ -4824,7 +4914,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (level && options.tui) saveVariantPreference(id, level)
     if (!level) {
       const saved = options.tui ? readVariantPreference(id) : null
-      level = saved && (!info || info.levels.includes(saved)) ? saved : info?.defaultLevel ?? null
+      level = saved && (!info || info.levels.includes(saved)) ? saved : defaultReasoningLevel(info)
     }
     activeModel = id
     activeReasoning = level
@@ -4851,18 +4941,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("이 모델은 추론 수준을 지원하지 않는다.")
         return
       }
+      const preferred = defaultReasoningLevel(info)
       for (const level of info.levels) {
-        const mark = level === (activeReasoning ?? info.defaultLevel) ? "*" : " "
-        const fallback = level === info.defaultLevel ? " (기본)" : ""
+        const mark = level === (activeReasoning ?? preferred) ? "*" : " "
+        const fallback = level === preferred ? " (기본)" : ""
         emit(`${mark} ${level}${fallback}`)
       }
       emit("`/variant <수준>`으로 추론 수준을 바꾼다.")
       return
     }
     if (arg.toLowerCase() === "default" || arg === "기본") {
-      activeReasoning = null
+      activeReasoning = defaultReasoningLevel(info)
       if (options.tui) saveVariantPreference(activeModel, null)
-      emit(`추론 수준: 기본 (${currentModel})`)
+      emit(`추론 수준: ${activeReasoning ?? "기본"} (${currentModel})`)
       syncStatus()
       return
     }
@@ -5249,7 +5340,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     }
   }
 
-  const summaryTranscript = (messages: Message[]): string => {
+  const summaryTranscript = (messages: Message[], requests: string): string => {
     const text = messages
       .map((message, index) => {
         const content = typeof message.content === "string" ? message.content : ""
@@ -5260,7 +5351,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       })
       .join("\n\n")
     // 오래된 대화가 아주 길면 최근 부분을 남긴다.
-    return text.length > 12_000 ? text.slice(-12_000) : text
+    return text.length > 12_000 ? requests + text.slice(requests.length - 12_000) : text
   }
 
   let compactionRunning = false
@@ -5288,6 +5379,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     const startedAt = Date.now()
     const older = history.slice(0, cut)
     const recent = history.slice(cut)
+    const requests = historicalRequests(older)
     // 압축은 chat() 밖에서 실행되므로 TUI/서버에 시작 상태를 직접 알린다.
     inbox.setStatus("busy")
     syncStatus("busy")
@@ -5309,7 +5401,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       "결정 사항, 변경한 파일, 남은 작업, 중요한 제약을 보존하고 추측은 넣지 마라.",
       focus ? `특히 다음 내용을 중심으로 정리해라: ${focus}` : "",
       "",
-      summaryTranscript(older),
+      summaryTranscript(older, requests),
     ]
       .filter(Boolean)
       .join("\n")
@@ -5320,7 +5412,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       const system = compacting.prompt ?? ["너는 대화 압축기다. 간결한 한국어 요약만 출력한다.", ...compacting.context].join("\n\n")
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [
           { role: "system", content: system },
           { role: "user", content: request },
@@ -5338,7 +5430,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         undefined,
         { compaction: true },
       )
-      const summary = result.text.trim().slice(0, 8_000)
+      const summary = result.text.trim()
       if (!summary) {
         emit("오류: 모델이 빈 요약을 돌려줬다.")
         return
@@ -5377,7 +5469,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       }
       replaceHistory(
         [
-          { role: "user", content: `[이전 대화 요약]\n${summary}` },
+          { role: "user", content: compactedHistory(requests, summary) },
           ...(autocontinue
             ? [{ role: "assistant" as const, content: "이전 대화 요약을 반영해 계속 진행한다." }]
             : []),
@@ -5579,14 +5671,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     try {
       const result = await chatTurn(
         getGate(),
-        { sid: inbox.info.id, rid: `run_${randomUUID()}` },
+        { sid: gateSessionID, rid: `run_${randomUUID()}` },
         [
           { role: "system", content: childSystem },
           { role: "user", content: prompt },
         ],
         agentTools(child, 1, false),
         runTool(child, 1, controller.signal),
-        CHILD_MAX_ROUNDS,
+        child.maxToolRounds === 0 ? Infinity : (child.maxToolRounds ?? CHILD_MAX_ROUNDS),
         model,
         model === activeModel ? (activeReasoning ?? undefined) : undefined,
         pluginContext(child),

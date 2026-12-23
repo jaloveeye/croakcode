@@ -1,0 +1,9 @@
+trial,client,first_edit,remaining,explore_requests,reads,repeated_read_args,searches,shell_or_bash,checks,next_checks,unprofiled_calls
+1,next,28,4,26,26,0,13,2,2,12=pass 31=pass,1
+2,opencode,,,2,3,0,0,28,28,,1
+3,opencode,,,28,31,0,4,2,1,,1
+4,next,30,2,28,27,0,14,2,1,12=pass,1
+5,opencode,,,28,28,0,5,2,1,,1
+6,next,22,10,20,18,0,13,2,4,12=pass 25=pass 27=unconfirmed 31=unconfirmed,1
+7,next,25,7,23,23,0,13,2,1,12=pass,1
+8,opencode,,,28,35,0,3,3,2,,1

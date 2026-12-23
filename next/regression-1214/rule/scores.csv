@@ -1,0 +1,5 @@
+trial,condition,model,task,system,schema,requests,first_edit,edits,changed,checks,check_requests,scope,original,width40,hidden,repair,passed,limit,timeout,lengths,outcome,seconds,input,output
+1,plain,litellm-head/default,9c8cff7a778ffb62,30cf3039b988d2d5,e4d9c244789babc4,32,27,3,1,pass,11,True,True,True,True,True,False,True,False,0,tool_round_limit,51.68,706383,3647
+2,given,litellm-head/default,9c8cff7a778ffb62,30cf3039b988d2d5,e4d9c244789babc4,22,17,1,1,unconfirmed pass,9 19,True,True,True,True,True,True,False,False,0,completed,37.83,333877,2495
+3,given,litellm-head/default,9c8cff7a778ffb62,30cf3039b988d2d5,e4d9c244789babc4,22,17,1,1,unconfirmed pass,11 19,True,True,True,True,True,True,False,False,0,completed,49.43,323905,2359
+4,plain,litellm-head/default,9c8cff7a778ffb62,30cf3039b988d2d5,e4d9c244789babc4,32,23,1,1,pass,,True,True,True,True,True,False,True,False,0,tool_round_limit,91.1,590645,2793

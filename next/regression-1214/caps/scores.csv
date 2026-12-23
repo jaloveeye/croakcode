@@ -1,0 +1,9 @@
+trial,client,cap,model,task,system,schema,requests,lengths,last_main,max_main_output,retry,first_edit,first_change_s,first_file,extras,public,added,over1536,implementation,test_file,scope,checks,catches,hidden,passed,limit,timeout,seconds,reported,input,output
+1,next,1536,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,32,0,tool_calls,1493,0,28,94.94,tui.test.ts,1,True,True,0,1,1,0,2,False,False,0,1,0,115.37,32,920857,4782
+2,opencode,1536,litellm-head/default,eeeb8446f96c6845,6b245e2051e6634a,bc336142b397cfcf,32,0,tool_calls,96,0,,,,0,True,False,0,0,0,0,28,False,False,0,1,0,72.8,32,313021,2865
+3,opencode,4096,litellm-head/default,eeeb8446f96c6845,6b245e2051e6634a,bc336142b397cfcf,32,0,tool_calls,160,0,,,,0,True,False,0,0,0,0,1,False,False,0,1,0,101.55,32,1379191,3198
+4,next,4096,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,32,0,tool_calls,1768,0,30,,,1,True,False,1,0,0,0,1,False,False,0,1,0,100.68,32,941862,4720
+5,opencode,4096,litellm-head/default,eeeb8446f96c6845,6b245e2051e6634a,bc336142b397cfcf,32,0,tool_calls,160,0,,,,0,True,False,0,0,0,0,1,False,False,0,1,0,102.41,32,1313141,3043
+6,next,4096,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,32,0,tool_calls,2213,0,22,104.07,test_screen.py,1,True,False,1,1,0,0,4,False,False,0,1,0,128.01,32,874702,5613
+7,next,1536,litellm-head/default,271de6c2182250a2,30cf3039b988d2d5,e4d9c244789babc4,32,0,tool_calls,339,0,25,71.09,tui.ts,0,True,False,0,1,0,0,1,False,False,0,1,0,94.53,32,805553,4092
+8,opencode,1536,litellm-head/default,eeeb8446f96c6845,6b245e2051e6634a,bc336142b397cfcf,32,0,tool_calls,160,0,,,,0,True,False,0,0,0,0,2,False,False,0,1,0,102.16,32,1388287,3402

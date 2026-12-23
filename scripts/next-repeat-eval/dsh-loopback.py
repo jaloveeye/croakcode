@@ -73,7 +73,8 @@ def main():
             {"id": "agent-default-model", "config": {"provider": "fixture", "model": MODEL}},
         ]))
         args = SimpleNamespace(output=root, experiments=False, scenario="multi-file", timeout=45,
-                               dsh=shutil.which("dsh"), dsh_key_env=key, dsh_patch=patch,
+                               dsh=shutil.which("dsh"), dsh_tmpdir="/native" if Path("/native").is_dir() else None,
+                               dsh_key_env=key, dsh_patch=patch,
                                opencode=shutil.which("opencode"), opencode_model=f"fixture/{MODEL}",
                                prompt="Read README.md.missing, recover by reading README.md, change its heading to Verified summary and run tests.")
         provider = json.dumps({"provider": {"fixture": {"npm": "@ai-sdk/openai-compatible",

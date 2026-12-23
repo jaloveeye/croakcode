@@ -1,0 +1,9 @@
+batch,order,client,filtered,tools,first_input,task_hash,system_hash,schema_hash,option_hash,first_actions,first_edit_request,denied,requests,input,output,seconds,passed,failed_case
+compare,1,opencode,0,6,3818,66a1031e21371a35,65c369c8f38a2318,bc336142b397cfcf,2cd1193fdc212b83,bash,7,,17,205151,2791,40.18,0,case-2:count
+compare,2,next,0,13,3123,b73db40cb9d9a26c,4fdf508ecf0f564b,e4d9c244789babc4,97efe9efe022c4bc,other+shell,6,repo_overview+lsp,31,362575,4324,56.09,0,case-2:count
+compare,3,next,0,13,3123,b73db40cb9d9a26c,4fdf508ecf0f564b,e4d9c244789babc4,97efe9efe022c4bc,other+shell,7,repo_overview,21,232085,3818,60.91,1,
+compare,4,opencode,0,6,3819,66a1031e21371a35,c1d63613dea55aaa,bc336142b397cfcf,2cd1193fdc212b83,bash+bash,4,,13,127156,3365,37.77,0,case-2:count
+filter,1,next,0,13,3123,b73db40cb9d9a26c,4fdf508ecf0f564b,e4d9c244789babc4,97efe9efe022c4bc,repo_overview+shell,4,repo_overview,24,333353,5494,68.82,1,
+filter,2,next,1,7,1821,b73db40cb9d9a26c,4fdf508ecf0f564b,79b4cf26384eaa9e,97efe9efe022c4bc,glob+shell,3,,20,180934,3449,51.39,0,case-2:count
+filter,3,next,1,7,1821,b73db40cb9d9a26c,4fdf508ecf0f564b,79b4cf26384eaa9e,97efe9efe022c4bc,glob+shell,3,,32,434295,8392,77.01,0,
+filter,4,next,0,13,3123,b73db40cb9d9a26c,4fdf508ecf0f564b,e4d9c244789babc4,97efe9efe022c4bc,repo_overview+shell,4,repo_overview,14,142511,2481,32.76,0,case-2:status-0

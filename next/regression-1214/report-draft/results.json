@@ -1,0 +1,156 @@
+{
+  "model_path": "litellm-head/default",
+  "reasoning": "off",
+  "temperature": 0,
+  "max_tokens": 4096,
+  "request_limit": 48,
+  "results": [
+    {
+      "condition": "before",
+      "binary_sha256": "bd1efb900803bbfd567a88a5a995c768a14261789815021b115e6fea36ccb3bd",
+      "base_revision": "000e320d92e3",
+      "source_sha256": "12b0737547b2309487649012cc4e2ed2dd163195a65fdb02fece96390e0325b0",
+      "image": "sha256:5d604f70c91d54abc007e21624d7c1a55d66ce47b598f5acb1016e10326fceb5",
+      "requests": 38,
+      "usage": {
+        "reported": 38,
+        "input": 2617789,
+        "output": 6237
+      },
+      "seconds": 71.32,
+      "termination": "error",
+      "exit": 1,
+      "first_html": null,
+      "pages": [],
+      "source_changes": [],
+      "verification": [
+        {
+          "kind": "pytest",
+          "evidence": false
+        },
+        {
+          "kind": "pytest",
+          "evidence": true,
+          "count": 65
+        }
+      ],
+      "notice_requests": [],
+      "write_selected_once": false,
+      "structured_write_result_requests": [],
+      "length_requests": [],
+      "truncated_retry": false,
+      "normal_reply": false
+    },
+    {
+      "condition": "after",
+      "binary_sha256": "20b3ced6170e57349e038683cbf6b9766c9396d45eef9c4c2e7e1ccf29ea7f26",
+      "base_revision": "000e320d92e3",
+      "source_sha256": "12b0737547b2309487649012cc4e2ed2dd163195a65fdb02fece96390e0325b0",
+      "image": "sha256:5d604f70c91d54abc007e21624d7c1a55d66ce47b598f5acb1016e10326fceb5",
+      "requests": 26,
+      "usage": {
+        "reported": 26,
+        "input": 1489973,
+        "output": 12226
+      },
+      "seconds": 108.19,
+      "termination": "error",
+      "exit": 1,
+      "first_html": null,
+      "pages": [],
+      "source_changes": [],
+      "verification": [
+        {
+          "kind": "pytest",
+          "evidence": false
+        },
+        {
+          "kind": "pytest",
+          "evidence": true,
+          "count": 65
+        }
+      ],
+      "notice_requests": [
+        24,
+        25
+      ],
+      "write_selected_once": false,
+      "structured_write_result_requests": [],
+      "length_requests": [
+        24,
+        25
+      ],
+      "truncated_retry": true,
+      "normal_reply": false
+    },
+    {
+      "condition": "forced",
+      "binary_sha256": "20b3ced6170e57349e038683cbf6b9766c9396d45eef9c4c2e7e1ccf29ea7f26",
+      "base_revision": "000e320d92e3",
+      "source_sha256": "12b0737547b2309487649012cc4e2ed2dd163195a65fdb02fece96390e0325b0",
+      "image": "sha256:5d604f70c91d54abc007e21624d7c1a55d66ce47b598f5acb1016e10326fceb5",
+      "requests": 28,
+      "usage": {
+        "reported": 28,
+        "input": 1630265,
+        "output": 11432
+      },
+      "seconds": 176.6,
+      "termination": "completed",
+      "exit": 0,
+      "first_html": {
+        "seconds": 104.69,
+        "file": "report/index.html"
+      },
+      "pages": [
+        "report/index.html"
+      ],
+      "source_changes": [],
+      "verification": [
+        {
+          "kind": "pytest",
+          "evidence": false
+        },
+        {
+          "kind": "pytest",
+          "evidence": true,
+          "count": 65
+        },
+        {
+          "kind": "loopback",
+          "evidence": true
+        },
+        {
+          "kind": "pytest",
+          "evidence": true,
+          "count": 65
+        }
+      ],
+      "notice_requests": [
+        22,
+        23
+      ],
+      "write_selected_once": true,
+      "structured_write_result_requests": [
+        24
+      ],
+      "length_requests": [
+        22
+      ],
+      "truncated_retry": true,
+      "normal_reply": true,
+      "browser": {
+        "path": "report/index.html",
+        "sha256": "ff2be474c9e4a214a1efd3eed253aa22dddcaaf1ef820b0645953981ac158f5f",
+        "bytes": 8848,
+        "http_matches": true,
+        "static_title": true,
+        "static_body": true,
+        "browser_ok": true,
+        "body_chars": 3220,
+        "missing_local_resources": 0,
+        "script_exceptions": 0
+      }
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { diffContext, diffStat, MAX_EDIT_CONTEXT_BYTES, patchContext } from "./edit-context"
+import { diffContext, diffStat, editReferences, MAX_EDIT_CONTEXT_BYTES, patchContext } from "./edit-context"
 import { parsePatch } from "./patch"
 
 describe("diffContext", () => {
@@ -101,5 +101,39 @@ describe("patchContext", () => {
     expect(diff).toContain("+A")
     expect(diff).toContain("-b")
     expect(diff).toContain("+B")
+  })
+})
+
+describe("editReferences", () => {
+  test("변경 뒤 줄 번호로 먼 선언과 호출을 보여주고 변경 전 값은 제외한다", () => {
+    const before = ["def parse(log):", ...Array(5).fill("    # context"), "    return old",
+      ...Array(8).fill(""), "count, ok = parse(log)", "if not ok: failed = True"].join("\r\n")
+    const after = before.replace("return old", "n = 1\r\n    return n")
+    const refs = editReferences(before, after)
+    expect(refs).toContain("1: def parse(log):")
+    expect(refs).toContain("17: count, ok = parse(log)")
+    expect(refs).toContain("18: if not ok: failed = True")
+    expect(refs).not.toContain("return old")
+    expect(refs).not.toContain("return n")
+  })
+
+  test("이름 변경 뒤 남아 있는 호출과 새 호출을 구분하고 주석과 유사 이름을 제외한다", () => {
+    const before = ["export function foo() {}", ...Array(6).fill(""), "// foo()", "notfoo()", "foo()", "bar()"].join("\n")
+    const refs = editReferences(before, before.replace("function foo", "function bar"))
+    expect(refs).toContain("10: foo()")
+    expect(refs).toContain("11: bar()")
+    expect(refs).not.toContain("// foo")
+    expect(refs).not.toContain("notfoo")
+  })
+
+  test("많은 호출과 다중 바이트 문자가 있어도 제한 안에서 온전한 줄만 반환한다", () => {
+    const before = ["fn work() {}", ...Array(40).fill('work("' + "가".repeat(100) + '")')].join("\n")
+    const refs = editReferences(before, before.replace("{}", "{ true }"))
+    expect(refs).toContain("work(")
+    expect(Buffer.byteLength(refs)).toBeLessThanOrEqual(1536)
+    expect(refs.split("\n").length).toBeLessThanOrEqual(11)
+    expect(refs).toEndWith('")')
+    expect(editReferences(before, before)).toBe("")
+    expect(editReferences("x", "y")).toBe("")
   })
 })

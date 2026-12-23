@@ -1,0 +1,5 @@
+trial,rg,model,passed,requests,limit,timeout,first_edit_proposal,first_change_s,reads,unknown,lines,overlap,unique,tui_unique,toast,rule,selection,hidden,detects_original,scope,input
+1,0,litellm-head/default,0,32,1,0,23,24.98,16,0,4548,0,4548,4104,10,16,17,False,False,False,996289
+2,1,litellm-head/default,0,32,1,0,23,27.39,21,0,1965,41,1924,1540,6,5,9,False,False,False,782518
+3,1,litellm-head/default,0,25,0,0,,,23,0,2160,55,2105,1721,6,5,9,False,False,False,574217
+4,0,litellm-head/default,0,32,1,0,23,17.88,16,0,4548,0,4548,4104,10,16,17,False,False,False,996289

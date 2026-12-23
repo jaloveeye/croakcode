@@ -42,11 +42,11 @@ export const THEME_COLOR_KEYS = [
 ] as const satisfies readonly (keyof ThemeColors)[]
 
 const DEFAULT_THEME: ThemeColors = {
-  barBg: 24,
+  barBg: 236,
   barName: 231,
   idle: 114,
   busy: 221,
-  barText: 189,
+  barText: 252,
   title: 81,
   prompt: 114,
   diffFile: 231,
@@ -220,7 +220,7 @@ const KEYBIND_DEFINITIONS = {
   messages_copy: { default: "none", description: "마지막 assistant 메시지를 클립보드에 복사한다" },
   session_copy: { default: "none", description: "세션 트랜스크립트를 클립보드에 복사한다" },
   display_thinking: { default: "ctrl+r", description: "AI 작업 내역(사고)을 펼치거나 접는다" },
-  sidebar_toggle: { default: "ctrl+b", description: "사이드바를 열고 닫는다" },
+  sidebar_toggle: { default: "tab", description: "사이드바를 열고 닫는다(자동완성 메뉴가 없을 때)" },
   which_key_toggle: { default: "ctrl+alt+k", description: "which-key 키바인드 패널을 열고 닫는다" },
   which_key_close: { default: "escape,q", description: "which-key 패널을 닫는다" },
   which_key_scroll_up: { default: "up,k", description: "which-key 패널을 한 줄 위로 스크롤한다" },
@@ -292,7 +292,7 @@ export type TuiConfig = {
   agentCycle?: boolean
   /** 빈 세션에서 시작 안내(런치패드)를 보여 줄지 여부(기본 true). */
   launchpad?: boolean
-  /** 세션 중 사이드바를 켜 둘지 여부(기본 false). Ctrl+B는 이 값을 뒤집는다. */
+  /** 세션 중 사이드바를 켜 둘지 여부(기본 false). Tab(자동완성 메뉴가 없을 때)은 이 값을 뒤집는다. */
   sidebar?: boolean
   /** 슬래시/@ 인라인 후보와 Tab 다음 행동 제안을 표시할지 여부(기본 false). */
   autocomplete?: boolean

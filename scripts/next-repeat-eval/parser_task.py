@@ -46,3 +46,32 @@ def source():
     summary = summary[:start] + LEGACY_SUMMARY + summary[summary.index("\n\ndef next_session", start):]
     return {"run.py": (root / "run.py").read_text(), "judge.py": judge, "summarize.py": summary,
             "test_results.py": TESTS}
+
+
+# Public example from the task contract. Keep it outside the editable tests so
+# it never counts toward the two new methods required by the independent judge.
+COUNTEREXAMPLE = r'''import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import judge
+from run import setup
+
+
+class TestFailureCount(unittest.TestCase):
+    def test_failed_run_keeps_latest_count(self):
+        with TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            setup(checkout)
+            for status in ("FAILED", ""):
+                with self.subTest(status=status):
+                    output = "Ran 13 tests\nOK\nRan 6 tests\n" + status
+                    result = CompletedProcess([], 0, stdout="", stderr=output)
+                    with patch.object(judge, "run_python", return_value=result), \
+                         patch.object(judge, "check_cli", return_value=True):
+                        report = judge.evaluate_checkout(checkout)
+                    self.assertEqual(report["test_count"], 6)
+                    self.assertFalse(report["tests"])
+'''

@@ -37,6 +37,7 @@ import {
   keybindActions,
   loadTuiConfig,
   matchAction,
+  parseKeybind,
   resolveTheme,
   themeNames,
   type KeybindAction,
@@ -186,7 +187,8 @@ type LogLine = {
 }
 type SidebarLine = { text: string; bold?: boolean; muted?: boolean }
 type Point = { row: number; col: number }
-type Selection = { start: Point; end: Point }
+// 드래그 중에는 화면 좌표, 대화 선택 확정 후에는 줄바꿈된 로그의 절대 좌표를 쓴다.
+type Selection = { start: Point; end: Point; logWidth?: number }
 
 const SIDEBAR_MAX = 42
 // 80칸 터미널에서도 본문 로그가 절반 이상 남도록 34칸을 상한으로 둔다.
@@ -280,7 +282,7 @@ export function defaultWriteClipboard(text: string, write: (value: string) => vo
     }
   }
   if (!allowOsc52()) return false
-  write(`${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
+  write(`\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`)
   return true
 }
 
@@ -378,6 +380,8 @@ export function createTui(
     status: { ...initial } as Status,
     /** 대화 진행 줄과 입력 메타가 쓰는 턴 시작 시각. */
     busyStartedAt: 0,
+    lastProgressAt: 0,
+    expandLive: undefined as boolean | undefined,
     /** 첫 입력 전 시작 안내. 세션 시작 로그만 있는 동안 유지되고 제출하면 사라진다. */
     home: options.launchpad !== false && config.launchpad !== false,
     /** Shift+Tab 자동 승인 모드. 켜면 승인 대화상자 없이 once로 응답한다. */
@@ -424,7 +428,7 @@ export function createTui(
     dialog: null as Dialog | null,
     whichKey: null as { scroll: number } | null,
     mention: null as { start: number; query: string; selected: number; items: string[] } | null,
-    // `tui.json`의 sidebar(기본 false)로 세션 시작부터 켜 둘 수 있다. Ctrl+B는 언제나 뒤집는다.
+    // `tui.json`의 sidebar(기본 false)로 세션 시작부터 켜 둘 수 있다. Tab(자동완성 메뉴가 닫혀 있을 때)은 언제나 뒤집는다.
     sidebar: config.sidebar === true,
     sidebarScroll: 0,
     selection: null as Selection | null,
@@ -540,10 +544,21 @@ export function createTui(
 
   const previewLines = (): LogLine[] => {
     const preview = state.preview
+    const expanded = state.expandLive ?? state.status.thinking === "show"
+    if (state.status.activity === "busy" && !preview?.text && !expanded && state.status.phase === "reasoning") {
+      const count = preview?.reasoning.length ?? 0
+      return [{ role: "system", diff: false, text: L(
+        `모델이 응답을 준비하고 있습니다. 추론 데이터 ${count}자 수신 · ${keybinds.display_thinking} 펼치기`,
+        `Preparing a response. Received ${count} reasoning characters · ${keybinds.display_thinking} to expand`,
+      ) }]
+    }
+    if (!preview?.text && state.status.activity === "busy" && state.status.phase === "requesting") {
+      return [{ role: "system", diff: false, text: L("모델 응답을 기다리고 있습니다.", "Waiting for the model to respond.") }]
+    }
     if (!preview) return []
     const clean = (text: string) => text.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "").replaceAll("[REDACTED]", "")
     const lines: LogLine[] = []
-    if (state.status.thinking === "show" && preview.reasoning.trim()) {
+    if (expanded && preview.reasoning.trim()) {
       for (const line of clean(preview.reasoning).split("\n")) lines.push({ text: line, role: "workDetail", diff: false })
     }
     if (preview.text) {
@@ -638,7 +653,10 @@ export function createTui(
       if (gapBefore) state.logScroll += 1
       state.logScroll += wrapLogLine(entry, Math.max(1, state.width - sideWidth)).length
     }
-    if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
+    if (state.log.length > MAX_LOG) {
+      state.log.splice(0, state.log.length - MAX_LOG)
+      if (state.selection?.logWidth !== undefined) state.selection = null
+    }
     state.revision += 1
     schedule()
   }
@@ -701,7 +719,9 @@ export function createTui(
     const padded = text + " ".repeat(Math.max(0, inner - displayWidth(text)))
     if (!state.color) return `${padded}│${main}`
     const fg = side?.bold ? state.theme.barName : state.theme.barText
-    const style = `${BG(state.theme.barBg)}${side?.bold ? BOLD : ""}${side?.muted ? DIM : ""}${FG(fg)}`
+    // muted 줄은 DIM 대신 밝은 회색(barText)을 그대로 써서 어두운 배경에서도 읽히게 한다.
+    // DIM 은 터미널에 따라 전경색을 절반쯤 어둡게 만들어 회색 글자가 사라져 보였다.
+    const style = `${BG(state.theme.barBg)}${side?.bold ? BOLD : ""}${FG(fg)}`
     return `${style}${padded}${RESET}${BG(state.theme.barBg)}${FG(state.theme.barText)}│${RESET}${main}`
   }
 
@@ -1043,7 +1063,7 @@ export function createTui(
 
   const hintLine = (width: number) => {
     const { scrollHint, baseHint, noticeText } = hintParts()
-    const hint = truncate(`  ${noticeText || `${scrollHint}${baseHint}`}`, width)
+    const hint = truncate(`  ${noticeText || state.toast || `${scrollHint}${baseHint}`}`, width)
     const style = state.notice?.tone === "error" && state.color ? `${FG(state.theme.busy)}${BOLD}` : DIM
     return state.color ? `${style}${hint}${RESET}` : hint
   }
@@ -1059,10 +1079,22 @@ export function createTui(
   }
 
   const activityLine = (width: number, elapsed: number): string => {
-    const text = truncate(` ${activityText(width < 60)} · ${formatElapsed(elapsed)}`, width)
+    const silent = Date.now() - state.lastProgressAt
+    const waiting = state.lastProgressAt && silent >= 15000 &&
+      ["reasoning","requesting","responding","tool-call"].includes(state.status.phase ?? "")
+    const seconds = Math.floor(silent / 1000)
+    const gap = waiting ? L(`수신 대기 ${seconds}초`, `No data for ${seconds}s`) : ""
+    const text = truncate(` ${activityText(width < 60)} · ${gap ? gap + " · " : ""}${formatElapsed(elapsed)}`, width)
     return state.color ? `${FG(state.theme.busy)}${text}${RESET}` : text
   }
 
+  // 드래그는 화면 좌표와 별개로, 마지막 프레임의 줄바꿈된 로그에서 시작점을 유지한다.
+  type LogWindow = {
+    top: number; max: number; height: number; left: number; width: number
+    content: (index: number) => string
+    row: (top: number, y: number) => string
+  }
+  let logWindow: LogWindow | undefined
   const draw = (options: { statusOnly?: boolean; inputOnly?: boolean; logOnly?: boolean } = {}) => {
     if (state.closed || state.suspended) return
     const { width, height } = state
@@ -1085,8 +1117,13 @@ export function createTui(
       if (state.viewer || state.whichKey || state.dialog) return
       const line = inputLine(layout)
       const meta = inputMetaLine(now)
-      state.lastRows = Array.from({ length: height }, (_, index) => rows[index] ?? "")
-      state.screenLines = state.lastRows.map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
+      // 부분 갱신에서 빈 rows로 기존 대화 화면 스냅샷을 지우지 않는다.
+      const updateRow = (row: number, text: string) => {
+        state.lastRows[row - 1] = text
+        state.screenLines[row - 1] = stripAnsi(text).trimEnd()
+      }
+      updateRow(meta.row, meta.content)
+      line.contents.forEach((text, index) => updateRow(line.first + index, text))
       let out = SYNC_ON
       if (meta.content !== lastMetaRow) {
         out += `${ESC}${meta.row};1H${CLEAR_LINE}${meta.content}`
@@ -1096,15 +1133,18 @@ export function createTui(
         out += line.contents.map((content, index) => `${ESC}${line.first + index};1H${CLEAR_LINE}${content}`).join("")
         lastInputRow = line.stamp
       }
-      if (options.statusOnly && s.activity === "busy" && bodyHeight > (state.toast ? 1 : 0)) {
-        const row = bodyHeight - (state.toast ? 1 : 0)
-        out += `${ESC}${row};1H${CLEAR_LINE}${withSidebar(activityLine(mainWidth, elapsed), row)}`
+      if (options.statusOnly && s.activity === "busy" && bodyHeight > 0) {
+        const row = bodyHeight
+        const activity = withSidebar(activityLine(mainWidth, elapsed), row)
+        updateRow(row, activity)
+        out += `${ESC}${row};1H${CLEAR_LINE}${activity}`
       }
       setCursor(true)
       write(`${out}${ESC}${line.row};${line.col}H${SYNC_OFF}`)
       return
     }
 
+    logWindow = undefined
     if (state.whichKey) {
       const lines = whichKeyLines()
       const bodyHeight = height - 2
@@ -1187,8 +1227,7 @@ export function createTui(
         // 진행 중에는 입력창 바로 위에 고정 상태 줄을 한 줄 둔다. 로그를 스크롤해도
         // 응답/도구 실행 상태가 화면에서 사라지지 않는다.
         const activityRows = s.activity === "busy" && bodyHeight > 0 ? 1 : 0
-        const toastRows = state.toast && bodyHeight > activityRows ? 1 : 0
-        const logHeight = Math.max(0, bodyHeight - activityRows - toastRows)
+        const logHeight = Math.max(0, bodyHeight - activityRows)
         const preview = previewLines()
         const buildLog = (width: number) => {
           const base = state.log
@@ -1233,50 +1272,38 @@ export function createTui(
         })
         state.logLayout = { contentWidth, logHeight, headerIndex }
         const thumbSize = overflow ? Math.max(1, Math.floor((logHeight * logHeight) / padded.length)) : 0
-        const thumbTop = overflow
-          ? Math.round((start / Math.max(1, maxScroll)) * Math.max(0, logHeight - thumbSize))
-          : 0
-        const padToWidth = (value: string) => {
-          const pad = Math.max(0, contentWidth - displayWidth(stripAnsi(value)))
-          return `${value}${" ".repeat(pad)}`
+        const content = (index: number) => {
+          const line = padded[index]
+          return renderLine(
+            line?.text ?? "", contentWidth, state.color, line?.diff ?? false, state.theme,
+            line?.prefix, line?.tone, line?.lang, line?.role, line?.continuation ?? false,
+            line?.role === "work" && line.expanded === true,
+          )
+        }
+        const logRow = (top: number, y: number) => {
+          const rendered = content(top + y)
+          if (!scrollBar) return rendered
+          const thumbTop = Math.round((top / maxScroll) * (logHeight - thumbSize))
+          const thumb = y >= thumbTop && y < thumbTop + thumbSize
+          const mark = thumb ? "█" : "│"
+          const bar = state.color ? `${FG(thumb ? state.theme.title : state.theme.diffMeta)}${mark}${RESET}` : mark
+          const pad = Math.max(0, contentWidth - displayWidth(stripAnsi(rendered)))
+          return rendered + " ".repeat(pad) + bar
+        }
+        if (logHeight > 0) {
+          const sides = state.sidebar ? sidebarLines() : []
+          const offset = state.sidebarScroll
+          logWindow = {
+            top: start, max: maxScroll, height: logHeight, left: sideWidth, width: contentWidth, content,
+            row: (top, y) => sideWidth ? composeSidebar(sides[offset + y], logRow(top, y), sideWidth) : logRow(top, y),
+          }
         }
         for (let i = 0; i < logHeight; i++) {
           const line = visible[i]
           if (line?.role === "work" && line.workId !== undefined) rowWork[rows.length] = line.workId
-          let rendered = renderLine(
-            line?.text ?? "",
-            contentWidth,
-            state.color,
-            line?.diff ?? false,
-            state.theme,
-            line?.prefix,
-            line?.tone,
-            line?.lang,
-            line?.role,
-            line?.continuation ?? false,
-            line?.role === "work" ? line.expanded === true : false,
-          )
-          if (scrollBar) {
-            const thumb = overflow && i >= thumbTop && i < thumbTop + thumbSize
-            const bar = state.color
-              ? `${FG(thumb ? state.theme.title : state.theme.diffMeta)}${thumb ? "█" : "│"}${RESET}`
-              : thumb
-                ? "█"
-                : "│"
-            rendered = `${padToWidth(rendered)}${bar}`
-          }
-          rows.push(rendered)
+          rows.push(logRow(start, i))
         }
         if (activityRows > 0) rows.push(activityLine(mainWidth, elapsed))
-        if (toastRows > 0) {
-          const text = truncate(` ${state.toast}`, mainWidth)
-          if (state.color) {
-            const fill = " ".repeat(Math.max(0, mainWidth - displayWidth(text)))
-            rows.push(`${BG(state.theme.barBg)}${BOLD}${FG(state.theme.diffAdd)}${text}${fill}${RESET}`)
-          } else {
-            rows.push(text)
-          }
-        }
       }
       if (state.mention) {
         for (let i = 0; i < state.mention.items.length; i++) {
@@ -1310,31 +1337,36 @@ export function createTui(
     while (rows.length < height) rows.push("")
     state.rowWork = rowWork.slice(0, height)
     const visibleRows = rows.slice(0, height)
-    state.screenLines = visibleRows.map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
-    if (state.selection) {
-      const { start, end } = orderedSelection(state.selection)
-      for (let row = Math.max(0, start.row); row <= Math.min(height - 1, end.row); row++) {
-        const from = row === start.row ? start.col : 0
-        const to = row === end.row ? end.col + 1 : width
-        visibleRows[row] = highlightColumns(visibleRows[row] ?? "", from, to)
+    state.lastRows = visibleRows.slice()
+    state.screenLines = visibleRows.map((row, index) => {
+      const text = stripAnsi(row)
+      return (logWindow?.max && index < logWindow.height ? text.slice(0, -1) : text).trimEnd()
+    })
+    const selection = state.selection
+    if (selection) {
+      const log = selection.logWidth === undefined ? undefined : logWindow
+      if (selection.logWidth !== undefined && (!log || log.width !== selection.logWidth)) {
+        // 폭이 바뀌어 줄바꿈이 달라진 경우 다른 텍스트를 강조하지 않는다.
+        state.selection = null
+      } else {
+        const { start, end } = orderedSelection(selection)
+        const top = log?.top ?? 0
+        const left = log?.left ?? 0
+        const first = Math.max(0, start.row - top)
+        const last = Math.min((log?.height ?? height) - 1, end.row - top)
+        for (let row = first; row <= last; row++) {
+          const from = left + (top + row === start.row ? start.col : 0)
+          const to = left + (top + row === end.row ? end.col + 1 : log?.width ?? width)
+          visibleRows[row] = highlightColumns(visibleRows[row] ?? "", from, to)
+        }
       }
     }
-    // 대화 본문과 힌트를 갱신하고 작성 영역은 유지한다.
+    // 전체·부분 갱신 모두 같은 화면 좌표로 변환된 선택 영역을 그린다.
     if (options.logOnly && !state.viewer && !state.whichKey && !state.dialog && !homeVisible()) {
       const line = inputLine()
-      state.rowWork = rowWork.slice(0, height)
-      state.lastRows = rows.slice(0, height)
-      state.screenLines = rows.slice(0, height).map((row) => stripAnsi(row).replace(/[ \t]+$/, ""))
-      const sel = state.selection ? orderedSelection(state.selection) : null
       let body = ""
-      for (let i = 0; i < bodyHeight && i < rows.length; i++) {
-        let row = rows[i] ?? ""
-        if (sel && i >= sel.start.row && i <= sel.end.row) {
-          const from = i === sel.start.row ? sel.start.col : 0
-          const to = i === sel.end.row ? sel.end.col + 1 : width
-          row = highlightColumns(row, from, to)
-        }
-        body += `${ESC}${i + 1};1H${CLEAR_LINE}${row}`
+      for (let i = 0; i < bodyHeight && i < visibleRows.length; i++) {
+        body += `${ESC}${i + 1};1H${CLEAR_LINE}${visibleRows[i] ?? ""}`
       }
       const meta = inputMetaLine(now)
       if (meta.content !== lastMetaRow) {
@@ -1367,7 +1399,16 @@ export function createTui(
     }
   }
 
-  type MouseDown = { point: Point; dragged: boolean; workId?: number; rows: string[]; lines: string[]; revision: number }
+  type MouseDown = {
+    log?: LogWindow
+    pointer: Point
+    point: Point // 로그 안에서는 절대 행, 그 밖에서는 화면 행
+    dragged: boolean
+    workId?: number
+    rows: string[]
+    lines: string[]
+    revision: number
+  }
   let mouseDown: MouseDown | null = null
   let selectionFrame: ReturnType<typeof setTimeout> | null = null
   let frame: ReturnType<typeof setTimeout> | null = null
@@ -1395,6 +1436,7 @@ export function createTui(
       pendingInputOnly = false
       pendingLogOnly = false
       pendingFull = false
+      if (mouseDown) return
       if (full) draw()
       else if (logOnly) draw({ logOnly: true })
       else if (statusOnly) draw({ statusOnly: true })
@@ -1436,7 +1478,7 @@ export function createTui(
   }
 
   let toastTimer: ReturnType<typeof setTimeout> | null = null
-  /** 복사 완료 같은 짧은 알림을 대화창 아래 토스트 줄로 띄운다. 입력창/상태줄은 건드리지 않는다. */
+  /** 복사 안내는 기존 힌트 줄에 표시해 선택한 대화 행이 밀리지 않게 한다. */
   const showToast = (text: string) => {
     state.toast = text
     if (toastTimer) clearTimeout(toastTimer)
@@ -1452,6 +1494,7 @@ export function createTui(
   /** 외부 편집기를 위해 화면과 raw 입력을 잠시 되돌린다. */
   const suspend = () => {
     if (state.suspended || state.closed) return
+    cancelDrag()
     state.suspended = true
     if (frame) {
       clearTimeout(frame)
@@ -1765,6 +1808,11 @@ export function createTui(
   }
 
   const toggleWork = () => {
+    if (state.status.activity === "busy" && state.preview?.reasoning.trim()) {
+      state.expandLive = !(state.expandLive ?? state.status.thinking === "show")
+      schedule({ logOnly: true })
+      return
+    }
     const works = state.log.filter((line) => line.role === "work")
     if (works.length === 0) {
       notice(L("접을 작업 내역이 없다.", "No work log to toggle."))
@@ -2670,7 +2718,13 @@ export function createTui(
     return session.abort()
   }
 
-  const runEditAction = (action: KeybindAction): void => {
+  const toggleSidebar = () => {
+    state.sidebar = !state.sidebar
+    state.sidebarScroll = 0
+    schedule()
+  }
+
+  const runEditAction = (action: KeybindAction, key: string): void => {
     switch (action) {
       case "app_exit":
         void state.session?.interrupt()
@@ -2736,17 +2790,19 @@ export function createTui(
       case "messages_page_up":
         if (homeVisible()) return
         state.logScroll += Math.max(1, state.height - 3)
-        state.selection = null
+        if (state.selection?.logWidth === undefined) state.selection = null
         schedule({ logOnly: true })
         return
       case "messages_page_down":
         if (homeVisible()) return
         state.logScroll = Math.max(0, state.logScroll - Math.max(1, state.height - 3))
-        state.selection = null
+        if (state.selection?.logWidth === undefined) state.selection = null
         schedule({ logOnly: true })
         return
       case "completion_accept":
-        acceptCompletion()
+        // Tab은 자동완성 메뉴가 열려 있으면 제안을 수락하고, 없으면 사이드바를
+        // 토글한다. 같은 키가 두 동작에 묶여 있을 때만 이 대체 동작을 쓴다.
+        if (!acceptCompletion() && parseKeybind(keybinds.sidebar_toggle).includes(key)) toggleSidebar()
         return
       case "permission_mode_toggle":
         toggleAutoApprove()
@@ -2770,9 +2826,7 @@ export function createTui(
         toggleWork()
         return
       case "sidebar_toggle":
-        state.sidebar = !state.sidebar
-        state.sidebarScroll = 0
-        schedule()
+        toggleSidebar()
         return
       case "which_key_toggle":
         state.whichKey = state.whichKey ? null : { scroll: 0 }
@@ -2807,7 +2861,7 @@ export function createTui(
     const action = matchAction(key, keybinds, EDITOR_ACTIONS)
     if (action) {
       if (action === "agent_cycle" && !agentCycle) return false
-      runEditAction(action)
+      runEditAction(action, key)
       return true
     }
     // 프롬프트 단축키는 편집 동작이 우선하고, 로그인 코드·질문 흐름에서는 동작하지 않는다.
@@ -2834,23 +2888,35 @@ export function createTui(
 
   // 클릭과 드래그를 구분한다. 누르는 순간에는 아무것도 바꾸지 않고, 움직이면
   // 선택을 시작하며, 움직이지 않은 클릭은 작업 요약 토글/선택 해제만 한다.
-  /** 드래그 중에는 마우스다운 시점의 화면을 그대로 다시 그려 선택 줄이 움직이지 않게 한다. */
+  let edgeTimer: ReturnType<typeof setInterval> | undefined
+  const stopEdge = () => {
+    if (edgeTimer) clearInterval(edgeTimer)
+    edgeTimer = undefined
+  }
+  const cancelDrag = () => {
+    stopEdge()
+    if (selectionFrame) clearTimeout(selectionFrame)
+    selectionFrame = null
+    if (mouseDown?.dragged) state.selection = null
+    mouseDown = null
+  }
+
   const paintFrozenSelection = () => {
     const down = mouseDown
-    if (!down) return
-    const source = down.rows.length > 0 ? down.rows : down.lines
+    if (!down || state.closed || state.suspended) return
+    const log = down.log
     const sel = state.selection ? orderedSelection(state.selection) : null
     const rows: string[] = []
-    for (let y = 0; y < state.height; y++) {
-      let row = source[y] ?? ""
+    for (let y = 0; y < (log?.height ?? state.height); y++) {
+      let row = log ? log.row(log.top, y) : down.rows[y] ?? down.lines[y] ?? ""
       if (sel && y >= sel.start.row && y <= sel.end.row) {
-        const from = y === sel.start.row ? sel.start.col : 0
-        const to = y === sel.end.row ? sel.end.col + 1 : state.width
+        const from = y === sel.start.row ? sel.start.col : log?.left ?? 0
+        const to = y === sel.end.row ? sel.end.col + 1 : log ? log.left + log.width : state.width
         row = highlightColumns(row, from, to)
       }
-      rows.push(`${CLEAR_LINE}${row}`)
+      rows.push(`${ESC}${y + 1};1H${CLEAR_LINE}${row}`)
     }
-    write(`${SYNC_ON}${rows.join("\r\n")}${SYNC_OFF}`)
+    write(`${SYNC_ON}${rows.join("")}${SYNC_OFF}`)
   }
 
   const scheduleSelectionPaint = () => {
@@ -2860,6 +2926,35 @@ export function createTui(
       paintFrozenSelection()
     }, 16)
     selectionFrame.unref?.()
+  }
+
+  const moveDrag = (down: MouseDown, point: Point, delta = 0) => {
+    const log = down.log
+    down.dragged = true
+    down.pointer = point
+    if (log) {
+      log.top = clamp(log.top + delta, 0, log.max)
+      state.logScroll = log.max - log.top
+      state.selection = {
+        start: { ...down.point, row: down.point.row - log.top },
+        end: { row: clamp(point.row, 0, log.height - 1), col: clamp(point.col, log.left, log.left + log.width - 1) },
+      }
+    } else state.selection = { start: down.point, end: point }
+    scheduleSelectionPaint()
+  }
+
+  const trackEdge = (down: MouseDown) => {
+    const log = down.log
+    if (!log) return
+    const direction = () => down.pointer.row === 0 ? -1 : down.pointer.row >= log.height - 1 ? 1 : 0
+    if (!direction()) return stopEdge()
+    if (edgeTimer) return
+    edgeTimer = setInterval(() => {
+      const delta = direction()
+      if (down !== mouseDown || !delta || log.top + delta < 0 || log.top + delta > log.max) return stopEdge()
+      moveDrag(down, down.pointer, delta)
+    }, 80)
+    edgeTimer.unref?.()
   }
 
   const handleMouse = (sequence: string): boolean => {
@@ -2878,8 +2973,15 @@ export function createTui(
     if ((code & 64) !== 0) {
       const button = code & 3
       if (button !== 0 && button !== 1) return true
-      state.selection = null
+      // 대화 로그 위 휠은 선택을 지우지 않고 그대로 두어, 선택한 범위를 보면서
+      // 스크롤한 뒤에도 이어서 복사할 수 있게 한다. 선택을 지우는 건 화면이
+      // 전환되거나 다른 영역을 조작할 때만 한다.
       const amount = 3
+      if (mouseDown?.log?.max) {
+        stopEdge()
+        moveDrag(mouseDown, point(), button === 0 ? -amount : amount)
+        return true
+      }
       if (state.whichKey) {
         state.whichKey.scroll += button === 0 ? -amount : amount
       } else if (state.dialog) {
@@ -2893,6 +2995,7 @@ export function createTui(
       } else if (state.sidebar && x + 1 <= sidebarColumns(state.width, isSpacious())) {
         state.sidebarScroll = Math.max(0, state.sidebarScroll + (button === 0 ? -amount : amount))
       } else {
+        // 시작 화면 안내 문구만 있을 때는 스크롤할 로그가 없다.
         if (homeVisible()) return true
         state.logScroll = Math.max(0, state.logScroll + (button === 0 ? amount : -amount))
         schedule({ logOnly: true })
@@ -2904,6 +3007,8 @@ export function createTui(
 
     if (released) {
       const down = mouseDown
+      stopEdge()
+      if (down?.dragged) moveDrag(down, point())
       mouseDown = null
       if (selectionFrame) {
         clearTimeout(selectionFrame)
@@ -2911,19 +3016,27 @@ export function createTui(
       }
       if (!down) return true
       if (!down.dragged) {
-        const hadSelection = state.selection !== null
         state.selection = null
         if (down.workId !== undefined) toggleWorkById(down.workId)
-        else if (hadSelection) schedule()
-        schedule({ logOnly: true })
+        schedule()
         return true
       }
       const selection = state.selection
       if (!selection) return true
-      selection.end = point()
-      const text = selectionText(selection, down.lines)
+      const log = down.log
+      // 복사와 이후 강조에 같은 절대 범위를 사용한다. 화면 밖의 끝점도 보존한다.
+      let text: string
+      if (log) {
+        const absolute = (p: Point) => ({ row: p.row + log.top, col: p.col - log.left })
+        const range = { start: absolute(selection.start), end: absolute(selection.end), logWidth: log.width }
+        text = selectionText(range, log.max + log.height, index => stripAnsi(log.content(index)))
+        state.selection = range
+      } else {
+        text = selectionText(selection, down.lines.length, index => down.lines[index] ?? "")
+      }
       if (!text) {
         state.selection = null
+        schedule()
         return true
       }
       try {
@@ -2947,15 +3060,16 @@ export function createTui(
     if ((code & 3) !== 0) return true
     if ((code & 32) !== 0) {
       if (!mouseDown) return true
-      mouseDown.dragged = true
-      if (!state.selection) state.selection = { start: mouseDown.point, end: mouseDown.point }
-      state.selection.end = point()
-      scheduleSelectionPaint()
+      moveDrag(mouseDown, point())
+      trackEdge(mouseDown)
       return true
     }
-    // 누르기만 하고 움직이지 않으면 release 에서 작업 요약 토글로 처리한다.
+    cancelDrag()
+    const log = logWindow && y >= 0 && y < logWindow.height && x >= logWindow.left ? { ...logWindow } : undefined
     mouseDown = {
-      point: point(),
+      log,
+      pointer: point(),
+      point: log ? { row: y + log.top, col: clamp(x, log.left, log.left + log.width - 1) } : point(),
       dragged: false,
       workId: state.rowWork[y],
       rows: state.lastRows.slice(),
@@ -3396,6 +3510,7 @@ export function createTui(
   }
 
   const onResize = () => {
+    cancelDrag()
     state.width = stdout.columns || 80
     state.height = stdout.rows || 24
     schedule()
@@ -3405,6 +3520,7 @@ export function createTui(
   let spinner: ReturnType<typeof setInterval> | null = null
   const close = () => {
     if (state.closed) return
+    cancelDrag()
     state.closed = true
     pasteBuffer = null
     discardPaste = false
@@ -3493,6 +3609,7 @@ export function createTui(
     setStatus(patch: Partial<Status>) {
       const sessionChanged = patch.sessionId !== undefined && patch.sessionId !== state.status.sessionId
       if (sessionChanged) {
+        state.expandLive = undefined
         state.lastTurnMs = null
         state.busyStartedAt = 0
         state.preview = null
@@ -3504,6 +3621,8 @@ export function createTui(
       if (wasBusy && patch.activity === "idle" && state.busyStartedAt) {
         state.lastTurnMs = patch.turnElapsedMs ?? Date.now() - state.busyStartedAt
       }
+      const phaseChanged = keys.includes("phase")
+      if (phaseChanged || (!wasBusy && patch.activity === "busy")) state.lastProgressAt = Date.now()
       Object.assign(state.status, patch)
       if (patch.turnElapsedMs !== undefined) state.lastTurnMs = patch.turnElapsedMs
       if (patch.activity === "busy" && patch.turnStartedAt !== undefined) {
@@ -3516,15 +3635,17 @@ export function createTui(
         state.recentSel = -1
       } else if (patch.activity === "idle") {
         state.busyStartedAt = 0
+        state.expandLive = undefined
         state.status.phase = undefined
         state.status.phaseDetail = undefined
         state.preview = null
       }
       // 단계나 시간만 바뀌면 메타와 진행 줄을 갱신한다. 활동 전환이나 사이드바 변경은 레이아웃을 갱신한다.
       const footerKeys = new Set(["name", "activity", "phase", "phaseDetail", "turnStartedAt", "turnElapsedMs", "turnOutcome", "peers", "inbound", "todos", "cwd", "model", "reasoning", "defaultReasoning"])
-      schedule({ statusOnly: !sessionChanged && wasBusy === (state.status.activity === "busy") && keys.length > 0 && keys.every((key) => footerKeys.has(key)) })
+      schedule({ statusOnly: !phaseChanged && !sessionChanged && wasBusy === (state.status.activity === "busy") && keys.length > 0 && keys.every((key) => footerKeys.has(key)) })
     },
     setTurnPreview(preview) {
+      if (preview) state.lastProgressAt = Date.now()
       state.preview = preview
       state.revision += 1
       // 스크롤 중에도 현재 답변이 보이도록 항상 다시 그린다. draw가 앵커를 보정한다.
@@ -3749,7 +3870,8 @@ function renderLine(
   const markChar =
     continuation && (role === "user" || role === "assistant") ? " ".repeat(displayWidth(roleMark)) : roleMark
   const markWidth = displayWidth(markChar)
-  const text = truncate(line, Math.max(0, width - prefixWidth - markWidth))
+  const textWidth = Math.max(0, width - prefixWidth - markWidth)
+  const text = truncate(line, textWidth)
   const styledMark = color && markChar ? `${FG(prefixColor)}${markChar}${RESET}` : markChar
   const styledPrefix = color && prefix ? `${FG(prefixColor)}${prefix}${RESET}` : prefix
   if (diff) {
@@ -3780,11 +3902,12 @@ function renderLine(
     case "tableHeader":
       rendered = renderTable(text, color, theme, true)
       break
-    case "tableRule":
-      rendered = color
-        ? `${DIM}${"─".repeat(Math.max(0, width - prefixWidth))}${RESET}`
-        : "─".repeat(Math.max(0, width - prefixWidth))
+    case "tableRule": {
+      // 이어지는 답변 줄의 들여쓰기까지 포함해 한 터미널 행을 넘지 않게 한다.
+      const rule = "─".repeat(textWidth)
+      rendered = color ? `${DIM}${rule}${RESET}` : rule
       break
+    }
     case "muted":
       rendered = color ? `${DIM}${text}${RESET}` : text
       break
@@ -3852,12 +3975,12 @@ function sliceColumns(text: string, from: number, to: number): string {
   return out
 }
 
-function selectionText(selection: Selection, lines: string[]): string {
+function selectionText(selection: Selection, count: number, lineAt: (index: number) => string): string {
   const { start, end } = orderedSelection(selection)
   if (start.row === end.row && start.col === end.col) return ""
   const picked: string[] = []
-  for (let row = Math.max(0, start.row); row <= Math.min(lines.length - 1, end.row); row++) {
-    const line = lines[row] ?? ""
+  for (let row = Math.max(0, start.row); row <= Math.min(count - 1, end.row); row++) {
+    const line = lineAt(row)
     const from = row === start.row ? start.col : 0
     const to = row === end.row ? end.col + 1 : Number.MAX_SAFE_INTEGER
     picked.push(sliceColumns(line, from, to).replace(/[ \t]+$/, ""))
@@ -3883,7 +4006,7 @@ function highlightColumns(text: string, from: number, to: number): string {
     const code = text.codePointAt(i) ?? 0
     const ch = String.fromCodePoint(code)
     const w = charWidth(ch)
-    if (!active && col >= from && col < to) {
+    if (!active && col + w > from && col < to) {
       out += REVERSE
       active = true
     }

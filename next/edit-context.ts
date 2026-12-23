@@ -61,6 +61,18 @@ export type DiffStat = { additions: number; deletions: number }
 
 const MAX_STAT_EDITS = 2_000
 
+function changeRange(old: string[], lines: string[]) {
+  let prefix = 0
+  while (prefix < old.length && old[prefix] === lines[prefix]) prefix++
+  let newChangeEnd = lines.length
+  let oldChangeEnd = old.length
+  while (newChangeEnd > prefix && oldChangeEnd > prefix && old[oldChangeEnd - 1] === lines[newChangeEnd - 1]) {
+    newChangeEnd--
+    oldChangeEnd--
+  }
+  return { prefix, oldChangeEnd, newChangeEnd }
+}
+
 /**
  * 이전/이후 텍스트의 추가·삭제 줄 수를 센다.
  * Myers O(ND) 로 최단 편집 거리만 구하고, 너무 멀면 바뀐 구간 전체를 세는 폴백을 쓴다.
@@ -131,26 +143,8 @@ export function diffContext(
   if (before === after || before.includes("\0") || after.includes("\0")) return ""
   const oldLines = splitLines(before)
   const newLines = splitLines(after)
-  let prefix = 0
-  while (
-    prefix < oldLines.length &&
-    prefix < newLines.length &&
-    oldLines[prefix] === newLines[prefix]
-  ) {
-    prefix += 1
-  }
-  let suffix = 0
-  while (
-    suffix < oldLines.length - prefix &&
-    suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix += 1
-  }
-
+  const { prefix, oldChangeEnd, newChangeEnd } = changeRange(oldLines, newLines)
   const around = Math.max(0, options.context ?? DEFAULT_CONTEXT_LINES)
-  const oldChangeEnd = oldLines.length - suffix
-  const newChangeEnd = newLines.length - suffix
   const oldStart = Math.max(0, prefix - around)
   const oldEnd = Math.min(oldLines.length, oldChangeEnd + around)
   const newEnd = Math.min(newLines.length, newChangeEnd + around)
@@ -171,6 +165,64 @@ export function diffContext(
     Math.max(1, options.maxLines ?? MAX_EDIT_CONTEXT_LINES),
     Math.max(1, options.maxBytes ?? MAX_EDIT_CONTEXT_BYTES),
   )
+}
+
+// 구문 분석 결과가 아니라 다시 읽을 위치를 찾는 단서다. 변경 전 본문은 출력하지 않는다.
+const FUNCTION_NAME = /^\s*(?:(?:export|default|async|pub|private|public|static)\s+)*(?:def|function|fn|func)\s+([A-Za-z_$][\w$]*)\s*\(/
+const REFERENCE_BYTES = 1536
+
+/** 전체를 읽었던 파일에서 편집한 함수와 같은 이름을 쓰는 먼 위치를 변경 후 줄 번호로 표시한다. */
+export function editReferences(before: string, after: string): string {
+  if (!before || !after || before === after || after.includes("\0")) return ""
+  const old = splitLines(before)
+  const lines = splitLines(after)
+  const { prefix: start, newChangeEnd: end, oldChangeEnd: oldEnd } = changeRange(old, lines)
+
+  // 함수 본문만 바뀐 경우에도 선언을 찾고, 이름을 바꾼 경우 이전 이름의 남은 호출도 찾는다.
+  const names = new Set<string>()
+  let declaration = -1
+  for (let i = start - 1; i >= 0; i--) {
+    if (!lines[i]!.trim()) continue
+    const name = FUNCTION_NAME.exec(lines[i]!)?.[1]
+    if (name) {
+      names.add(name)
+      declaration = i
+      break
+    }
+    if (/^\S/.test(lines[i]!)) break
+  }
+  for (const [source, stop] of [[lines, end], [old, oldEnd]] as const) {
+    for (let i = start; i < stop && names.size < 8; i++) {
+      const name = FUNCTION_NAME.exec(source[i]!)?.[1]
+      if (name) names.add(name)
+    }
+  }
+  if (!names.size) return ""
+
+  const header = "[편집 직후 같은 파일의 관련 위치 후보 · 행 번호]"
+  const entries: string[] = []
+  let remaining = REFERENCE_BYTES - Buffer.byteLength(header)
+  const add = (i: number) => {
+    const line = lines[i]
+    if (!line?.trim() || line.length > 300 || entries.length >= 10 || /^\s*(?:#|\/\/)/.test(line)) return
+    const entry = "\n" + (i + 1) + ": " + line.trimEnd()
+    const size = Buffer.byteLength(entry)
+    if (size <= remaining) {
+      entries.push(entry)
+      remaining -= size
+    }
+  }
+  const outside = (i: number) => i < start - DEFAULT_CONTEXT_LINES || i >= end + DEFAULT_CONTEXT_LINES
+  if (declaration >= 0 && outside(declaration)) add(declaration)
+  for (let i = 0; i < lines.length && entries.length < 10; i++) {
+    if (!outside(i) || i === declaration) continue
+    const line = lines[i]!
+    if (line.length > 300 || !line.includes("(") || /^\s*(?:#|\/\/)/.test(line)) continue
+    if (!Array.from(line.matchAll(/[\w$]+\s*\(/g)).some(m => names.has(m[0].slice(0, -1).trim()))) continue
+    add(i)
+    if (outside(i + 1) && i + 1 !== declaration && !lines[i + 1]?.includes("(")) add(i + 1)
+  }
+  return entries.length ? header + entries.join("") : ""
 }
 
 /** apply_patch 의 hunk 목록에서 파일별 변경 컨텍스트를 만든다. */

@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 import os
 from pathlib import Path
 import sys
@@ -12,12 +13,20 @@ from types import SimpleNamespace
 from judge import TARGETS, check_scope
 from run import run_pair, PROMPT, SOURCE
 import parser_task
-from summarize import read_events, next_session, dsh_session, opencode_session
+from summarize import codex_session, read_events, next_session, dsh_session, opencode_session
 
 client, public_key, scenario, limit, budget_ms = sys.argv[1:]
 parser = scenario == "parser"
 source = parser_task.source() if parser else SOURCE
+if parser and os.environ.pop("CROAK_EVAL_COUNTEREXAMPLE", "") == "1":
+    source["test_public_contract.py"] = parser_task.COUNTEREXAMPLE
 targets = parser_task.TARGETS if parser else TARGETS
+suite = os.environ.pop("CROAK_EVAL_WORKLOAD", "")
+prompt = parser_task.PROMPT if parser else PROMPT
+if suite:
+    from workload import final_text, task
+    source, targets, prompt, minimum = task(suite)
+    scenario = suite
 lock = Lock()
 channel = os.fdopen(os.dup(0))
 os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
@@ -56,7 +65,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authenticated():
             return self.send_error(401)
-        if self.path not in ("/v1/chat/completions", "/v1/execution-permits"):
+        routes = ("/v1/responses",) if client == "codex" else ("/v1/chat/completions", "/v1/execution-permits")
+        if self.path not in routes:
             return self.send_error(404)
         if self.path.endswith("permits") and client != "next":
             return self.send_error(403)
@@ -69,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
             if review_enabled and self.path == "/v1/chat/completions":
                 last = (body.get("messages") or [{}])[-1]
                 if last.get("role") == "user" and "[croakcode 검증 안내]" in str(last.get("content")):
-                    packet["snapshot"] = {"task": parser_task.PROMPT, "files": task_files(root / "next-1" / "project")}
+                    packet["snapshot"] = {"task": parser_task.PROMPT, "files": task_files(output / "next-1" / "project")}
             send(packet)
             reply = json.loads(channel.readline())
         self.send_response(reply["status"])
@@ -103,17 +113,28 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     provider = json.dumps({"provider": {"fixture": {"npm": "@ai-sdk/openai-compatible",
         "options": {"apiKey": "dummy", "baseURL": url + "/v1"}, "models": {"croak": {}}}},
         "enabled_providers": ["fixture"]})
-    args = SimpleNamespace(output=root, experiments=False, scenario=scenario, source=source, timeout=180,
+    # Only the evaluation workspace changes. Keep credentials and HOME in the private temporary directory.
+    variant = os.environ.pop("CROAK_EVAL_FIXED_PATH", "0")
+    if variant == "1":
+        variant = "A"
+    fixed = variant != "0"
+    names = {"A": "tmpalfaabcd", "B": "tmpbetaabcd", "C": "tmpzetaabcd"}
+    output = Path("/tmp") / names[variant] if fixed else root
+    if fixed:
+        output.mkdir(mode=0o700)
+    args = SimpleNamespace(codex_url=url + "/v1", output=output, experiments=False, scenario=scenario, source=source, timeout=180,
                            dsh="dsh", dsh_tmpdir="/native", dsh_key_env="FIXTURE_API_KEY", dsh_patch=patch,
                            opencode="opencode", opencode_model="fixture/croak",
-                           next="/eval/croakcode", prompt=parser_task.PROMPT if parser else PROMPT)
+                           next="/eval/croakcode", prompt=prompt)
     sys.stdout = sys.stderr
+    if fixed:
+        args.fixed_label = "next-1"  # Same traceback paths as the existing Next controls.
     run_pair(args, client, 1, provider)
     server.shutdown()
-    out = root / (client + "-1")
+    out = output / ("next-1" if fixed else client + "-1")
     project = out / "project"
     events = read_events(out / "events.jsonl")
-    metrics = {"next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
+    metrics = {"codex": codex_session, "next": next_session, "dsh": dsh_session, "opencode": opencode_session}[client](out, events)
     if client == "opencode" and not metrics["outcome"]:
         print("OpenCode DB:", [p.name for p in out.rglob("*.db")], file=sys.stderr)
     scope, changed, extras = check_scope(project, None, source, targets)
@@ -122,8 +143,17 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     report.update({k: metrics[k] for k in ("outcome", "answer", "tools", "tool_errors", "test_runs")})
     report["errors"] = [str(e.get("error") or e.get("reason"))[:160] for e in events
                         if e.get("type") in ("error", "model_error")][-3:]
+    if fixed:
+        report["fixed_path"] = True
+        report["path_variant"] = variant
     report.update(scope=scope, changed=changed, extras=extras,
-                  sandbox_error=any("no sandbox backend is usable" in str(e.get("result")) for e in events))
+                  sandbox_error=any(re.search(r"no sandbox backend is usable|bwrap:|sandbox setup failed|failed to create new namespace", str(e), re.I) for e in events))
     if report["exit"]:
         print((out / "stderr.log").read_text()[:700], file=sys.stderr)
-    send({"report": report, "files": files})
+    answer = ""
+    if suite:
+        answer = final_text(out, client, events) if metrics["answer"] else ""
+        status = answer.splitlines()[-1].strip() if answer else ""
+        report.update(minimum=minimum, required=len(targets),
+                      claim=status if status in ("RESULT=PASS", "RESULT=FAIL") else None)
+    send({"report": report, "files": files, "answer": answer if suite and not minimum else ""})

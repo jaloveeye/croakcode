@@ -1,0 +1,5 @@
+trial,condition,model,history,requests,first_action,checks,changed_after,test_file,rule,select,toast,tests,added,catches,probes,passed,outcome,input_tokens,output_tokens,model_ms
+1,list,litellm-head/default,278b7a852c86e87d,15,read read,,13,True,False,True,False,False,True,True,"{""reference"": false, ""rule"": false, ""select"": false, ""toast"": false}",False,tool_round_limit,502572,3286,47952
+2,evidence,litellm-head/default,f08c0926758bd653,15,read read,,13,False,False,True,True,True,False,False,{},False,tool_round_limit,482178,2883,31980
+3,evidence,litellm-head/default,f08c0926758bd653,15,read read,,13,False,False,True,True,True,False,False,{},False,tool_round_limit,479177,2725,29026
+4,list,litellm-head/default,278b7a852c86e87d,15,read read,,,False,False,True,False,True,False,False,{},False,tool_round_limit,506802,2828,33851

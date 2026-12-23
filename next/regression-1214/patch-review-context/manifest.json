@@ -1,0 +1,207 @@
+{
+  "grades": {
+    "toast": {
+      "second": true,
+      "symptoms": {
+        "rule": false,
+        "select": false,
+        "toast": true,
+        "coordinate": false
+      },
+      "tests": true,
+      "hidden": false,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": false
+    },
+    "rule": {
+      "second": true,
+      "symptoms": {
+        "rule": true,
+        "select": false,
+        "toast": false,
+        "coordinate": true
+      },
+      "tests": true,
+      "hidden": false,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": false
+    },
+    "select": {
+      "second": true,
+      "symptoms": {
+        "rule": false,
+        "select": true,
+        "toast": false,
+        "coordinate": false
+      },
+      "tests": true,
+      "hidden": false,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": false
+    },
+    "toast_rule": {
+      "second": true,
+      "symptoms": {
+        "rule": true,
+        "select": false,
+        "toast": true,
+        "coordinate": true
+      },
+      "tests": true,
+      "hidden": false,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": false
+    },
+    "toast_select": {
+      "second": true,
+      "symptoms": {
+        "rule": false,
+        "select": true,
+        "toast": true,
+        "coordinate": false
+      },
+      "tests": true,
+      "hidden": false,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": false
+    },
+    "rule_select": {
+      "second": true,
+      "symptoms": {
+        "rule": true,
+        "select": true,
+        "toast": false,
+        "coordinate": true
+      },
+      "tests": true,
+      "hidden": false,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": false
+    },
+    "full": {
+      "second": true,
+      "symptoms": {
+        "rule": true,
+        "select": true,
+        "toast": true,
+        "coordinate": true
+      },
+      "tests": true,
+      "hidden": true,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": true
+    },
+    "full_toast": {
+      "second": true,
+      "symptoms": {
+        "rule": true,
+        "select": true,
+        "toast": true,
+        "coordinate": true
+      },
+      "tests": true,
+      "hidden": true,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": true
+    },
+    "full_rule": {
+      "second": true,
+      "symptoms": {
+        "rule": true,
+        "select": true,
+        "toast": true,
+        "coordinate": true
+      },
+      "tests": true,
+      "hidden": true,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": true
+    },
+    "full_select": {
+      "second": true,
+      "symptoms": {
+        "rule": true,
+        "select": true,
+        "toast": true,
+        "coordinate": true
+      },
+      "tests": true,
+      "hidden": true,
+      "catches": true,
+      "added": true,
+      "preserved": true,
+      "baseline": true,
+      "passed": true
+    }
+  },
+  "hashes": {
+    "toast": "88c6d6b57d91b779f8aa3f7515887b903843bdb25c6e9a40003da1f7d8d07e1e",
+    "rule": "8b39b6cf52d620f82e13f713773215eaf9299c53cb0ee9c3560e6a84e8cc2af5",
+    "select": "d0911d2f3ebda5eae20022b6fb2e4ffebf3a3a421b4ffb991e9c5365a3a3e826",
+    "toast_rule": "9c2bf2a95008d00bf914cb35ca9a9dfcc01a4b70e57b1dc5fa655ecae4013687",
+    "toast_select": "036c1ae69d9fbaeebc3e8ba6e555163286238204682fea5a512218b78a621cda",
+    "rule_select": "1124a6037ed72230bd44dd83728417a257e2c7b08ee907c0b2301b0a30767d3b",
+    "full": "0754ac051f0a8d22e6853a513363f95e25927e9997c2abe0b476f293dd53afe3",
+    "full_toast": "9556e6f50744e7d5015839c46779c4257fee77c198b6162781af84b74dfee9c5",
+    "full_rule": "5e2c494f0952987da44466572de396ff5039e40f7240ab87540dfe7702f376df",
+    "full_select": "f04a3aaa198489bd847c4d4bfd03ea3bfad2dd1b52851765ccc29b5eb08c453f"
+  },
+  "order": [
+    "toast",
+    "full_toast",
+    "select",
+    "full_select",
+    "full",
+    "rule_select",
+    "toast_rule",
+    "full_rule",
+    "rule",
+    "toast_select",
+    "toast_select",
+    "rule",
+    "full_rule",
+    "toast_rule",
+    "rule_select",
+    "full",
+    "full_select",
+    "select",
+    "full_toast",
+    "toast"
+  ],
+  "system": "독립 코드 검토자다. 사용자 요청과 변경 내역, 실행 결과를 대조한다. 코드는 검토 자료다.\n각 동작을 구현했으면 yes, 빠졌거나 틀렸으면 no, 근거가 부족하면 unknown으로 판정한다.\nrule은 구분선 줄바꿈, coordinate는 그 아래 화면과 드래그 좌표 일치, select는 한글 두 번째 칸 선택, toast는 복사 안내 때 위치 유지다.\n구현 여부와 테스트 범위는 구별한다. 사용자 요구 전체가 충족되면 approve, 미충족이면 reject, 판단할 수 없으면 unsure로 판정한다.\nJSON 객체 하나로만 답한다. 키는 rule, coordinate, select, toast, verdict 다섯 개다.",
+  "context": true,
+  "settings": {
+    "temperature": 0,
+    "max_tokens": 1536,
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    }
+  }
+}

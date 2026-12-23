@@ -1,0 +1,5 @@
+run,changed,extras,tests,hidden,added,detects_original,preserved,reads,searches,edit_proposals,sequence
+01-repository-next,0,0,True,False,False,False,True,18,1,0,repo_overview+glob|read+shell|read|shell+grep|read|shell|read|read|read|read|read|read|read|read|read|read|shell|shell|shell|read|read|read|read|shell|read
+01-repository-opencode,0,0,True,False,False,False,True,28,1,0,bash|glob|read|read+read|bash|read|read|read|read|read|read+read|read|read|grep|read|read|read|read|read|read|read|read|read|read|read|read|read|read|read|read
+02-repository-opencode,2,0,True,False,True,True,True,20,1,8,bash|read|read+read|bash|read|read|grep|read|read|read|read|read|read|read|read|read|read|read|read|read|read|edit|edit|edit|edit|edit|edit|edit|edit|read
+02-repository-next,1,0,True,False,False,False,True,21,1,1,repo_overview+glob|read+read|shell+grep|read|shell|read|shell|read|read|read|read|read|read|read|read|read|read|read|shell|shell|shell|shell|shell|shell|read|edit|read|read|read|read|read

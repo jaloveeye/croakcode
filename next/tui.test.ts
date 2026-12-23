@@ -695,6 +695,43 @@ describe("tui markdown", () => {
     expect(frame).toContain('const s = "**그대로**" // 주석')
   })
 
+  test.each([false, true])("답변 표 헤더 구분선은 들여쓰기와 스크롤바까지 한 줄에 들어간다 (색상 %s)", async color => {
+    open = harness({ width: 40, height: 12, color })
+    open.tui.writeLine("(나) | 이름 | 결과 |\n| --- | --- |\n| 한글 | 완료 |")
+    await sleep(40)
+    const ruleWidth = () => {
+      const line = open!.raw().split("\r\n").find(row => row.includes("────"))!
+      return Bun.stringWidth(line)
+    }
+    expect(ruleWidth()).toBe(40)
+    for (let i = 0; i < 12; i++) open.tui.writeLine("이전 내용")
+    open.tui.writeLine("(나) | 이름 | 결과 |\n| --- | --- |\n| 한글 | 완료 |")
+    await sleep(40)
+    expect(ruleWidth()).toBe(40)
+  })
+
+  test("표 구분선 아래 한글 두 번째 칸에서 드래그해도 같은 글자가 강조되고 화면은 밀리지 않는다", async () => {
+    const copied: string[] = []
+    open = harness({ width: 40, height: 12, writeClipboard: text => copied.push(text) })
+    for (let i = 0; i < 12; i++) open.tui.writeLine("이전 내용")
+    open.tui.writeLine("(나) | 이름 | 결과 |\n| --- | --- |\n| 한글 | 완료 |\n아래 문장")
+    await sleep(40)
+    const before = open.frame().split("\n")
+    const row = before.findIndex(line => line.includes("한글"))
+    expect(before[row - 1]).toContain("────")
+    const drag = (code: number, col: number, event: string) => open!.send(`\x1b[<${code};${col};${row + 1}${event}`)
+    drag(0, 4, "M")
+    drag(32, 6, "M")
+    await sleep(40)
+    expect(open.raw()).toContain("\x1b[7m한글\x1b[27m")
+    expect(open.frame().split("\n")[row]).toBe(before[row])
+    drag(0, 6, "m")
+    await sleep(40)
+    expect(copied).toEqual(["한글"])
+    expect(open.frame().split("\n")[row]).toBe(before[row])
+    expect(open.frame()).toContain("복사 완료")
+  })
+
   test("마크다운 표는 셀 구분선을 유지하고 헤더를 강조한다", async () => {
     open = harness({ color: true, width: 60 })
     open.tui.writeLine("| 이름 | 값 |\n| --- | --- |\n| 알파 | **베타** |")
@@ -1086,15 +1123,18 @@ describe("tui 설정", () => {
     expect(open.session.cycles).toEqual([])
   })
 
-  test("completion_accept 키바인드를 none 으로 두면 Tab 은 입력에 들어간다", async () => {
+  test("completion_accept 키바인드를 none 으로 두면 Tab 은 사이드바를 토글한다", async () => {
     open = harness({
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), completion_accept: "none" } },
     })
+    open.send("\t")
+    await sleep(30)
+    expect(open.frame()).toContain("tab 닫기")
     open.send("\tx")
     open.send("\r")
     await sleep(10)
     expect(open.session.cycles).toEqual([])
-    expect(open.session.lines).toEqual(["\tx"])
+    expect(open.session.lines).toEqual(["x"])
   })
 
   test("which-key 닫기 키는 패널 밖에서 일반 입력을 먹지 않는다", async () => {
@@ -1170,13 +1210,13 @@ describe("tui 사이드바", () => {
     ],
   }
 
-  test("Ctrl+B 로 사이드바를 열어 기존 croakcode 처럼 구역·에이전트·수정 파일을 보여준다", async () => {
+  test("Tab 으로 사이드바를 열어 기존 croakcode 처럼 구역·에이전트·수정 파일을 보여준다", async () => {
     open = harness({ width: 100, height: 42 })
     open.tui.setStatus(status)
     await sleep(30)
     expect(open.frame()).not.toContain("SESSION")
 
-    open.send("\x02") // Ctrl+B
+    open.send("\t") // Tab
     await sleep(30)
     const frame = open.frame()
     expect(frame).toContain("맥락 제목")
@@ -1205,7 +1245,7 @@ describe("tui 사이드바", () => {
     expect(frame).toContain("src/a.ts +3 -1")
     expect(frame).toContain("note.txt +1")
     expect(frame).toContain("CroakCode 0.7.18")
-    expect(frame).toContain("ctrl+b 닫기")
+    expect(frame).toContain("tab 닫기")
     expect(frame).toContain("│")
   })
 
@@ -1215,7 +1255,7 @@ describe("tui 사이드바", () => {
       ...status,
       lsp: [{ id: "typescript", root: ".", status: "connected" }],
     })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     const frame = open.frame()
     expect(frame).toContain("LSP")
@@ -1225,18 +1265,32 @@ describe("tui 사이드바", () => {
 
   test("다시 누르면 사이드바를 닫는다", async () => {
     open = harness({ width: 100, height: 31 })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("SESSION")
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).not.toContain("SESSION")
+  })
+
+  test("사이드바 회색 글자는 DIM 없이 밝은 색으로 그려 잘 읽힌다", async () => {
+    open = harness({ width: 100, height: 31, color: true })
+    open.tui.setStatus(status)
+    open.send("\t")
+    await sleep(30)
+    const rows = open.raw().split("\r\n").filter((row) => row.includes("\x1b[48;5;236m"))
+    expect(rows.length).toBeGreaterThan(0)
+    // muted(회색) 줄은 DIM 없이 밝은 barText 로 그리고, 굵은 헤더는 barName(흰색)을 쓴다.
+    const muted = rows.find((row) => row.includes("orchestrator"))
+    expect(muted).toBeDefined()
+    expect(muted).toContain("\x1b[38;5;252m")
+    expect(muted).not.toContain("\x1b[2m")
   })
 
   test("열린 사이드바는 상태 변경을 즉시 반영한다", async () => {
     open = harness({ width: 100, height: 31 })
     open.tui.setStatus(status)
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("  orchestrator")
 
@@ -1251,7 +1305,7 @@ describe("tui 사이드바", () => {
   test("사이드바 위에서 휠을 굴리면 사이드바만 스크롤한다", async () => {
     open = harness({ width: 100, height: 22 })
     open.tui.setStatus(status)
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("MCP")
     expect(open.frame()).not.toContain("LSPs will activate as files are read")
@@ -1269,7 +1323,7 @@ describe("tui 사이드바", () => {
       height: 31,
       config: { theme: "opencode", keybinds: { ...defaultKeybinds(), sidebar_toggle: "ctrl+g" } },
     })
-    open.send("\x02") // 기본 Ctrl+B 는 더 이상 열지 않는다
+    open.send("\t") // 기본 Tab 은 더 이상 열지 않는다(사이드바 키가 ctrl+g로 바뀜)
     await sleep(30)
     expect(open.frame()).not.toContain("SESSION")
     open.send("\x07") // Ctrl+G
@@ -1301,7 +1355,7 @@ describe("tui 색상", () => {
     open = harness()
     await sleep(30)
     const screen = open.screen()
-    expect(screen).not.toContain("\x1b[48;5;24m")
+    expect(screen).not.toContain(`\x1b[48;5;${resolveTheme("opencode").barBg}m`)
     expect(screen).not.toContain("\x1b[38;5;")
   })
 
@@ -1494,6 +1548,155 @@ describe("tui 마우스/로그 스크롤", () => {
     await sleep(30)
     expect(open.frame()).toContain("line 13")
     expect(open.frame()).not.toContain("new line")
+  })
+
+  test("왼쪽 버튼을 누른 채 휠로 여러 화면을 넘겨 처음 잡은 줄까지 복사한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    const lines = Array.from({ length: 35 }, (_, i) => `row-${String(i + 1).padStart(2, "0")}`)
+    for (const line of lines) open.tui.writeLine(line)
+    await sleep(40)
+    const anchor = open.frame().split("\n")[2]!.slice(0, 6)
+    open.send("\x1b[<0;6;3M")
+    open.send("\x1b[<32;1;2M")
+    for (let i = 0; i < 4; i++) open.send("\x1b[<64;1;2M")
+    open.tui.writeLine("new while dragging")
+    await sleep(40)
+    const first = lines.indexOf(anchor) - 13
+    expect(open.frame().split("\n")[1]).toContain(lines[first]!)
+    expect(open.frame()).not.toContain(anchor)
+    expect(copied).toEqual([])
+    open.send("\x1b[<0;1;2m")
+    expect(copied).toEqual([lines.slice(first, first + 14).join("\n")])
+  })
+
+  test.each(["up", "down"])("경계에 드래그를 유지하면 자동 스크롤하고 내부로 돌아오면 멈춘다 %s", async direction => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    const lines = Array.from({ length: 50 }, (_, i) => `row-${String(i + 1).padStart(2, "0")}`)
+    for (const line of lines) open.tui.writeLine(line)
+    await sleep(40)
+    for (let i = 0; i < 6; i++) open.send("\x1b[<64;1;2M")
+    await sleep(40)
+    const up = direction === "up"
+    const anchor = lines.indexOf(open.frame().split("\n")[2]!.slice(0, 6))
+    expect(anchor).toBeGreaterThan(10)
+    open.send(`\x1b[<0;${up ? 6 : 1};3M`)
+    open.send(up ? "\x1b[<32;1;1M" : "\x1b[<32;6;10M")
+    await sleep(250)
+    open.send(up ? "\x1b[<32;1;3M" : "\x1b[<32;6;3M")
+    await sleep(40)
+    const visible = open.frame().split("\n")[2]!.slice(0, 6)
+    const end = lines.indexOf(visible)
+    expect((end - anchor) * (up ? -1 : 1)).toBeGreaterThanOrEqual(2)
+    await sleep(120)
+    expect(open.frame().split("\n")[2]).toContain(visible)
+    open.send(up ? "\x1b[<0;1;3m" : "\x1b[<0;6;3m")
+    expect(copied).toEqual([lines.slice(Math.min(anchor, end), Math.max(anchor, end) + 1).join("\n")])
+  })
+
+  test("경계에서 버튼을 놓거나 리사이즈하면 자동 스크롤이 끝난다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    for (let i = 1; i <= 40; i++) open.tui.writeLine(`row-${i}`)
+    await sleep(40)
+    open.send("\x1b[<0;6;3M\x1b[<32;1;1M")
+    await sleep(130)
+    open.send("\x1b[<0;1;1m")
+    await sleep(40)
+    const first = open.frame().split("\n")[0]
+    await sleep(130)
+    expect(open.frame().split("\n")[0]).toBe(first)
+    expect(copied).toHaveLength(1)
+    open.send("\x1b[<0;6;3M\x1b[<32;1;1M")
+    open.resize(44, 12)
+    await sleep(140)
+    open.send("\x1b[<0;1;1m")
+    expect(copied).toHaveLength(1)
+  })
+
+  test("선택한 뒤 휠을 굴려도 선택을 유지한 채 로그를 스크롤한다", async () => {
+    const copied: string[] = []
+    open = harness({ width: 40, height: 10, writeClipboard: (text) => copied.push(text) })
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`line ${String(i).padStart(2, "0")}`)
+    await sleep(30)
+    expect(open.frame()).toContain("line 20")
+
+    const selected = open.frame().split("\n")[1]!.slice(0, 7)
+    const highlight = `\x1b[7m${selected}\x1b[27m`
+    // 마지막 부분 갱신만 검사한다. 과거 프레임이나 공통 접두사로 통과하면 안 된다.
+    const scroll = async (button: number) => {
+      const before = open!.screen().length
+      open!.send(`\x1b[<${button};1;1M`)
+      await sleep(40)
+      return open!.screen().slice(before)
+    }
+    open.send("\x1b[<0;1;2M\x1b[<32;7;2M\x1b[<0;7;2m")
+    await sleep(40)
+    expect(copied).toEqual([selected])
+    expect(open.raw()).toContain(highlight)
+    const moved = await scroll(64)
+    expect(open.frame()).not.toContain("line 20")
+    expect(moved).toContain(highlight)
+    expect(moved.match(/\x1b\[7mline \d+/g)).toEqual([highlight.split("\x1b[27m")[0]!])
+    expect(await scroll(64)).not.toContain("\x1b[7mline ")
+    expect(await scroll(65)).toContain(highlight)
+    expect(copied).toEqual([selected])
+  })
+
+  test("여러 화면을 역방향으로 선택하면 스크롤로 다시 보이는 중간 줄도 강조한다", async () => {
+    const copied: string[] = []
+    open = harness({ writeClipboard: text => copied.push(text) })
+    for (let i = 1; i <= 40; i++) open.tui.writeLine(`row-${i}`)
+    await sleep(40)
+    open.send("\x1b[<0;6;3M\x1b[<32;1;2M" + "\x1b[<64;1;2M".repeat(5) + "\x1b[<0;1;2m")
+    await sleep(40)
+    const before = open.screen().length
+    open.send("\x1b[<65;1;2M".repeat(2))
+    await sleep(40)
+    const visible = open.frame().split("\n").filter(row => row.startsWith("row-"))
+    expect(visible.length).toBeGreaterThan(3)
+    for (const row of visible) {
+      const label = row.slice(0, 6)
+      expect(copied[0]).toContain(label)
+      expect(open.screen().slice(before)).toContain(`\x1b[7m${label}`)
+    }
+  })
+
+  test("본문에서 선택이 끝나는 위치의 선과 블록 문자를 보존한다", async () => {
+    const copied: string[] = []
+    open = harness({ width: 40, height: 10, writeClipboard: (text) => copied.push(text) })
+    for (let i = 0; i < 20; i++) open.tui.writeLine("alpha│█omega")
+    await sleep(30)
+    const row = open.frame().split("\n")[1]!
+    const start = row.indexOf("alpha") + 1
+    expect(start).toBeGreaterThan(0)
+    open.send(`\x1b[<0;${start};2M`)
+    open.send(`\x1b[<32;${start + 6};2M`)
+    open.send(`\x1b[<0;${start + 6};2m`)
+    await sleep(30)
+    expect(copied).toEqual(["alpha│█"])
+  })
+
+  test("대화창을 복사할 때 오른쪽 스크롤바 선은 포함하지 않는다", async () => {
+    const copied: string[] = []
+    open = harness({ width: 40, height: 10, writeClipboard: (text) => copied.push(text) })
+    for (let i = 1; i <= 20; i++) open.tui.writeLine(`alpha ${i}`)
+    open.tui.writeLine("beta one")
+    open.tui.writeLine("beta two")
+    await sleep(30)
+    // 로그가 화면을 넘어 오른쪽 스크롤바(│/█)가 그려진 상태를 확인한다.
+    const rows = open.frame().split("\n")
+    expect(rows.some((row) => row.endsWith("│") || row.endsWith("█"))).toBe(true)
+
+    // 두 줄을 가로질러 선택하고 복사한다.
+    open.send("\x1b[<0;1;2M")
+    open.send("\x1b[<32;6;3M")
+    open.send("\x1b[<0;6;3m")
+    await sleep(30)
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).not.toContain("│")
+    expect(copied[0]).not.toContain("█")
   })
 
   test("답변 중 상태 변경 슬래시 명령은 입력을 유지하고 거부한다", async () => {
@@ -2312,7 +2515,7 @@ describe("tui 플러그인", () => {
   test("sidebar_content 슬롯을 사이드바에 렌더한다", async () => {
     const calls: string[] = []
     open = harness({ plugins: plugins(calls), width: 80, height: 40 })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(open.frame()).toContain("Plugins")
     expect(open.frame()).toContain("플러그인 슬롯 내용")
@@ -2338,7 +2541,7 @@ describe("tui 플러그인", () => {
         ],
       },
     })
-    open.send("\x02")
+    open.send("\t")
     await sleep(30)
     expect(calls).toBe(1)
     open.send("ab")
@@ -2789,6 +2992,25 @@ describe("tui P0 orientation", () => {
     expect(open.session.lines).toEqual([message + "\n둘째 줄\n셋째 줄"])
   })
 
+  test("응답 대기와 추론 수신을 구분하고 진행 중인 작업만 펼친다", async () => {
+    open = harness({ width: 100, height: 20,
+      config: { theme: "opencode", keybinds: { ...defaultKeybinds(), display_thinking: "ctrl+t" } } })
+    open.tui.setStatus({ activity: "busy", phase: "requesting" })
+    await sleep(40)
+    expect(open.frame()).toContain("모델 응답을 기다리고 있습니다")
+    open.tui.setStatus({ phase: "reasoning" })
+    open.tui.setTurnPreview?.({ text: "", reasoning: "샘플본문" })
+    await sleep(40)
+    expect(open.frame()).toContain("추론 데이터 4자 수신")
+    expect(open.frame()).not.toContain("샘플본문")
+    open.send("\x14")
+    await sleep(45)
+    expect(open.frame()).toContain("샘플본문")
+    open.tui.setStatus({ activity: "idle" })
+    await sleep(40)
+    expect(open.frame()).not.toContain("샘플본문")
+  })
+
   test("스트리밍 응답을 한 번만 그린 뒤 확정 응답으로 바꾼다", async () => {
     open = harness({ width: 80, height: 20 })
     open.tui.setStatus({ activity: "busy", phase: "responding" })
@@ -2846,4 +3068,23 @@ describe("tui P0 orientation", () => {
     expect(open.frame()).not.toContain("/model")
     expect(open.session.aborts).toBe(0)
   })
+})
+
+test("진행 중 스트림 수신이 멎으면 경과 시간과 수신 대기를 구분한다", async () => {
+  const open = harness({ width: 100, height: 20 })
+  const now = Date.now
+  try {
+    open.tui.setStatus({ activity: "busy", phase: "reasoning" })
+    open.tui.setTurnPreview?.({ text: "", reasoning: "a" })
+    Date.now = () => now() + 301000
+    await sleep(100)
+    expect(open.frame()).toContain("수신 대기 301초")
+    open.tui.setTurnPreview?.({ text: "", reasoning: "ab" })
+    await sleep(100)
+    expect(open.frame()).not.toContain("수신 대기")
+    expect(open.frame()).toContain("추론 데이터 2자 수신")
+  } finally {
+    Date.now = now
+    open.tui.close()
+  }
 })

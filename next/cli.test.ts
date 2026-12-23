@@ -1798,9 +1798,11 @@ exit 1
       writeFileSync(join(workspace, "opencode.json"), JSON.stringify({
         permission: { bash: { "*": "deny", "python3 -m unittest -q": "allow" } },
       }))
-      const result = await runCli(workspace, ["run", "--title", "fixture", "Verify README and run tests"])
+      const result = await runCli(workspace, ["run", "--format", "json", "--title", "fixture", "Verify README and run tests"])
       expect(result.code, result.stderr).toBe(0)
-      expect(result.stdout).toContain("fixture-ready")
+      const done = JSON.parse(result.stdout.trim().split("\n").at(-1)!)
+      expect(done).toMatchObject({ type: "done", text: "fixture-ready", status: "completed",
+        verification: { status: "passed", zero: 1 }, requirements: "unassessed" })
       expect(readFileSync(join(workspace, "README.md"), "utf8")).toBe("# Verified summary\n")
       expect(lastPermit.tool).toBe("shell")
     } finally {
@@ -1908,6 +1910,7 @@ exit 1
       }
       expect(data.sessionID).toStartWith("ses_")
       expect(data.status).toBe("completed")
+      expect(data).toMatchObject({ verification: { status: "unverified" }, requirements: "unassessed" })
       expect(data.text).toContain(KOREAN_REPLY)
       expect(data.messages.some((message) => message.role === "tool")).toBe(true)
     } finally {
@@ -2151,7 +2154,8 @@ exit 1
       const second = requests.find((event) => event.round === 2)
       expect(second).toMatchObject({ summaryOnly: true, tools: [] })
       const done = events.find((event) => event.type === "done")
-      expect(done).toMatchObject({ status: "tool_round_limit", answerPresent: true })
+      expect(done).toMatchObject({ status: "tool_round_limit", answerPresent: true,
+        verification: { status: "unverified" }, requirements: "unassessed" })
       const db = openSessions(workspace)
       try {
         const rows = db

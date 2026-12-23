@@ -1,0 +1,5 @@
+trial,condition,model,history,warnings,first_action,reads,searches,attempted,changed,checks,rechecked,verified,rule,select,toast,coordinate,added,tests,catches,outcome,passed,input_tokens,output_tokens,model_ms
+1,late,litellm-head/default,1ea8e4227857e692,8 1,read grep,4,2,,,,False,False,False,True,False,False,False,True,False,tool_round_limit,False,205456,1385,17319
+2,early,litellm-head/default,3a5e1c7f4d78e57b,8 4,read grep,5,3,,,,False,False,False,True,False,False,False,True,False,tool_round_limit,False,207833,1382,28001
+3,early,litellm-head/default,3a5e1c7f4d78e57b,8 4,read grep,5,3,,,,False,False,False,True,False,False,False,True,False,tool_round_limit,False,207960,1629,18140
+4,late,litellm-head/default,1ea8e4227857e692,8 1,read grep,4,2,,,,False,False,False,True,False,False,False,True,False,tool_round_limit,False,205449,1363,36344

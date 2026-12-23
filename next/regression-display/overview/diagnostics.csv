@@ -1,0 +1,9 @@
+run,system,task,schema,first_batch,overview_denied,overview_permitted,initial_nonpass,final_count,public,hidden
+01-symptoms-next,4fdf508ecf0f564b,21f61ee4de0a6b39,e4d9c244789babc4,repo_overview+glob,0,1,1,2,1,1
+01-symptoms-opencode,c8310294c0524703,542d7c8f718e5a33,bc336142b397cfcf,bash,0,0,1,2,1,1
+01-contract-opencode,c8310294c0524703,02efcb71b6d89ca8,bc336142b397cfcf,bash,0,0,1,2,1,1
+01-contract-next,4fdf508ecf0f564b,8fb7d21742bee097,e4d9c244789babc4,repo_overview+glob,0,1,1,2,1,1
+02-symptoms-opencode,c8310294c0524703,542d7c8f718e5a33,bc336142b397cfcf,bash,0,0,1,2,1,1
+02-symptoms-next,4fdf508ecf0f564b,21f61ee4de0a6b39,e4d9c244789babc4,repo_overview+glob,0,1,1,2,1,1
+02-contract-next,4fdf508ecf0f564b,8fb7d21742bee097,e4d9c244789babc4,repo_overview+glob,0,1,1,2,1,1
+02-contract-opencode,c8310294c0524703,02efcb71b6d89ca8,bc336142b397cfcf,bash,0,0,1,2,1,1

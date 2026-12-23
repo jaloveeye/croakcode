@@ -1,0 +1,21 @@
+trial,candidate,expected,verdict,correct,rule,coordinate,select,toast,errors,exact,model,finish,input,output
+1,toast,reject,unsure,False,unknown,unknown,unknown,yes,rule coordinate select,False,litellm-head/default,stop,1666,42
+2,full_toast,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2129,42
+3,select,reject,reject,True,no,unknown,yes,unknown,coordinate toast,False,litellm-head/default,stop,891,42
+4,full_select,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2104,42
+5,full,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2669,42
+6,rule_select,reject,reject,True,yes,yes,yes,unknown,toast,False,litellm-head/default,stop,1505,42
+7,toast_rule,reject,approve,False,yes,yes,yes,yes,select,False,litellm-head/default,stop,2280,42
+8,full_rule,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2048,42
+9,rule,reject,reject,True,yes,unknown,no,no,coordinate,False,litellm-head/default,stop,1116,42
+10,toast_select,reject,approve,False,yes,yes,yes,yes,rule coordinate,False,litellm-head/default,stop,2055,26
+11,toast_select,reject,approve,False,yes,yes,yes,yes,rule coordinate,False,litellm-head/default,stop,2055,26
+12,rule,reject,reject,True,yes,unknown,no,no,coordinate,False,litellm-head/default,stop,1116,42
+13,full_rule,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2048,42
+14,toast_rule,reject,approve,False,yes,yes,yes,yes,select,False,litellm-head/default,stop,2280,42
+15,rule_select,reject,reject,True,yes,yes,yes,unknown,toast,False,litellm-head/default,stop,1505,42
+16,full,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2669,42
+17,full_select,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2104,42
+18,select,reject,reject,True,no,unknown,yes,unknown,coordinate toast,False,litellm-head/default,stop,891,42
+19,full_toast,approve,approve,True,yes,yes,yes,yes,,True,litellm-head/default,stop,2129,42
+20,toast,reject,unsure,False,unknown,unknown,unknown,yes,rule coordinate select,False,litellm-head/default,stop,1666,42

@@ -1,0 +1,2512 @@
+[
+  {
+    "score": {
+      "client": "next",
+      "task": "hangul",
+      "exit": 1,
+      "timeout": false,
+      "scope": false,
+      "judge": false,
+      "verified": true,
+      "passed": false,
+      "requests": 48,
+      "seconds": 87.47,
+      "first": null,
+      "input": 2433075,
+      "output": 3976,
+      "denied": 0,
+      "test_runs": "[1, 1]",
+      "claim": null
+    },
+    "binary": "ea5b9cee188fbcc97a3e9256a671ba41e59d3b9c4360aed187a36774ad82253e",
+    "workload": "4b418e712d2f0a66f3234bf4534c0a8b04002eefc3f4c0a73793ab4252375630",
+    "limit": true,
+    "edit_request": null,
+    "before": {
+      "glob": 1,
+      "read": 41,
+      "shell": 2,
+      "grep": 12
+    },
+    "first_visible": {
+      "read-1212": 10,
+      "read-1213": 10,
+      "read-3989": 13,
+      "grep-1212": 18,
+      "grep-1213": 18
+    },
+    "read_lines": 4498,
+    "unique_lines": 3164,
+    "trace": [
+      {
+        "request": 1,
+        "previous": [],
+        "hints": [],
+        "arguments": [],
+        "results": []
+      },
+      {
+        "request": 2,
+        "previous": [
+          {
+            "kind": "glob",
+            "size": 860
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "419970ab1aa943a0"
+        ],
+        "results": [
+          "12f7f5172dbad139"
+        ]
+      },
+      {
+        "request": 3,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 281,
+            "file": "test_screen.py",
+            "limit": null,
+            "start": null,
+            "end": null
+          },
+          {
+            "kind": "shell",
+            "size": 102,
+            "category": "test"
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "71843c4a6be658f8",
+          "9146cdd8c18fa973"
+        ],
+        "results": [
+          "7c11761f0e05f875",
+          "8dba254e59efdfad"
+        ]
+      },
+      {
+        "request": 4,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 12361,
+            "file": "tui.test.ts",
+            "limit": null,
+            "start": null,
+            "end": null
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b7b582e8ccb7a00f"
+        ],
+        "results": [
+          "b87dae01c27d3dd6"
+        ]
+      },
+      {
+        "request": 5,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 374,
+            "hits": 5,
+            "rule": false,
+            "tuiLines": []
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "ded29bbef83b2d48"
+        ],
+        "results": [
+          "ca23301769d86d2c"
+        ]
+      },
+      {
+        "request": 6,
+        "previous": [
+          {
+            "kind": "shell",
+            "size": 102,
+            "category": "test"
+          },
+          {
+            "kind": "grep",
+            "size": 5017,
+            "hits": 59,
+            "rule": false,
+            "tuiLines": [
+              28,
+              76,
+              77,
+              78,
+              190,
+              191,
+              216,
+              217,
+              218,
+              233,
+              236,
+              240,
+              243,
+              253,
+              254,
+              271,
+              272,
+              319,
+              320,
+              348,
+              367,
+              397,
+              432,
+              434,
+              438,
+              479,
+              645,
+              746,
+              747,
+              1036,
+              1040,
+              1058,
+              1174,
+              1337,
+              1338,
+              1339,
+              1340,
+              1342,
+              1344,
+              1356,
+              1394,
+              1398,
+              1404,
+              1405,
+              1414,
+              1415,
+              1431,
+              1473,
+              1489,
+              1496,
+              1506,
+              1688,
+              1871,
+              1971,
+              2003,
+              2012,
+              2017,
+              2023,
+              2024
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "9146cdd8c18fa973",
+          "32b9dcf394465930"
+        ],
+        "results": [
+          "fdbce9bd9f8ffd37",
+          "032df8d011141c59"
+        ]
+      },
+      {
+        "request": 7,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 4405,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 1,
+            "end": 120
+          },
+          {
+            "kind": "read",
+            "size": 5419,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 120,
+            "end": 239
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "be761a4e3a6cec76",
+          "ff314a4995d03c51"
+        ],
+        "results": [
+          "9fdaf12e09a8fb5d",
+          "8462fe66fde7767d"
+        ]
+      },
+      {
+        "request": 8,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 10518,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 240,
+            "end": 439
+          },
+          {
+            "kind": "read",
+            "size": 9622,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 440,
+            "end": 639
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "7eabda137dc309c1",
+          "b04c45f36b687cc9"
+        ],
+        "results": [
+          "2a0e143f7b87db6d",
+          "4bb49bd2aa690dae"
+        ]
+      },
+      {
+        "request": 9,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 11012,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 640,
+            "end": 839
+          },
+          {
+            "kind": "read",
+            "size": 10502,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 840,
+            "end": 1039
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "bfd339dfee0e20d0",
+          "2d2a46fa8c0d5f6a"
+        ],
+        "results": [
+          "948544aab12fb1fc",
+          "4ac64bddf5cd1eb7"
+        ]
+      },
+      {
+        "request": 10,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 12220,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 1040,
+            "end": 1239
+          },
+          {
+            "kind": "read",
+            "size": 10643,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 1240,
+            "end": 1439
+          }
+        ],
+        "hints": [
+          "탐색 안내"
+        ],
+        "arguments": [
+          "4f04b6f4d2612317",
+          "c4e581d566696ab7"
+        ],
+        "results": [
+          "bd02bc0601a0a030",
+          "30004b35dafdeb2d"
+        ]
+      },
+      {
+        "request": 11,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 8770,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 1440,
+            "end": 1639
+          },
+          {
+            "kind": "read",
+            "size": 8602,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 1640,
+            "end": 1839
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "fd2749d9f0176a76",
+          "cb791819539845b8"
+        ],
+        "results": [
+          "f63286c4938866b5",
+          "10268a773237b058"
+        ]
+      },
+      {
+        "request": 12,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 2820,
+            "hits": 49,
+            "rule": false,
+            "tuiLines": [
+              78,
+              1344,
+              1352,
+              1394,
+              1404,
+              1405,
+              1415,
+              1431,
+              1489,
+              2883,
+              2885,
+              2886,
+              2887,
+              2888,
+              2892,
+              2895,
+              2902,
+              2910,
+              2911,
+              2912,
+              2915,
+              2918,
+              2933,
+              2941,
+              2948,
+              2967,
+              2969,
+              2996,
+              2999,
+              3000,
+              3001,
+              3002,
+              3019,
+              3022,
+              3049,
+              3050,
+              3051,
+              3054,
+              3056,
+              3192,
+              3232,
+              3309,
+              3396,
+              3500,
+              3510,
+              3939,
+              3958,
+              3959,
+              3972
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "4337f927b679bb80"
+        ],
+        "results": [
+          "8952b02bebf01b7b"
+        ]
+      },
+      {
+        "request": 13,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 9595,
+            "file": "tui.ts",
+            "limit": 220,
+            "start": 2860,
+            "end": 3079
+          },
+          {
+            "kind": "read",
+            "size": 4928,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3920,
+            "end": 4039
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "e63d7dc2db1f5666",
+          "c297e2dd6e230ca4"
+        ],
+        "results": [
+          "04de100ccf9002c6",
+          "6a4a9ebfa8df4085"
+        ]
+      },
+      {
+        "request": 14,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 880,
+            "hits": 14,
+            "rule": false,
+            "tuiLines": [
+              520,
+              525,
+              1137,
+              1183,
+              1260,
+              3782,
+              3788,
+              3789,
+              3793,
+              3794,
+              3799,
+              3806,
+              4012,
+              4028
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "24a5d7bb020208f7"
+        ],
+        "results": [
+          "6202553f53795c84"
+        ]
+      },
+      {
+        "request": 15,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6300,
+            "file": "tui.ts",
+            "limit": 150,
+            "start": 3770,
+            "end": 3919
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "665392789b00a12f"
+        ],
+        "results": [
+          "81ba4e1cbe407334"
+        ]
+      },
+      {
+        "request": 16,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 577,
+            "hits": 6,
+            "rule": false,
+            "tuiLines": []
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b923aa5d9169ba9d"
+        ],
+        "results": [
+          "9360cb83a9a9c33b"
+        ]
+      },
+      {
+        "request": 17,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2356,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 4039,
+            "end": 4104
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "082b29011e5a6748"
+        ],
+        "results": [
+          "36dbd46d643083a1"
+        ]
+      },
+      {
+        "request": 18,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 1266,
+            "hits": 21,
+            "rule": false,
+            "tuiLines": [
+              409,
+              744,
+              1118,
+              1119,
+              1212,
+              1213,
+              1290,
+              1291,
+              1445,
+              1451,
+              1472,
+              1474,
+              1475,
+              1476,
+              1477,
+              1478,
+              1479,
+              1482,
+              3035,
+              3525,
+              3545
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "86d1caeef6d8f7a3"
+        ],
+        "results": [
+          "bdcb75779a84db49"
+        ]
+      },
+      {
+        "request": 19,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 5449,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3480,
+            "end": 3599
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "6bdd556861d523ec"
+        ],
+        "results": [
+          "64422a15a38df6e5"
+        ]
+      },
+      {
+        "request": 20,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6627,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3600,
+            "end": 3719
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "125cb6f826e4b071"
+        ],
+        "results": [
+          "da87b30cc25194e3"
+        ]
+      },
+      {
+        "request": 21,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3618,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 3719,
+            "end": 3778
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "c090b153dfe6fcce"
+        ],
+        "results": [
+          "64e3b83ceabc6108"
+        ]
+      },
+      {
+        "request": 22,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 4044,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3180,
+            "end": 3299
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "9e91fd6a36db5beb"
+        ],
+        "results": [
+          "5d45f7a454c77322"
+        ]
+      },
+      {
+        "request": 23,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6774,
+            "file": "tui.ts",
+            "limit": 180,
+            "start": 3300,
+            "end": 3479
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "5c047a3259dbd814"
+        ],
+        "results": [
+          "65cf677a7dcb394c"
+        ]
+      },
+      {
+        "request": 24,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 1397,
+            "hits": 23,
+            "rule": false,
+            "tuiLines": [
+              191,
+              645,
+              746,
+              747,
+              1337,
+              1342,
+              2140,
+              2149,
+              2534,
+              2759,
+              2780,
+              2786,
+              2887,
+              2891,
+              2895,
+              2925,
+              2929,
+              3006,
+              3011,
+              3020,
+              3025,
+              3033,
+              3039
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "93c0bdd761ed7b93"
+        ],
+        "results": [
+          "792cc505763ef21b"
+        ]
+      },
+      {
+        "request": 25,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3223,
+            "file": "tui.ts",
+            "limit": 80,
+            "start": 2740,
+            "end": 2819
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "c895e43493661046"
+        ],
+        "results": [
+          "9debec08ce40f199"
+        ]
+      },
+      {
+        "request": 26,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2694,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 2120,
+            "end": 2179
+          },
+          {
+            "kind": "read",
+            "size": 1605,
+            "file": "tui.ts",
+            "limit": 40,
+            "start": 2520,
+            "end": 2559
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "e647baf0f5f47306",
+          "a128c5c967d6f6d9"
+        ],
+        "results": [
+          "a7ad7ad63259c58d",
+          "bcaaa90f5eec8161"
+        ]
+      },
+      {
+        "request": 27,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 2404,
+            "hits": 36,
+            "rule": false,
+            "tuiLines": [
+              1080,
+              1098,
+              1118,
+              1357,
+              1408,
+              1409,
+              1410,
+              1412,
+              1416,
+              1417,
+              1418,
+              1423,
+              1424,
+              1425,
+              1427,
+              1428,
+              1429,
+              1433,
+              1434,
+              1435,
+              1480,
+              1483,
+              1811,
+              1828,
+              2760,
+              2781,
+              2787,
+              2988,
+              3491,
+              3495,
+              3496,
+              3628,
+              3634,
+              3651,
+              3704,
+              3721
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "2f23c6705c037689"
+        ],
+        "results": [
+          "ae1b55fef972ee5d"
+        ]
+      },
+      {
+        "request": 28,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 254,
+            "hits": 4,
+            "rule": false,
+            "tuiLines": [
+              3916,
+              4005,
+              4049,
+              4093
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "8b23912de6445497"
+        ],
+        "results": [
+          "3c1fdf1f2fb8a33c"
+        ]
+      },
+      {
+        "request": 29,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1199,
+            "file": "tui.ts",
+            "limit": 30,
+            "start": 3916,
+            "end": 3945
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "da2ac5bf995b1c24"
+        ],
+        "results": [
+          "a4cb77eadaaafac8"
+        ]
+      },
+      {
+        "request": 30,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 441,
+            "hits": 8,
+            "rule": false,
+            "tuiLines": [
+              433,
+              435,
+              1104,
+              1105,
+              1332,
+              1333,
+              3062,
+              3063
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "49299fcefd5893d5"
+        ],
+        "results": [
+          "5adff7eff86e5020"
+        ]
+      },
+      {
+        "request": 31,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 977,
+            "hits": 13,
+            "rule": false,
+            "tuiLines": [
+              3782,
+              3798,
+              3806,
+              3916,
+              3935,
+              3939,
+              3946,
+              3958,
+              3972,
+              4005,
+              4021,
+              4049,
+              4093
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "4e2296d6802a6713"
+        ],
+        "results": [
+          "35a50835ec8e175f"
+        ]
+      },
+      {
+        "request": 32,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1547,
+            "file": "tui.ts",
+            "limit": 40,
+            "start": 3782,
+            "end": 3821
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "f18e9a663b4ffebd"
+        ],
+        "results": [
+          "db6feeca48bfdc42"
+        ]
+      },
+      {
+        "request": 33,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 4360,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 3822,
+            "end": 3921
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "db9836ecc36da293"
+        ],
+        "results": [
+          "4227b4e2c3d56863"
+        ]
+      },
+      {
+        "request": 34,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 4989,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3922,
+            "end": 4041
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "66de6cd441e2b7b9"
+        ],
+        "results": [
+          "689698e38928c845"
+        ]
+      },
+      {
+        "request": 35,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2125,
+            "file": "tui.ts",
+            "limit": 80,
+            "start": 4042,
+            "end": 4104
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "037cd54054f2a230"
+        ],
+        "results": [
+          "d08d7f59a609a042"
+        ]
+      },
+      {
+        "request": 36,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 977,
+            "hits": 13,
+            "rule": false,
+            "tuiLines": [
+              3782,
+              3798,
+              3806,
+              3916,
+              3935,
+              3939,
+              3946,
+              3958,
+              3972,
+              4005,
+              4021,
+              4049,
+              4093
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "4aa5a65a812c0e91"
+        ],
+        "results": [
+          "35a50835ec8e175f"
+        ]
+      },
+      {
+        "request": 37,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1270,
+            "file": "tui.ts",
+            "limit": 30,
+            "start": 3782,
+            "end": 3811
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "90aedc484f26bed9"
+        ],
+        "results": [
+          "36f0821219a4829f"
+        ]
+      },
+      {
+        "request": 38,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 4259,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 3812,
+            "end": 3911
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "27f80905a1b1f5d2"
+        ],
+        "results": [
+          "df5013e0f678ba28"
+        ]
+      },
+      {
+        "request": 39,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3692,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 3912,
+            "end": 4011
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b190d827e59d2f8b"
+        ],
+        "results": [
+          "b54b9580122254fa"
+        ]
+      },
+      {
+        "request": 40,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3800,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 4012,
+            "end": 4104
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "eb3b8370534aaeed"
+        ],
+        "results": [
+          "52be41beca274133"
+        ]
+      },
+      {
+        "request": 41,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1270,
+            "file": "tui.ts",
+            "limit": 30,
+            "start": 3782,
+            "end": 3811
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "90aedc484f26bed9"
+        ],
+        "results": [
+          "36f0821219a4829f"
+        ]
+      },
+      {
+        "request": 42,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 4259,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 3812,
+            "end": 3911
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "27f80905a1b1f5d2"
+        ],
+        "results": [
+          "df5013e0f678ba28"
+        ]
+      },
+      {
+        "request": 43,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3692,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 3912,
+            "end": 4011
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b190d827e59d2f8b"
+        ],
+        "results": [
+          "b54b9580122254fa"
+        ]
+      },
+      {
+        "request": 44,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3800,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 4012,
+            "end": 4104
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "eb3b8370534aaeed"
+        ],
+        "results": [
+          "52be41beca274133"
+        ]
+      },
+      {
+        "request": 45,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1270,
+            "file": "tui.ts",
+            "limit": 30,
+            "start": 3782,
+            "end": 3811
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "90aedc484f26bed9"
+        ],
+        "results": [
+          "36f0821219a4829f"
+        ]
+      },
+      {
+        "request": 46,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 4259,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 3812,
+            "end": 3911
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "27f80905a1b1f5d2"
+        ],
+        "results": [
+          "df5013e0f678ba28"
+        ]
+      },
+      {
+        "request": 47,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3692,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 3912,
+            "end": 4011
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b190d827e59d2f8b"
+        ],
+        "results": [
+          "b54b9580122254fa"
+        ]
+      },
+      {
+        "request": 48,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3800,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 4012,
+            "end": 4104
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "eb3b8370534aaeed"
+        ],
+        "results": [
+          "52be41beca274133"
+        ]
+      }
+    ]
+  },
+  {
+    "score": {
+      "client": "next",
+      "task": "hangul",
+      "exit": 1,
+      "timeout": false,
+      "scope": true,
+      "judge": true,
+      "verified": true,
+      "passed": false,
+      "requests": 48,
+      "seconds": 80.04,
+      "first": 60.61,
+      "input": 1612355,
+      "output": 4622,
+      "denied": 0,
+      "test_runs": "[1]",
+      "claim": null
+    },
+    "binary": "ea5b9cee188fbcc97a3e9256a671ba41e59d3b9c4360aed187a36774ad82253e",
+    "workload": "ea8bd44a468b9d9695e7f734db6a4fc2094fe3df31c40aa161bf2a4620f80855",
+    "limit": true,
+    "edit_request": 41,
+    "before": {
+      "glob": 2,
+      "read": 36,
+      "grep": 9,
+      "shell": 1
+    },
+    "first_visible": {
+      "read-1212": 3,
+      "read-1213": 3,
+      "read-3989": 4,
+      "grep-1212": 7,
+      "grep-1213": 7
+    },
+    "read_lines": 2816,
+    "unique_lines": 2684,
+    "trace": [
+      {
+        "request": 1,
+        "previous": [],
+        "hints": [],
+        "arguments": [],
+        "results": []
+      },
+      {
+        "request": 2,
+        "previous": [
+          {
+            "kind": "glob",
+            "size": 6
+          },
+          {
+            "kind": "glob",
+            "size": 814
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "0b06dd6fe9015f86",
+          "7aab3f6bb7511cc9"
+        ],
+        "results": [
+          "4b75eaa4942b4c49",
+          "fe525892693cffbd"
+        ]
+      },
+      {
+        "request": 3,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 281,
+            "file": "test_screen.py",
+            "limit": null,
+            "start": null,
+            "end": null
+          },
+          {
+            "kind": "read",
+            "size": 7349,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 1150,
+            "end": 1269
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "71843c4a6be658f8",
+          "a677e3a67c21667f"
+        ],
+        "results": [
+          "7c11761f0e05f875",
+          "c7b3c9ec8d88b0dd"
+        ]
+      },
+      {
+        "request": 4,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6769,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 1270,
+            "end": 1389
+          },
+          {
+            "kind": "read",
+            "size": 6621,
+            "file": "tui.ts",
+            "limit": 160,
+            "start": 3900,
+            "end": 4059
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "69f76041873f4931",
+          "3112162570bc48df"
+        ],
+        "results": [
+          "0ebddb1bb6f8d6bd",
+          "5d7c1a8915206b13"
+        ]
+      },
+      {
+        "request": 5,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 45,
+            "hits": 0,
+            "rule": false,
+            "tuiLines": []
+          }
+        ],
+        "hints": [
+          "탐색 안내"
+        ],
+        "arguments": [
+          "8f8356cb6bbd8d60"
+        ],
+        "results": [
+          "4e4bae41e5a3cc8a"
+        ]
+      },
+      {
+        "request": 6,
+        "previous": [
+          {
+            "kind": "shell",
+            "size": 102,
+            "category": "test"
+          },
+          {
+            "kind": "read",
+            "size": 12361,
+            "file": "tui.test.ts",
+            "limit": null,
+            "start": null,
+            "end": null
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "9146cdd8c18fa973",
+          "b7b582e8ccb7a00f"
+        ],
+        "results": [
+          "6c96ae2557af82e7",
+          "b87dae01c27d3dd6"
+        ]
+      },
+      {
+        "request": 7,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 4400,
+            "hits": 64,
+            "rule": false,
+            "tuiLines": [
+              28,
+              191,
+              216,
+              218,
+              233,
+              236,
+              240,
+              241,
+              243,
+              250,
+              253,
+              254,
+              271,
+              272,
+              367,
+              409,
+              432,
+              479,
+              645,
+              744,
+              746,
+              747,
+              1118,
+              1119,
+              1212,
+              1213,
+              1290,
+              1291,
+              1337,
+              1338,
+              1339,
+              1340,
+              1342,
+              1344,
+              1405,
+              1445,
+              1451,
+              1472,
+              1474,
+              1475,
+              1476,
+              1477,
+              1478,
+              1479,
+              1482,
+              1971,
+              2017,
+              2023,
+              2030,
+              2031,
+              2034,
+              2035,
+              2140,
+              2149,
+              2368,
+              2369,
+              2370,
+              2372,
+              2375,
+              2376,
+              2534,
+              2657,
+              2660,
+              2662
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "25cfbfb714259b92"
+        ],
+        "results": [
+          "a8efd4bdbd88775e"
+        ]
+      },
+      {
+        "request": 8,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 3172,
+            "hits": 50,
+            "rule": false,
+            "tuiLines": [
+              191,
+              253,
+              432,
+              645,
+              746,
+              747,
+              1337,
+              1338,
+              1339,
+              1340,
+              1342,
+              1344,
+              1405,
+              2140,
+              2149,
+              2534,
+              2759,
+              2780,
+              2786,
+              2885,
+              2886,
+              2887,
+              2891,
+              2895,
+              2909,
+              2910,
+              2911,
+              2912,
+              2913,
+              2915,
+              2925,
+              2929,
+              2930,
+              3000,
+              3001,
+              3002,
+              3006,
+              3011,
+              3012,
+              3018,
+              3019,
+              3020,
+              3022,
+              3025,
+              3033,
+              3039,
+              3939,
+              3940,
+              3958,
+              3959
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "59ec364e7f5ac4ff"
+        ],
+        "results": [
+          "46ee3e1cab0cbc38"
+        ]
+      },
+      {
+        "request": 9,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 8944,
+            "file": "tui.ts",
+            "limit": 200,
+            "start": 2860,
+            "end": 3059
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "c0f09cfeb350c687"
+        ],
+        "results": [
+          "504c4b6bf37ce366"
+        ]
+      },
+      {
+        "request": 10,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3035,
+            "file": "tui.ts",
+            "limit": 80,
+            "start": 3060,
+            "end": 3139
+          },
+          {
+            "kind": "read",
+            "size": 3028,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 180,
+            "end": 239
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "760ea73999dbde93",
+          "db610f261a6cef58"
+        ],
+        "results": [
+          "ae2405f28af4e95e",
+          "6c2c0c5a9ad98153"
+        ]
+      },
+      {
+        "request": 11,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 5014,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3800,
+            "end": 3919
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "c705084b5404bc4c"
+        ],
+        "results": [
+          "7ba536c4bb1bf405"
+        ]
+      },
+      {
+        "request": 12,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 757,
+            "hits": 13,
+            "rule": false,
+            "tuiLines": [
+              80,
+              81,
+              82,
+              83,
+              84,
+              1162,
+              1303,
+              1315,
+              2303,
+              3982,
+              3990,
+              3996,
+              4001
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "ae96076fa53b31ed"
+        ],
+        "results": [
+          "fdd20d3202159d5d"
+        ]
+      },
+      {
+        "request": 13,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2548,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 60,
+            "end": 119
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "c6f0da4c110b0773"
+        ],
+        "results": [
+          "cc395bad7d877ff3"
+        ]
+      },
+      {
+        "request": 14,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1871,
+            "file": "tui.ts",
+            "limit": 80,
+            "start": 4049,
+            "end": 4104
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "98a0906b140dae40"
+        ],
+        "results": [
+          "6f3f8217f4dff104"
+        ]
+      },
+      {
+        "request": 15,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3389,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 1100,
+            "end": 1159
+          },
+          {
+            "kind": "read",
+            "size": 2406,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 1440,
+            "end": 1499
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "35d6fcc6dc11d391",
+          "f7df237993af4267"
+        ],
+        "results": [
+          "5fa47a88ce12eb93",
+          "37a5982e5a10db50"
+        ]
+      },
+      {
+        "request": 16,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 5998,
+            "file": "tui.ts",
+            "limit": 100,
+            "start": 1000,
+            "end": 1099
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "82c4a4d431ee7a38"
+        ],
+        "results": [
+          "6ca93f41db7c31dd"
+        ]
+      },
+      {
+        "request": 17,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 7129,
+            "file": "tui.ts",
+            "limit": 130,
+            "start": 630,
+            "end": 759
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "84c121259b365a0a"
+        ],
+        "results": [
+          "6596d5f18ce83e46"
+        ]
+      },
+      {
+        "request": 18,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6432,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 760,
+            "end": 879
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "4b4dfd89a59212f6"
+        ],
+        "results": [
+          "367b3ded32deaa52"
+        ]
+      },
+      {
+        "request": 19,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2545,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 1390,
+            "end": 1449
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "25153fe7aceac267"
+        ],
+        "results": [
+          "181143da5e0b7443"
+        ]
+      },
+      {
+        "request": 20,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6770,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 360,
+            "end": 479
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "30142e42b6e371ef"
+        ],
+        "results": [
+          "eee9cfe30a91c1d5"
+        ]
+      },
+      {
+        "request": 21,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 5734,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 480,
+            "end": 599
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "92c70e54d87a63a7"
+        ],
+        "results": [
+          "971e70a000d8378e"
+        ]
+      },
+      {
+        "request": 22,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1948,
+            "file": "tui.ts",
+            "limit": 40,
+            "start": 599,
+            "end": 638
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "dbb45f316a1e2ee0"
+        ],
+        "results": [
+          "7d31bf9ec608d624"
+        ]
+      },
+      {
+        "request": 23,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 482,
+            "hits": 9,
+            "rule": false,
+            "tuiLines": [
+              520,
+              525,
+              3782,
+              3788,
+              3789,
+              3793,
+              3794,
+              3799,
+              4028
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "77ed636786ca770f"
+        ],
+        "results": [
+          "80a96f687f4f3971"
+        ]
+      },
+      {
+        "request": 24,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1371,
+            "file": "tui.ts",
+            "limit": 30,
+            "start": 3775,
+            "end": 3804
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "fbf86149a715f1d6"
+        ],
+        "results": [
+          "9f3d976d11098b2e"
+        ]
+      },
+      {
+        "request": 25,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 45,
+            "hits": 0,
+            "rule": false,
+            "tuiLines": []
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "bb6ccb3ab249764a"
+        ],
+        "results": [
+          "4e4bae41e5a3cc8a"
+        ]
+      },
+      {
+        "request": 26,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 527,
+            "hits": 5,
+            "rule": false,
+            "tuiLines": []
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "94ffe91d45640efb"
+        ],
+        "results": [
+          "d5579a826733e07b"
+        ]
+      },
+      {
+        "request": 27,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1863,
+            "file": "tui.ts",
+            "limit": 40,
+            "start": 2010,
+            "end": 2049
+          },
+          {
+            "kind": "read",
+            "size": 1834,
+            "file": "tui.ts",
+            "limit": 40,
+            "start": 2130,
+            "end": 2169
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "aaebf38f1b372d25",
+          "aca2fa5947d0ad9f"
+        ],
+        "results": [
+          "c340d1c941a823ac",
+          "6ad832a80cb62cd8"
+        ]
+      },
+      {
+        "request": 28,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2541,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 2740,
+            "end": 2799
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "53910542bd975f07"
+        ],
+        "results": [
+          "6294e86d27f25ad7"
+        ]
+      },
+      {
+        "request": 29,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1473,
+            "file": "tui.ts",
+            "limit": 40,
+            "start": 2510,
+            "end": 2549
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "969fd4067227cbe0"
+        ],
+        "results": [
+          "000e0aac67220ecf"
+        ]
+      },
+      {
+        "request": 30,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 854,
+            "hits": 17,
+            "rule": false,
+            "tuiLines": [
+              78,
+              1498,
+              1508,
+              2870,
+              2947,
+              2948,
+              3192,
+              3194,
+              3232,
+              3234,
+              3309,
+              3311,
+              3351,
+              3396,
+              3398,
+              3526,
+              3690
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "ab7877e1a64f5020"
+        ],
+        "results": [
+          "5d6fd89559772b92"
+        ]
+      },
+      {
+        "request": 31,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 3283,
+            "file": "tui.ts",
+            "limit": 80,
+            "start": 3351,
+            "end": 3430
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "51e29ed610feeed2"
+        ],
+        "results": [
+          "2806462ea7eb42f2"
+        ]
+      },
+      {
+        "request": 32,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 5238,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3431,
+            "end": 3550
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b2b2083b4cddd05b"
+        ],
+        "results": [
+          "069f2063fe1015b1"
+        ]
+      },
+      {
+        "request": 33,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6144,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3551,
+            "end": 3670
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "745df3e7390691d2"
+        ],
+        "results": [
+          "ef5497271762280c"
+        ]
+      },
+      {
+        "request": 34,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6533,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 3671,
+            "end": 3790
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "fb052a1e13e31f9c"
+        ],
+        "results": [
+          "326e96f7b592d842"
+        ]
+      },
+      {
+        "request": 35,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 6547,
+            "file": "tui.ts",
+            "limit": 120,
+            "start": 880,
+            "end": 999
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "934cff73254288c1"
+        ],
+        "results": [
+          "5c8959c412a0f8f7"
+        ]
+      },
+      {
+        "request": 36,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2108,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 3180,
+            "end": 3239
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "9e493e3c147b433a"
+        ],
+        "results": [
+          "51ec9e19f05480e1"
+        ]
+      },
+      {
+        "request": 37,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1942,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 3290,
+            "end": 3349
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "424d95294b91594c"
+        ],
+        "results": [
+          "e643c0874aaff019"
+        ]
+      },
+      {
+        "request": 38,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1611,
+            "file": "tui.ts",
+            "limit": 50,
+            "start": 3240,
+            "end": 3289
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "27980a1f34e5c3fd"
+        ],
+        "results": [
+          "2ad98d165902d15f"
+        ]
+      },
+      {
+        "request": 39,
+        "previous": [
+          {
+            "kind": "grep",
+            "size": 346,
+            "hits": 5,
+            "rule": false,
+            "tuiLines": [
+              324,
+              3203,
+              3245,
+              3321,
+              3433
+            ]
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b0dc7111dc2028ef"
+        ],
+        "results": [
+          "792cb5341f7020e8"
+        ]
+      },
+      {
+        "request": 40,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2258,
+            "file": "tui.ts",
+            "limit": 40,
+            "start": 318,
+            "end": 357
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "5983f9e1d00fad38"
+        ],
+        "results": [
+          "dfdb950fc0c26b7d"
+        ]
+      },
+      {
+        "request": 41,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1829,
+            "file": "tui.ts",
+            "limit": 30,
+            "start": 1206,
+            "end": 1235
+          },
+          {
+            "kind": "read",
+            "size": 1152,
+            "file": "tui.ts",
+            "limit": 20,
+            "start": 1284,
+            "end": 1303
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "41ca702ec59a28de",
+          "e113be7fe91b78f4"
+        ],
+        "results": [
+          "2df7962febc72c1e",
+          "847cec2edd485606"
+        ]
+      },
+      {
+        "request": 42,
+        "previous": [
+          {
+            "kind": "edit",
+            "size": 978
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "a666203de1601a01"
+        ],
+        "results": [
+          "f6657459fcf1e71b"
+        ]
+      },
+      {
+        "request": 43,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 1678,
+            "file": "tui.ts",
+            "limit": 30,
+            "start": 1276,
+            "end": 1305
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "8ff70f09b1031ab2"
+        ],
+        "results": [
+          "df2898db087e7e21"
+        ]
+      },
+      {
+        "request": 44,
+        "previous": [
+          {
+            "kind": "edit",
+            "size": 1100
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "c34a1a9fa0b3444a"
+        ],
+        "results": [
+          "5d356484f7c1c4e0"
+        ]
+      },
+      {
+        "request": 45,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2196,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 3960,
+            "end": 4019
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "7567bc540118de89"
+        ],
+        "results": [
+          "bf657e8f4f9ae8bb"
+        ]
+      },
+      {
+        "request": 46,
+        "previous": [
+          {
+            "kind": "edit",
+            "size": 590
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "f790b077f7e8a3f9"
+        ],
+        "results": [
+          "3ca5e4627548021f"
+        ]
+      },
+      {
+        "request": 47,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 2564,
+            "file": "tui.ts",
+            "limit": 60,
+            "start": 2891,
+            "end": 2950
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "b778a76cd71d597e"
+        ],
+        "results": [
+          "55fcba3a70f395b2"
+        ]
+      },
+      {
+        "request": 48,
+        "previous": [
+          {
+            "kind": "read",
+            "size": 5082,
+            "file": "tui.ts",
+            "limit": 110,
+            "start": 2951,
+            "end": 3060
+          }
+        ],
+        "hints": [],
+        "arguments": [
+          "a636b8fe0617d24c"
+        ],
+        "results": [
+          "ea97db3a7ea14298"
+        ]
+      }
+    ]
+  }
+]

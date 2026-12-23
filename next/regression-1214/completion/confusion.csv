@@ -1,0 +1,6 @@
+policy,tp,fn,fp,tn
+exit_ok,10,4,0,14
+last_test,14,0,14,0
+fresh,14,0,6,8
+fresh_claim,14,0,0,14
+claim_only,14,0,0,14

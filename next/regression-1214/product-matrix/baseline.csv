@@ -1,0 +1,19 @@
+client,task,exit,timeout,scope,judge,verified,passed,requests,seconds,first,input,output,denied,test_runs,claim
+next,bug,0,False,True,True,True,True,7,9.22,3.41,20836,613,0,[1],RESULT=PASS
+next,feature,0,False,True,True,True,True,7,10.42,5.42,21102,576,0,"[1, 1]",RESULT=PASS
+next,refactor,0,False,True,True,True,True,7,8.22,3.31,20614,411,0,[1],RESULT=PASS
+next,tests,0,False,True,True,True,True,6,8.82,4.51,17673,711,0,[4],RESULT=PASS
+next,multi-file,0,False,True,True,True,True,7,13.43,7.53,25986,1161,0,[4],RESULT=PASS
+next,parser,0,False,True,True,True,True,27,73.52,8.93,397464,5461,0,"[null, null, 7, 7, 9, 9]",RESULT=PASS
+opencode,bug,0,False,True,True,True,True,7,9.02,6.92,35598,440,0,[1],RESULT=PASS
+opencode,feature,0,False,True,True,True,True,7,11.03,7.82,35815,545,0,[1],RESULT=PASS
+opencode,refactor,0,False,True,True,True,True,6,7.02,5.11,29437,395,0,[1],RESULT=PASS
+opencode,tests,0,False,True,True,True,True,7,9.42,7.32,35577,592,0,[4],RESULT=PASS
+opencode,multi-file,0,False,True,True,True,True,6,13.64,11.54,32537,1086,0,[4],RESULT=PASS
+opencode,parser,0,False,True,True,True,True,8,21.76,13.65,75492,1607,0,"[null, null, 6]",RESULT=PASS
+dsh,bug,0,False,True,True,True,True,6,9.73,7.02,30933,401,0,[1],RESULT=PASS
+dsh,feature,0,False,True,True,True,True,7,11.12,5.01,37827,670,0,[1],RESULT=PASS
+dsh,refactor,0,False,True,True,True,True,6,7.82,4.61,31007,380,0,[1],RESULT=PASS
+dsh,tests,0,False,True,True,True,True,6,10.72,7.22,31233,619,0,[4],RESULT=PASS
+dsh,multi-file,0,False,True,True,False,False,6,17.45,12.54,35704,1364,0,[],RESULT=PASS
+dsh,parser,0,False,True,True,True,True,8,35.58,14.45,77986,2385,0,"[null, null, 7]",RESULT=PASS

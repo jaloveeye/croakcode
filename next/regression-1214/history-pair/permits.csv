@@ -1,0 +1,5 @@
+condition,client,task,exit,timeout,scope,judge,verified,passed,requests,seconds,first,input,output,denied,test_runs,claim,allowed_shell,limit,binary,workload
+baseline,next,hangul,1,False,False,False,False,False,48,56.08,,2546926,3353,19,[],,0,True,67c2ce43ba6e5a00b5652715e29775c22daf31f7911411a4d4053cc6493f2b9f,10cc91a61dd66b515451ae3d7ae60bbb3903437b353217c2e8a076479ad81e6d
+guide,next,hangul,1,False,False,False,True,False,46,68.44,,1964079,3906,0,[1],,1,False,67c2ce43ba6e5a00b5652715e29775c22daf31f7911411a4d4053cc6493f2b9f,4b418e712d2f0a66f3234bf4534c0a8b04002eefc3f4c0a73793ab4252375630
+denied,next,hangul,1,False,False,False,False,False,48,60.56,,2656239,3695,12,[],,0,True,ea5b9cee188fbcc97a3e9256a671ba41e59d3b9c4360aed187a36774ad82253e,10cc91a61dd66b515451ae3d7ae60bbb3903437b353217c2e8a076479ad81e6d
+both,next,hangul,1,False,False,False,True,False,48,59.31,,1860040,3381,0,[1],,1,True,ea5b9cee188fbcc97a3e9256a671ba41e59d3b9c4360aed187a36774ad82253e,4b418e712d2f0a66f3234bf4534c0a8b04002eefc3f4c0a73793ab4252375630
