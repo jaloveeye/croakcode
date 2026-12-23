@@ -465,6 +465,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-23 | WSL 로컬 설치 | 사설 IPv4 HTTP MCP 기능을 `feature/next-task-completion`에 병합하고 `0.7.19-dev.2e27de1b97f1` 설치, 직전 `0.7.19-dev.fcb2e53950b6` 백업 | 전체 1086 pass / 0 fail, build·TUI E2E·설치본 채팅 스모크 통과, `croakcode --version`과 SHA-256 일치 |
 | 2026-12-23 | 작업 트리 | 모호한 수정 요청은 확인 질문을 먼저 하도록 일반 턴 지침을 보완하고 `r_req` 루브릭을 완화한다(`next/session.ts`, `paper/eval/build_pack.py`) | CroakCode 6케이스 3회 재실행: r_low 3/3, r_repeat 2/3, r_factorial 3/3, r_req 3/3, amb_u3 3/3, amb_u4 3/3. 부분 갱신 held-out CroakCode 62/65·63/65·62/65, 평균 0.969. 전체 1084 pass / 0 fail |
 | 2026-12-23 | WSL 로컬 설치 | `0.7.19-dev.fcb2e53950b6` 설치, 직전 `0.7.19-dev.31a0cd644967` 백업 | `croakcode --version`과 SHA-256 일치, TUI E2E 전체 통과 |
 | 2026-12-23 | 작업 트리 | 마무리 응답의 DSML 호출 마크업을 텍스트 답변으로 1회 재요청하고, 반복 시 정리 실패로 끝내도록 보완한다(`next/chat.ts`, `next/chat.test.ts`) | chat 91 pass, 전체 1084 pass / 0 fail, build·TUI E2E 통과 |
