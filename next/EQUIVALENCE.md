@@ -200,8 +200,8 @@ workspace root는 파일에서 위로 올라가 `tsconfig.json`·`go.mod`·`Carg
 MCP 서버는 `.opencode/mcp.json`, 위로 올라가며 찾는 `.croakcode/mcp.json`, 전역
 `~/.config/croakcode/mcp.json`·`~/.croakcode/mcp.json`, `CROAKCODE_MCP_CONFIG`(마지막 우선)에서 읽는다.
 `{ mcp: ... }`·`{ servers: ... }`·`{ mcpServers: ... }` 또는 서버 이름을 바로 키로 둔 객체를 받고,
-`local`(`command` 배열·`environment`/`env`·`timeout`)과 `remote`(`url`·`headers`·`oauth`·`timeout`, https 또는 루프백 http)를
-지원한다. `oauth:false` 로 자동 인증을 끄고, 객체로 `clientId`/`clientSecret`/`scope`/`callbackPort`/`redirectUri`를 준다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을 거부하고 항목 오류는 모아서 알린다. 프로젝트 설정은
+`local`(`command` 배열·`environment`/`env`·`timeout`)과 `remote`(`url`·`headers`·`oauth`·`timeout`, https, 루프백 http, 명시한 사설 IPv4 http)를
+지원한다. 사설 IPv4(RFC 1918)의 http는 `allowInsecureHttp:true`와 `oauth:false`를 함께 적은 서버만 받는다. 토큰이 평문으로 오가므로 사내망에서만 쓴다. `oauth:false` 로 자동 인증을 끄고, 객체로 `clientId`/`clientSecret`/`scope`/`callbackPort`/`redirectUri`를 준다. 설정 파일은 64KB·심볼릭 링크·NUL·잘못된 JSON을 거부하고 항목 오류는 모아서 알린다. 프로젝트 설정은
 `CROAKCODE_TRUST_PROJECT_MCP=1`이 없으면 읽지 않으며, `CROAKCODE_DISABLE_GLOBAL_MCP=1`은 전역 설정을 끄고
 같은 경로가 상향 탐색에서 프로젝트 설정으로 다시 읽히지도 않게 한다. 프로젝트 설정 탐색은 repo root(`.git`이
 있는 곳)에서 멈추고, repo 밖을 가리키는 경로나 root부터 설정 디렉터리까지 world-writable인 경로는 `unsafe`로

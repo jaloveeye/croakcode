@@ -78,6 +78,7 @@ export type McpRemoteConfig = {
   url: string
   headers?: Record<string, string>
   oauth?: false | McpOAuthConfig
+  allowInsecureHttp?: true
   timeout: number
 }
 
@@ -253,6 +254,13 @@ function loopbackHost(hostname: string): boolean {
   return false
 }
 
+/** RFC 1918 사설 IPv4 주소인지 본다. 이름과 IPv6는 받지 않는다. 이름은 다른 주소로 풀릴 수 있다. */
+function privateIPv4Host(hostname: string): boolean {
+  if (isIP(hostname) !== 4) return false
+  const [a, b] = hostname.split(".").map(Number)
+  return a === 10 || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168)
+}
+
 /** OAuth 설정. 값은 모두 선택이며, 없으면 동적 클라이언트 등록과 기본 콜백 포트를 쓴다. */
 function validOAuth(value: unknown, where: string): McpOAuthConfig {
   if (!isRecord(value)) throw new McpError("config_invalid", `oauth 는 false 또는 객체여야 한다: ${where}`)
@@ -310,9 +318,19 @@ function validRemote(raw: Record<string, unknown>, where: string): McpRemoteConf
     throw new McpError("config_invalid", `url 에 자격 증명을 넣을 수 없다: ${where}`)
   }
   if (url.hash) throw new McpError("config_invalid", `url 에 fragment 를 넣을 수 없다: ${where}`)
-  // 평문 http는 로컬 서버에만 허용한다. 원격 MCP는 https를 쓴다.
-  if (url.protocol === "http:" && !loopbackHost(url.hostname)) {
-    throw new McpError("config_invalid", `원격 http MCP는 localhost/루프백에만 허용한다: ${where}`)
+  if (raw.allowInsecureHttp !== undefined && typeof raw.allowInsecureHttp !== "boolean") {
+    throw new McpError("config_invalid", `allowInsecureHttp 는 불리언이어야 한다: ${where}`)
+  }
+  // 평문 http는 토큰이 그대로 오간다. 루프백과, 사용자가 명시한 사설 주소에만 허용한다.
+  const insecure = url.protocol === "http:" && !loopbackHost(url.hostname)
+  if (insecure && !privateIPv4Host(url.hostname)) {
+    throw new McpError("config_invalid", `원격 http MCP는 localhost/루프백과 사설 IPv4 주소에만 허용한다: ${where}`)
+  }
+  if (insecure && raw.allowInsecureHttp !== true) {
+    throw new McpError("config_invalid", `사설 주소의 http MCP는 allowInsecureHttp: true 를 적어야 한다: ${where}`)
+  }
+  if (insecure && raw.oauth !== false) {
+    throw new McpError("config_invalid", `평문 http MCP에는 oauth: false 를 함께 적어야 한다: ${where}`)
   }
   let headers: Record<string, string> | undefined
   if (raw.headers !== undefined) {
@@ -338,6 +356,7 @@ function validRemote(raw: Record<string, unknown>, where: string): McpRemoteConf
     ...(headers ? { headers } : {}),
     ...(oauth ? { oauth } : {}),
     ...(raw.oauth === false ? { oauth: false as const } : {}),
+    ...(insecure ? { allowInsecureHttp: true as const } : {}),
     timeout: validTimeout(raw.timeout, where),
   }
 }
