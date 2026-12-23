@@ -278,6 +278,90 @@ describe("mcp config", () => {
     expect(config.errors).toHaveLength(1)
   })
 
+  test("사설 IPv4의 http는 allowInsecureHttp와 oauth:false를 함께 적을 때만 허용한다", () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const dir = tempDir()
+    const hosts = ["10.0.0.5", "172.16.0.201", "172.31.255.1", "192.168.1.2"]
+    const servers: Record<string, unknown> = {}
+    for (const host of hosts) {
+      servers[`ok-${host}`] = {
+        type: "remote",
+        url: `http://${host}:7777/mcp`,
+        allowInsecureHttp: true,
+        oauth: false,
+      }
+      servers[`missing-${host}`] = { type: "remote", url: `http://${host}:7777/mcp`, oauth: false }
+      servers[`false-${host}`] = {
+        type: "remote",
+        url: `http://${host}:7777/mcp`,
+        allowInsecureHttp: false,
+        oauth: false,
+      }
+      servers[`string-${host}`] = {
+        type: "remote",
+        url: `http://${host}:7777/mcp`,
+        allowInsecureHttp: "true",
+        oauth: false,
+      }
+      servers[`no-oauth-${host}`] = {
+        type: "remote",
+        url: `http://${host}:7777/mcp`,
+        allowInsecureHttp: true,
+      }
+      servers[`object-oauth-${host}`] = {
+        type: "remote",
+        url: `http://${host}:7777/mcp`,
+        allowInsecureHttp: true,
+        oauth: { clientId: "id" },
+      }
+    }
+    writeConfig(dir, { servers })
+    const config = loadMcpConfig(dir)
+    for (const host of hosts) {
+      expect(config.servers[`ok-${host}`]).toMatchObject({
+        type: "remote",
+        url: `http://${host}:7777/mcp`,
+        allowInsecureHttp: true,
+        oauth: false,
+      })
+      expect(config.servers[`missing-${host}`]).toBeUndefined()
+      expect(config.servers[`false-${host}`]).toBeUndefined()
+      expect(config.servers[`string-${host}`]).toBeUndefined()
+      expect(config.servers[`no-oauth-${host}`]).toBeUndefined()
+      expect(config.servers[`object-oauth-${host}`]).toBeUndefined()
+    }
+    expect(config.errors).toHaveLength(hosts.length * 5)
+  })
+
+  test("allowInsecureHttp를 적어도 사설 IPv4가 아닌 http는 거부한다", () => {
+    process.env.CROAKCODE_TRUST_PROJECT_MCP = "1"
+    const dir = tempDir()
+    const hosts = [
+      "8.8.8.8",
+      "172.15.0.1",
+      "172.32.0.1",
+      "169.254.1.1",
+      "100.64.0.1",
+      "internal.example",
+      "[fd00::1]",
+    ]
+    const servers: Record<string, unknown> = {}
+    for (const host of hosts) {
+      servers[host] = {
+        type: "remote",
+        url: `http://${host}:7777/mcp`,
+        allowInsecureHttp: true,
+        oauth: false,
+      }
+    }
+    writeConfig(dir, { servers })
+    const config = loadMcpConfig(dir)
+    for (const host of hosts) {
+      expect(config.servers[host]).toBeUndefined()
+    }
+    expect(config.errors).toHaveLength(hosts.length)
+  })
+
   test("CROAKCODE_DISABLE_GLOBAL_MCP=1 이면 전역 경로를 상향 탐색에서 제외한다", () => {
     const dir = tempDir()
     const globalDir = join(dir, ".croakcode")

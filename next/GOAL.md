@@ -481,6 +481,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 | 2026-12-17 | 작업 트리 | [게이트 403](gate.ts)과 [셸 미실행 안내](chat.ts) 구분 | [셸 허가 4조건](regression-1214/history-pair/permits.csv) 게이트·세션·채팅·CLI 테스트 388개 통과, CLI 빌드 성공. |
 | 2026-12-17 | 작업 트리 | 실제 수정 이력 비교 | [이력 기반 4과제](regression-1214/history-pair/scores.csv) 양쪽 모두 스트림만 통과. [실행기](../scripts/next-regression/history_pair.py) |
 | 2026-12-17 | 작업 트리 | 제품 기준선 재측정 | [기존 18건](regression-1214/product-matrix/baseline.csv)과 [현재 Next 6건](regression-1214/product-matrix/current.csv). 파서에서 요청 차이 집중. |
+| 2026-12-23 | 작업 트리 | 사설 주소 http MCP | [mcp.ts](mcp.ts) `allowInsecureHttp:true`와 `oauth:false`를 함께 적은 사설 IPv4만 허용. [mcp.test.ts](mcp.test.ts) 34건 통과. MCP 행의 상태(동등)는 그대로다. |
 | 2026-12-16 | 작업 트리 | 독립 패치 검토와 입력 문맥 대조 | [기본](regression-1214/patch-review/scores.csv)·[발췌](regression-1214/patch-review-context/scores.csv) 각 20회, Python 테스트 34건 통과 |
 | 2026-12-16 | 작업 트리 | 기본 도구 라운드 상한을 없앤다. `maxToolRounds: 0`·`CROAKCODE_MAX_TOOL_ROUNDS=0`도 상한 없음이며, 유한 상한을 명시할 때만 한도 정리와 경고가 동작한다 | `bun run test:next` 1071 pass / 0 fail(48파일, umask 022), `bun run build:next` 통과. 라운드 한도·위임 한도·ACP `max_turn_requests`·trace-json 회귀와 새 테스트(기본 상한 없음에서 40·41라운드 계속 실행) 포함 |
 | 2026-12-16 | 작업 트리 | 종료 신호와 독립 채점 대조 | [28건](regression-1214/completion/signals.csv), [구성 사례 4건](regression-1214/completion/probes.json), Python 테스트 30건 통과 |
