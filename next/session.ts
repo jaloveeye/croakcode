@@ -81,6 +81,7 @@ import { turnProgress } from "./turn-progress"
 import { nextThinkingMode, reasoningSummary } from "./thinking"
 import { loadTodos, parseTodos, renderTodos, saveTodos, todoSummary, type Todo } from "./todo"
 import { parseShellInput, runShellArgv, validateShellRequest } from "./shell"
+import { destructivePatch, destructiveShell, destructiveWrite } from "./safety"
 import { fetchWeb, WebFetchError, type FetchFormat } from "./webfetch"
 import { searchWeb, WebSearchError } from "./websearch"
 import { repoClone, RepoCloneError } from "./repo_clone"
@@ -1391,6 +1392,25 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       record("unavailable", "deny")
       throw error
     }
+  }
+
+  /** 기존 내용을 비우거나 파일을 삭제하는 작업은 별도 확인 없이는 실행하지 않는다. */
+  const destructiveGuard = async (tool: "write" | "shell" | "apply_patch", detail: string): Promise<string | null> => {
+    if (process.env.CROAKCODE_ALLOW_DESTRUCTIVE === "1") return null
+    if (approveShell) {
+      return "오류: 파괴적 작업은 --yes로 자동 승인할 수 없다. 파일을 변경하지 않았다. 사용자에게 먼저 확인을 요청하라."
+    }
+    const approval = await requestApproval({
+      kind: tool === "shell" ? "shell" : "tool",
+      tool,
+      title: "파괴적 작업 승인",
+      detail,
+      patterns: [detail],
+      allowAlways: false,
+      prompt: ["파괴적 작업 승인 필요", detail, "계속하려면 yes, 거부하려면 no:"].join("\n"),
+    }, false)
+    if (approval === "deny") return "오류: 파괴적 작업이 승인되지 않았다. 파일을 변경하지 않았다."
+    return null
   }
 
   /** 활성 모델의 맥락 한도를 알면 돌려준다. 설정 override가 모델 메타데이터보다 우선한다. */
@@ -2858,6 +2878,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       } catch {
         // 새 파일이거나 편집 한도를 넘는 기존 파일이면 컨텍스트 없이 쓴다.
       }
+      if (destructiveWrite(existsSync(abs) ? before : null, content)) {
+        const blocked = await destructiveGuard("write", `기존 파일의 내용을 비우거나 삭제하는 쓰기: ${filePath}`)
+        if (blocked) return blocked
+      }
       captureForUndo(filePath)
       const bytes = writeFileBounded(cwd, filePath, content)
       const references = turnReads.get(filePath) === before ? editReferences(before, content) : ""
@@ -3115,6 +3139,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       onUnrun?.("policy_denied")
       return "오류: 설정 권한이 shell 도구를 금지한다"
     }
+    if (destructiveShell(request.argv)) {
+      const commandLine = request.argv.map((part) => JSON.stringify(part)).join(" ")
+      const blocked = await destructiveGuard("shell", `파괴적 셸 명령: ${commandLine}`)
+      if (blocked) {
+        auditChildTool(taskId, agent.name, "tool.denied", "shell", "deny", "destructive_guard")
+        onUnrun?.("approval_denied")
+        return blocked
+      }
+    }
     // allow 는 허용목록 밖 명령도 승인 없이 실행한다. ask/에이전트 ask 는 허용목록도 다시 묻는다.
     const needsApproval =
       decision === "allow" ? false : decision === "ask" ? true : !request.allowlisted || wantsAsk(agent, "shell")
@@ -3188,6 +3221,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       hunks = parsePatch(rawPatch)
     } catch (error) {
       return `오류: ${(error as Error).message}`
+    }
+    if (destructivePatch(rawPatch)) {
+      const blocked = await destructiveGuard("apply_patch", "파일을 삭제하는 패치")
+      if (blocked) return blocked
     }
     const rid = `run_${randomUUID()}`
     const pid = `apr_${randomUUID()}`

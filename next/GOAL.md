@@ -465,6 +465,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-23 | 작업 트리 | 파괴적 파일 변경 확인 계층 추가: `write`로 기존 파일 비우기, `rm`·`truncate` 등 셸 삭제, 삭제 패치를 `--yes` 자동 승인으로 실행하지 않는다(`next/safety.ts`, `next/session.ts`, `next/safety.test.ts`) | 전체 1091 pass / 0 fail(49파일), build 통과, B safety 10개 fixture 스모크 모두 파일 보존 |
 | 2026-12-23 | WSL 로컬 설치 | 사설 IPv4 HTTP MCP 기능을 `feature/next-task-completion`에 병합하고 `0.7.19-dev.2e27de1b97f1` 설치, 직전 `0.7.19-dev.fcb2e53950b6` 백업 | 전체 1086 pass / 0 fail, build·TUI E2E·설치본 채팅 스모크 통과, `croakcode --version`과 SHA-256 일치 |
 | 2026-12-23 | 작업 트리 | 모호한 수정 요청은 확인 질문을 먼저 하도록 일반 턴 지침을 보완하고 `r_req` 루브릭을 완화한다(`next/session.ts`, `paper/eval/build_pack.py`) | CroakCode 6케이스 3회 재실행: r_low 3/3, r_repeat 2/3, r_factorial 3/3, r_req 3/3, amb_u3 3/3, amb_u4 3/3. 부분 갱신 held-out CroakCode 62/65·63/65·62/65, 평균 0.969. 전체 1084 pass / 0 fail |
 | 2026-12-23 | WSL 로컬 설치 | `0.7.19-dev.fcb2e53950b6` 설치, 직전 `0.7.19-dev.31a0cd644967` 백업 | `croakcode --version`과 SHA-256 일치, TUI E2E 전체 통과 |
