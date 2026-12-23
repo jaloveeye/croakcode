@@ -23,6 +23,7 @@ export type ConfigAgent = {
   ask?: string[]
   tools?: string[]
   maxToolRounds?: number
+  explorationLimit?: number
 }
 
 /** 설정 파일의 `plugin` 항목. 상대 경로는 그 설정 파일 기준으로 절대화한다. */
@@ -123,11 +124,21 @@ function configAgent(value: unknown): ConfigAgent | null {
     ask: strings(record.ask),
     tools: strings(record.tools),
     maxToolRounds: parseAgentToolRounds(record.maxToolRounds),
+    explorationLimit: parseAgentExplorationLimit(record.explorationLimit),
   }
 }
 
 /** 에이전트 도구 라운드 상한(0은 상한 없음, 1~200 정수)을 읽는다. 숫자가 아니거나 범위를 벗어나면 undefined. */
 export function parseAgentToolRounds(value: unknown): number | undefined {
+  if (typeof value !== "number") return undefined
+  if (!Number.isSafeInteger(value)) return undefined
+  if (value === 0) return 0
+  if (value < 1 || value > 200) return undefined
+  return value
+}
+
+/** 에이전트 편집 없는 탐색 라운드 상한(0은 끔, 1~200 정수)을 읽는다. */
+export function parseAgentExplorationLimit(value: unknown): number | undefined {
   if (typeof value !== "number") return undefined
   if (!Number.isSafeInteger(value)) return undefined
   if (value === 0) return 0
@@ -295,6 +306,9 @@ function merge(
       const previous = next.agents[name]
       if (previous?.maxToolRounds !== undefined && parsed.maxToolRounds === undefined) {
         parsed.maxToolRounds = previous.maxToolRounds
+      }
+      if (previous?.explorationLimit !== undefined && parsed.explorationLimit === undefined) {
+        parsed.explorationLimit = previous.explorationLimit
       }
       next.agents[name] = parsed
     }

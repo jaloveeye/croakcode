@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { startSession, type ApprovalDecision, type ApprovalRequest, type Session, type SessionOptions } from "./session"
+import { startSession, parseEnvExplorationLimit, resolveExplorationLimit, type ApprovalDecision, type ApprovalRequest, type Session, type SessionOptions } from "./session"
 import { MAX_READ_BYTES } from "./fsafe"
 import { argsHash, markPermitsRequired, resetPermitsRequiredForTests, type Gate } from "./gate"
 import { ABORTED_RESULT, UNRUN_RESULT, type Message } from "./chat"
@@ -1101,6 +1101,34 @@ describe("image command", () => {
   })
 })
 
+test("탐색 상한 환경 변수는 기본 12, 0은 끔, 1~200만 받는다", () => {
+  expect(parseEnvExplorationLimit(undefined)).toBe(12)
+  expect(parseEnvExplorationLimit("0")).toBe(Infinity)
+  expect(parseEnvExplorationLimit("5")).toBe(5)
+  expect(parseEnvExplorationLimit("200")).toBe(200)
+  expect(parseEnvExplorationLimit("201")).toBe(12)
+  expect(parseEnvExplorationLimit("abc")).toBe(12)
+})
+
+test("탐색 상한은 환경 변수, 역할, 기본 순서로 정한다", () => {
+  const previous = process.env.CROAKCODE_EXPLORATION_LIMIT
+  try {
+    delete process.env.CROAKCODE_EXPLORATION_LIMIT
+    expect(resolveExplorationLimit()).toBe(12)
+    expect(resolveExplorationLimit(24)).toBe(24)
+    expect(resolveExplorationLimit(0)).toBe(Infinity)
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "5"
+    expect(resolveExplorationLimit(24)).toBe(5)
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "0"
+    expect(resolveExplorationLimit(24)).toBe(Infinity)
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "bad"
+    expect(resolveExplorationLimit(24)).toBe(24)
+  } finally {
+    if (previous === undefined) delete process.env.CROAKCODE_EXPLORATION_LIMIT
+    else process.env.CROAKCODE_EXPLORATION_LIMIT = previous
+  }
+})
+
 describe("model command", () => {
   const registry = [
     { id: "croak", display: "사내 모델", levels: ["none", "low", "high"], default: "none", limits: { context: 200_000, output: 8_192 } },
@@ -1116,7 +1144,7 @@ describe("model command", () => {
     await session.handleLine("/model")
     let text = out.join("")
     expect(text).toContain("현재 모델: croak")
-    expect(text).toContain("* croak — 사내 모델 (수준 none|low|high 기본=none)")
+    expect(text).toContain("* croak — 사내 모델 (수준 none|low|high 기본=low)")
     expect(text).toContain("  croak-small — 작은 모델 (수준 none|low 기본=low)")
 
     out.length = 0
@@ -1127,6 +1155,20 @@ describe("model command", () => {
     expect(bodies).toHaveLength(1)
     expect(bodies[0]?.model).toBe("croak-small")
     expect(bodies[0]?.reasoning_effort).toBe("low")
+  })
+
+  test("추론 수준을 고르지 않으면 기본 low로 요청한다", async () => {
+    const bodies: CapturedBody[] = []
+    const gate = withModelList(scriptGate(bodies, () => textEvents("응답")), registry)
+    const out: string[] = []
+    const session = await openWith("variant-default-low", out, { gate })
+
+    await session.handleLine("안녕")
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.reasoning_effort).toBe("low")
+
+    await session.handleLine("/variant default")
+    expect(out.join("")).toContain("추론 수준: low (croak)")
   })
 
   test("/variant는 공급자 접두사가 붙은 기본 모델도 찾는다", async () => {
@@ -1150,7 +1192,7 @@ describe("model command", () => {
     await session.handleLine("/variant")
     let text = out.join("")
     expect(text).toContain("현재 모델: croak")
-    expect(text).toContain("* none")
+    expect(text).toContain("* low (기본)")
     expect(text).toContain("high")
 
     out.length = 0
@@ -1529,7 +1571,9 @@ describe("tool round limit", () => {
     const appended: Message[] = []
     const out: string[] = []
     const previousEnv = process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    const previousExploration = process.env.CROAKCODE_EXPLORATION_LIMIT
     process.env.CROAKCODE_MAX_TOOL_ROUNDS = "32"
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "0"
     writeFileSync(join(root, "source.txt"), "프로젝트 정보\n".repeat(32))
     const gate = permitScriptGate(bodies, (body, index) => {
       if (body.tool_choice === "none") return textEvents("report.html을 생성했다. 브라우저 검증은 남았다.")
@@ -1562,6 +1606,8 @@ describe("tool round limit", () => {
     } finally {
       if (previousEnv === undefined) delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
       else process.env.CROAKCODE_MAX_TOOL_ROUNDS = previousEnv
+      if (previousExploration === undefined) delete process.env.CROAKCODE_EXPLORATION_LIMIT
+      else process.env.CROAKCODE_EXPLORATION_LIMIT = previousExploration
     }
   })
 
@@ -1569,7 +1615,9 @@ describe("tool round limit", () => {
     const bodies: CapturedBody[] = []
     const out: string[] = []
     const previousEnv = process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    const previousExploration = process.env.CROAKCODE_EXPLORATION_LIMIT
     delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
+    process.env.CROAKCODE_EXPLORATION_LIMIT = "0"
     writeFileSync(join(root, "source.txt"), "프로젝트 정보\n".repeat(32))
     const gate = permitScriptGate(bodies, (body, index) => {
       if (index < 40) return tool("read", { filePath: "source.txt", offset: index + 1, limit: 1 })
@@ -1587,6 +1635,8 @@ describe("tool round limit", () => {
     } finally {
       if (previousEnv === undefined) delete process.env.CROAKCODE_MAX_TOOL_ROUNDS
       else process.env.CROAKCODE_MAX_TOOL_ROUNDS = previousEnv
+      if (previousExploration === undefined) delete process.env.CROAKCODE_EXPLORATION_LIMIT
+      else process.env.CROAKCODE_EXPLORATION_LIMIT = previousExploration
     }
   })
 })
@@ -4205,6 +4255,9 @@ describe("instructions", () => {
     expect(system).toContain("[프로젝트 지시문]")
     expect(system).toContain("PROJECT RULE 123")
     expect(system).toContain("EXTRA RULE 456")
+    expect(system).toContain("질문이나 분석만 요청받았으면")
+    const shell = bodies[0]?.tools?.find((tool) => tool.function?.name === "shell")
+    expect(shell?.function?.description).toContain("글롭(*) 확장은 지원하지 않는다")
   })
 })
 
@@ -5409,7 +5462,7 @@ describe("plugins", () => {
 
     await session.handleLine("/model")
     let text = out.join("")
-    expect(text).toContain("cfg — 설정 모델 (수준 low|high)")
+    expect(text).toContain("cfg — 설정 모델 (수준 low|high 기본=low)")
     expect(text).toContain("플러그인 config/provider 모델 목록을 썼다")
 
     out.length = 0
@@ -5450,7 +5503,7 @@ describe("plugins", () => {
     const session = await openWith("plugin-provider-models", out, { gate })
 
     await session.handleLine("/model")
-    expect(out.join("")).toContain("hook — 훅 모델 cfg/익명 (수준 low|high)")
+    expect(out.join("")).toContain("hook — 훅 모델 cfg/익명 (수준 low|high 기본=low)")
 
     out.length = 0
     await session.handleLine("/model hook high")

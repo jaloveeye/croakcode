@@ -232,6 +232,37 @@ describe("custom agents", () => {
     expect(resolveAgent("rounds", root).maxToolRounds).toBe(0)
   })
 
+  test("explorationLimit 은 markdown·JSON 에서 읽고 잘못된 값은 무시한다", () => {
+    const dir = join(root, ".croakcode", "agent")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "explore.md"), "---\ndescription: 탐색\nexplorationLimit: 6\n---\nEXPLORE PROMPT\n")
+    expect(resolveAgent("explore", root).explorationLimit).toBe(6)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { explore: { description: "설정", explorationLimit: "8" } } }),
+    )
+    expect(resolveAgent("explore", root).explorationLimit).toBe(6)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { explore: { description: "설정", explorationLimit: 24 } } }),
+    )
+    expect(resolveAgent("explore", root).explorationLimit).toBe(24)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { explore: { description: "설정", explorationLimit: 201 } } }),
+    )
+    expect(resolveAgent("explore", root).explorationLimit).toBe(6)
+
+    writeFileSync(
+      join(root, "croakcode.json"),
+      JSON.stringify({ agent: { explore: { description: "설정", explorationLimit: 0 } } }),
+    )
+    expect(resolveAgent("explore", root).explorationLimit).toBe(0)
+  })
+
   test("croakcode.json agent 정의도 역할로 읽고 파일 정의보다 우선한다", () => {
     const dir = join(root, ".croakcode", "agent")
     mkdirSync(dir, { recursive: true })

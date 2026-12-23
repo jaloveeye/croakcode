@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { basename, extname, join, resolve } from "node:path"
-import { legacyConfigDir, loadConfig, parseAgentToolRounds } from "./config"
+import { legacyConfigDir, loadConfig, parseAgentExplorationLimit, parseAgentToolRounds } from "./config"
 import { dataDir } from "./paths"
 
 export type AgentMode = "primary" | "all" | "subagent"
@@ -26,6 +26,8 @@ export type AgentDefinition = {
   prompt: string
   /** 도구 라운드 상한(0은 상한 없음, 1~200). 생략하면 실행 경로의 기본값을 쓴다. */
   maxToolRounds?: number
+  /** 편집 없는 탐색 라운드 상한(0은 끔, 1~200). 생략하면 환경 변수·기본값을 쓴다. */
+  explorationLimit?: number
 }
 
 export const MAX_DELEGATION_DEPTH = 3
@@ -353,6 +355,10 @@ function parseAgentFile(path: string): AgentDefinition | null {
     const maxToolRounds = rounds !== undefined && /^\d+$/.test(rounds.trim())
       ? parseAgentToolRounds(Number(rounds.trim()))
       : undefined
+    const exploration = meta.explorationLimit
+    const explorationLimit = exploration !== undefined && /^\d+$/.test(exploration.trim())
+      ? parseAgentExplorationLimit(Number(exploration.trim()))
+      : undefined
     return {
       name,
       description,
@@ -361,6 +367,7 @@ function parseAgentFile(path: string): AgentDefinition | null {
       ask: [...ask],
       prompt: prompt || description,
       ...(maxToolRounds !== undefined ? { maxToolRounds } : {}),
+      ...(explorationLimit !== undefined ? { explorationLimit } : {}),
     }
   } catch {
     return null
@@ -397,6 +404,9 @@ export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefiniti
         if (previous?.maxToolRounds !== undefined && agent.maxToolRounds === undefined) {
           agent.maxToolRounds = previous.maxToolRounds
         }
+        if (previous?.explorationLimit !== undefined && agent.explorationLimit === undefined) {
+          agent.explorationLimit = previous.explorationLimit
+        }
         found.set(agent.name, agent)
       }
     }
@@ -411,6 +421,7 @@ export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefiniti
     const description = (spec.description ?? "").trim() || `${name} 에이전트`
     const previous = found.get(name)
     const maxToolRounds = spec.maxToolRounds ?? previous?.maxToolRounds
+    const explorationLimit = spec.explorationLimit ?? previous?.explorationLimit
     found.set(name, {
       name,
       description,
@@ -419,6 +430,7 @@ export function discoverCustomAgents(cwd: string = process.cwd()): AgentDefiniti
       ask: spec.ask ?? [],
       prompt: (spec.prompt ?? "").trim() || description,
       ...(maxToolRounds !== undefined ? { maxToolRounds } : {}),
+      ...(explorationLimit !== undefined ? { explorationLimit } : {}),
     })
   }
   return [...found.values()]

@@ -87,7 +87,9 @@ const MAX_PARALLEL_TOOL_CALLS = 4
 const DOOM_LOOP_THRESHOLD = 3
 const TOOL_ROUND_WARNING = 8
 const DISCOVERY_ROUND_THRESHOLD = 4
+const DISCOVERY_ESCALATION_ROUND_THRESHOLD = 8
 const DISCOVERY_TOOLS = new Set(["read", "glob", "grep", "repo_overview", "lsp"])
+const EXPLORATION_TOOLS = new Set([...DISCOVERY_TOOLS, "shell", "webfetch", "websearch"])
 const DEFERRED_TOOLS_NOTICE = "[croakcode 도구 안내] 현재 작업에 필요한 도구가 목록에 없다면 읽기 전용 repo_overview를 먼저 호출한다. 다음 요청에서 이 역할에 허용된 나머지 도구가 제공된다."
 const CHECK_SUMMARY_TIMEOUT_MS = 8_000
 const CHECK_SUMMARY_MAX_TOKENS = 384
@@ -105,6 +107,10 @@ const CHECK_SUMMARY_UNAVAILABLE = "상태 확인을 마쳤으나 모델이 결�
 const CHECK_SUMMARY_PROMPT = "[croakcode 상태 확인] 앞의 요청에 대한 결론을 첫 문장에 쓴다. 확인한 근거와 확인하지 못한 점을 덧붙여 사용자 언어로 최대 세 문장으로 답한다. 추가 조사 계획이나 질문은 쓰지 않는다."
 const TOOL_LIMIT_SUMMARY_PROMPT = "[croakcode 도구 실행 한도] 지금까지의 도구 결과를 바탕으로 사용자에게 답한다. 완료한 작업과 검증 결과를 근거와 함께 쓰고, 미완료 작업과 이어서 할 일을 구분한다. 생성하거나 확인하지 못한 파일, 서버, 테스트를 완료했다고 쓰지 않는다."
 const TOOL_LIMIT_SUMMARY_UNAVAILABLE = "모델이 진행 상황을 정리하지 못했습니다. 다음 요청에서 저장된 작업 이력을 이어갈 수 있습니다."
+export const DEFAULT_EXPLORATION_LIMIT = 12
+const EXPLORATION_SWITCH_PROMPT = "[croakcode 조사 전환] 편집 없이 조사만 여러 라운드 이어졌다. 추가 탐색을 멈추고, 수정 요청이면 지금 가장 작은 편집을 실행하고, 분석 요청이면 지금까지 확인한 근거로 답한다. 다음 요청에서도 편집이나 답변이 없으면 도구를 끄고 정리만 요청한다."
+const EXPLORATION_SUMMARY_PROMPT = "[croakcode 조사 한도] 편집 없이 조사만 여러 라운드 이어졌다. 새 도구를 호출하지 말고 지금까지 확인한 근거와 확인하지 못한 점을 구분해 사용자에게 답한다. 수정 요청이면 가장 작은 변경부터 실행할 계획을 제시한다."
+const EXPLORATION_SUMMARY_UNAVAILABLE = "조사 라운드 한도에 도달했지만 모델이 결과를 정리하지 못했습니다. 지금까지 확인한 범위와 확인하지 못한 점을 다시 요청해 주세요."
 
 /** 환경 변수 밀리초. 0은 "제한 없음"으로 쓸 수 있게 그대로 돌려준다. */
 function envMs(name: string, fallback: number): number {
@@ -199,6 +205,8 @@ export type ChatTurnOptions = {
   doomLoop?: (call: Call) => "continue" | "stop" | Promise<"continue" | "stop">
   /** 실행할 도구 호출 수. 설정 시 마지막 모델 라운드는 도구 없이 정리한다. */
   toolBudget?: number
+  /** 편집 없는 탐색 라운드 상한. 도달하면 도구를 끄고 정리 답변을 한 번 요청한다. 0/Infinity면 없음. */
+  explorationLimit?: number
   /** 중단·오류로 끝날 때 지금까지의 이력을 저장할 수 있게 알린다. */
   onPartial?: (messages: Message[], repairedTool?: string) => void
   /** 도구 배치가 성공한 직후, 다음 모델 요청 전에 지금까지의 이력을 알린다. */
@@ -1026,7 +1034,11 @@ export async function chatTurn(
   }
   let discoveryRounds = 0
   let discoveryNoticeSent = false
+  let discoveryEscalated = false
+  let explorationGraceUsed = false
+  let explorationFinalized = false
   let timeNoticeSent = false
+  const explorationLimit = turnOptions?.explorationLimit ?? Infinity
   // 단일 탐색 호출의 인자와 결과가 A-B-A-B로 반복되는지만 확인한다.
   const discoveryWindow: string[] = []
   const discoveryTurn =
@@ -1071,12 +1083,23 @@ export async function chatTurn(
     const finalCheck = remainingCalls !== undefined && (remainingCalls === 0 || round === maxRounds - 1)
     const limited = Number.isFinite(maxRounds)
     const finalAtLimit = limited && round >= maxRounds
-    const finalizing = finalCheck || finalAtLimit
+    const exploring = discoveryTurn && progress.phase === "explore"
+    const explorationDue = !finalCheck && !finalAtLimit && exploring && !explorationFinalized &&
+      Number.isFinite(explorationLimit) && explorationLimit > 0 && discoveryRounds >= explorationLimit
+    const explorationGrace = explorationDue && !explorationGraceUsed
+    const explorationFinal = explorationDue && explorationGraceUsed
+    const finalizing = finalCheck || finalAtLimit || explorationFinal
     const limitReached = finalAtLimit && !finalCheck
     const remainingRounds = limited ? maxRounds - round : Infinity
     const timeLeft = deadline === undefined ? undefined : deadline - performance.now()
     let requestInstruction: string | undefined
-    if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
+    if (explorationGrace) {
+      explorationGraceUsed = true
+      requestInstruction = EXPLORATION_SWITCH_PROMPT
+    } else if (explorationFinal) {
+      explorationFinalized = true
+      requestInstruction = EXPLORATION_SUMMARY_PROMPT
+    } else if (finalCheck) requestInstruction = CHECK_SUMMARY_PROMPT
     else if (finalAtLimit) {
       requestInstruction = TOOL_LIMIT_SUMMARY_PROMPT
       if (progress.phase === "review") requestInstruction += reviewEvidence()
@@ -1090,12 +1113,17 @@ export async function chatTurn(
     const alternating = discoveryWindow.length === 4 && discoveryWindow[0] !== discoveryWindow[1]
       && discoveryWindow[0] === discoveryWindow[2] && discoveryWindow[1] === discoveryWindow[3]
     if (!finalizing && !discoveryNoticeSent && !unrunHints.length && !progress.pending &&
-        (alternating || (discoveryTurn && progress.phase === "explore" && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
+        (alternating || (exploring && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
       const notice = alternating
         ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
         : "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다."
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       discoveryNoticeSent = true
+    } else if (!finalizing && discoveryNoticeSent && !discoveryEscalated && !unrunHints.length && !progress.pending &&
+        exploring && discoveryRounds >= DISCOVERY_ESCALATION_ROUND_THRESHOLD) {
+      const notice = "[croakcode 조사 정리 안내] 아직 편집이 없다. 질문·분석 요청이면 지금까지 확인한 근거로 답하고, 수정 요청이면 가장 작은 변경부터 실행한다."
+      requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
+      discoveryEscalated = true
     }
     if (!finalizing && progress.pending) {
       const notices = {
@@ -1139,7 +1167,11 @@ export async function chatTurn(
       const hint = `[croakcode 도구 미실행 사유] ${listed}. ${actions.join(" ")}`
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${hint}` : hint
     }
-    const summaryUnavailable = finalCheck ? CHECK_SUMMARY_UNAVAILABLE : `${limitNotice}\n\n${TOOL_LIMIT_SUMMARY_UNAVAILABLE}`
+    const summaryUnavailable = finalCheck
+      ? CHECK_SUMMARY_UNAVAILABLE
+      : finalAtLimit
+        ? `${limitNotice}\n\n${TOOL_LIMIT_SUMMARY_UNAVAILABLE}`
+        : EXPLORATION_SUMMARY_UNAVAILABLE
     const requestTimeoutMs = finalCheck && (totalTimeoutMs === 0 || totalTimeoutMs > CHECK_SUMMARY_TIMEOUT_MS)
       ? CHECK_SUMMARY_TIMEOUT_MS
       : totalTimeoutMs
@@ -1173,6 +1205,8 @@ export async function chatTurn(
       })
     }
     let result: Awaited<ReturnType<typeof completion>> | undefined
+    let retriedFinalDsml = false
+    let finalDsmlUnusable = false
     let attempt = 0
     for (;;) {
       if (deadline !== undefined && performance.now() >= deadline) {
@@ -1250,6 +1284,22 @@ export async function chatTurn(
           onPreview?.({ text: "", reasoning: "" })
           trace({ type: "model_error", round: round + 1, attempt, reason: "truncated_tool_retry" })
           continue
+        }
+        // A finalizing request has tools disabled. If the model still emits raw
+        // tool-call markup in prose, retry once with a text-only instruction;
+        // never return the markup as the final answer.
+        if (finalizing && !result.calls.length &&
+            /<｜DSML｜\s*calls>\s*<｜DSML｜\s*invoke\s+name=/.test(result.text)) {
+          if (!retriedFinalDsml) {
+            throwIfAborted(signal)
+            retriedFinalDsml = true
+            const hint = "[croakcode 도구 호출 안내] 지금은 도구를 호출할 수 없다. 본문에 도구 호출 문법을 쓰지 말고 지금까지 확인한 내용을 텍스트로만 답한다."
+            requestInstruction = requestInstruction ? requestInstruction + "\n\n" + hint : hint
+            onPreview?.({ text: "", reasoning: "" })
+            trace({ type: "model_error", round: round + 1, attempt, reason: "final_dsml_retry" })
+            continue
+          }
+          finalDsmlUnusable = true
         }
         const retryAfterProgress = result.finishReason === "length" && deadline !== undefined &&
           lengthRecovery.state === "ready"
@@ -1387,7 +1437,7 @@ export async function chatTurn(
         },
       })
     }
-    let text = finalizing && !result.text.trim()
+    let text = finalizing && (finalDsmlUnusable || !result.text.trim())
       ? summaryUnavailable
       : finalAtLimit ? `${limitNotice}\n\n${result.text}` : result.text
     const truncated = !result.calls.length && result.finishReason === "length"
@@ -1408,7 +1458,7 @@ export async function chatTurn(
     }
     history.push(assistant)
     if (result.calls.length === 0) {
-      const outcome = limitReached ? "tool_round_limit" : !truncated && result.text.trim() ? "completed" : "error"
+      const outcome = limitReached ? "tool_round_limit" : !truncated && !finalDsmlUnusable && result.text.trim() ? "completed" : "error"
       return { text, reasoning: reasoningText, messages: history, usage: lastUsage, repairedTool, outcome }
     }
     const calls = remainingCalls === undefined ? result.calls : result.calls.slice(0, remainingCalls)
@@ -1559,7 +1609,7 @@ export async function chatTurn(
       } else {
         discoveryWindow.length = 0
       }
-      if (discoveryTurn && calls.length > 0 && calls.every((call) => DISCOVERY_TOOLS.has(call.function.name))) {
+      if (discoveryTurn && calls.length > 0 && calls.every((call) => EXPLORATION_TOOLS.has(call.function.name))) {
         discoveryRounds++
       } else {
         discoveryRounds = 0

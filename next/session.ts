@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url"
 import { PermitDeniedError, authorizeAnyTool, markPermitsRequired, openGate, permitsRequired, type Gate, type PermitPayload } from "./gate"
 import * as auth from "./auth"
 import { globalDenied, isDenied, matches, policyFile, readPolicy, sessionDenied, toggleSessionTool } from "./policy"
-import { ChatTimeoutError, chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage, type ToolUnrunCode } from "./chat"
+import { ChatTimeoutError, DEFAULT_EXPLORATION_LIMIT, chatTurn, completion, contextTokens, gateModelID, type Call, type Message, type ToolExecutionResult, type TokenUsage, type ToolUnrunCode } from "./chat"
 import {
   describeImage,
   MAX_ATTACHMENTS,
@@ -29,6 +29,7 @@ import {
   normalizeLevel,
   providerModelMap,
   resolveReasoningLevel,
+  defaultReasoningLevel,
   normalizeModelId,
   type ModelCost,
   type ModelInfo,
@@ -223,6 +224,29 @@ export function parseEnvToolRounds(value: string | undefined): number | undefine
 /** 턴을 시작할 때 환경 변수를 다시 읽는다. */
 export function envMaxToolRounds(): number | undefined {
   return parseEnvToolRounds(process.env.CROAKCODE_MAX_TOOL_ROUNDS)
+}
+
+function explicitEnvExplorationLimit(value: string | undefined): number | undefined {
+  const text = value?.trim()
+  if (!text) return undefined
+  const raw = Number(text)
+  if (raw === 0) return Infinity
+  return Number.isInteger(raw) && raw > 0 && raw <= 200 ? raw : undefined
+}
+/** 환경 변수로 지정한 편집 없는 탐색 라운드 상한. 0은 끔(Infinity), 없거나 잘못되면 기본 12. */
+export function parseEnvExplorationLimit(value: string | undefined): number {
+  return explicitEnvExplorationLimit(value) ?? DEFAULT_EXPLORATION_LIMIT
+}
+/** 턴을 시작할 때 환경 변수를 다시 읽는다. */
+export function envExplorationLimit(): number {
+  return parseEnvExplorationLimit(process.env.CROAKCODE_EXPLORATION_LIMIT)
+}
+/** 환경 변수가 명시되면 우선하고, 아니면 역할 상한, 아니면 기본 12를 쓴다. 0은 끔(Infinity). */
+export function resolveExplorationLimit(role?: number): number {
+  const env = explicitEnvExplorationLimit(process.env.CROAKCODE_EXPLORATION_LIMIT)
+  if (env !== undefined) return env
+  if (role === 0) return Infinity
+  return role !== undefined && Number.isInteger(role) && role > 0 && role <= 200 ? role : DEFAULT_EXPLORATION_LIMIT
 }
 
 /**
@@ -570,7 +594,7 @@ export const SESSION_TOOLS: unknown[] = [
     function: {
       name: "shell",
       description:
-        "실행 파일 하나를 argv로 실행한다(게이트 허가 필요). 예: command='git', args=['status','--short']. 파이프, 리다이렉션, 명령 연결은 지원하지 않는다. 허용목록 밖 명령은 사용자 승인을 받는다.",
+        "실행 파일 하나를 argv로 실행한다(게이트 허가 필요). 예: command='git', args=['status','--short']. 파이프, 리다이렉션, 명령 연결, 글롭(*) 확장은 지원하지 않는다. 파일 찾기는 glob 도구를 쓴다. 허용목록 밖 명령은 사용자 승인을 받는다.",
       parameters: {
         type: "object",
         properties: {
@@ -1110,11 +1134,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (!model) throw new SessionError("model_invalid", `모델 별칭이 올바르지 않다: ${requestedModel}`)
     activeModel = model
   }
+  const savedReasoning = options.tui ? readVariantPreference(activeModel) : null
   let activeReasoning = options.reasoning
     ? normalizeLevel(options.reasoning)
-    : options.tui
-      ? readVariantPreference(activeModel)
-      : null
+    : (savedReasoning ?? defaultReasoningLevel(null))
   if (options.reasoning && !activeReasoning) {
     throw new SessionError("reasoning_invalid", `추론 수준이 올바르지 않다: ${options.reasoning}`)
   }
@@ -1416,8 +1439,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       model: activeModel,
       reasoning: activeReasoning ?? undefined,
       configSources,
-      defaultReasoning: ((knownModels ?? cachedModels)?.find((model) => model.id === activeModel) ??
-        pluginModels.find((model) => model.id === activeModel))?.defaultLevel ?? undefined,
+      defaultReasoning: defaultReasoningLevel((knownModels ?? cachedModels)?.find((model) => model.id === activeModel) ??
+        pluginModels.find((model) => model.id === activeModel)) ?? undefined,
       agent: activeAgent.name,
       thinking: thinkingMode,
       sessionId: snapshotID,
@@ -3643,7 +3666,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         : agentTools(activeAgent, 0)
       const turnPrompt = check
         ? "\n\n로컬 상태 확인 요청이다. 관련 근거를 읽기 전용 도구로 신속하게 확인한다. 관련 호출은 한 라운드에 묶고 같은 자료를 반복해서 찾지 않는다. 로컬에서 확인할 수 없는 부분은 답변에 밝힌다."
-        : "\n\n변경이나 산출물을 요청받으면 구현에 필요한 근거부터 확인하고, 구현과 핵심 검증을 일찍 시작한다. 독립적인 조회는 한 라운드에 묶고, 이미 확인한 자료나 같은 조건에서 실패한 조회는 반복하지 않는다."
+        : "\n\n질문이나 분석만 요청받았으면 변경하지 말고, 판단에 필요한 근거만 확인한 뒤 확인한 사실과 확인하지 못한 점을 구분해 답한다. 최근 변경이나 진행 중인 작업이 관련되면 문서·원자료와 함께 최신 작업 기록(예: DEVLOG·GOAL)도 확인해 오래된 문서와 최신 결과를 구분한다. 대상이나 범위가 불명확한 수정 요청은 바로 편집하지 말고 확인 질문으로 범위를 먼저 정한다. 변경이나 산출물을 요청받으면 구현에 필요한 근거부터 확인하고, 구현과 핵심 검증을 일찍 시작한다. 독립적인 조회는 한 라운드에 묶고, 이미 확인한 자료나 같은 조건에서 실패한 조회는 반복하지 않는다."
       // 체크포인트·중단·완료 저장을 한 경로로 모은다. 실패한 저장은 다음 저장에서 다시 시도한다.
       let committed: Message[] = conversation
       const saveProgress = (messages: Message[], repaired: string | undefined, kind: "checkpoint" | "partial" | "complete") => {
@@ -3760,6 +3783,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           allowContextSummary: autoCompact,
           deferToolDefinitions: !check && config.experimental?.deferredTools === true,
           runtimeContext: stablePrefix ? runtimeContext : undefined,
+          explorationLimit: check ? undefined : resolveExplorationLimit(activeAgent.explorationLimit),
           toolBudget: check ? CHECK_MAX_TOOL_CALLS : undefined,
           onToolBegin: options.toolJournal?.beginToolAttempt,
           onPartial: persistPartial,
@@ -4576,12 +4600,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           : undefined
       return {
         note,
-        items: (knownModels ?? []).map((model) => ({
-          value: model.id,
-          label: model.id,
-          description: `${model.display} (수준 ${model.levels.join("|") || "-"}${model.defaultLevel ? `, 기본 ${model.defaultLevel}` : ""})`,
-          current: model.id === activeModel,
-        })),
+        items: (knownModels ?? []).map((model) => {
+          const preferred = defaultReasoningLevel(model)
+          return {
+            value: model.id,
+            label: model.id,
+            description: `${model.display} (수준 ${model.levels.join("|") || "-"}${preferred ? `, 기본 ${preferred}` : ""})`,
+            current: model.id === activeModel,
+          }
+        }),
       }
     }
     if (kind === "variants") {
@@ -4595,6 +4622,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
           items: ["none", "low", "medium", "high"].map((level) => ({ value: level, label: level, current: level === activeReasoning })),
         }
       }
+      const preferred = defaultReasoningLevel(info)
       return {
         note:
           info.levels.length === 0
@@ -4603,14 +4631,14 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         items: info.levels.length > 0 ? [
           ...info.levels.map((level) => ({
             value: level,
-            label: level === info.defaultLevel ? `${level} (기본)` : level,
-            current: level === activeReasoning,
+            label: level === preferred ? `${level} (기본)` : level,
+            current: level === (activeReasoning ?? preferred),
           })),
-          {
+          ...(preferred ? [] : [{
             value: "default",
             label: info.defaultLevel ? `모델 기본값 (${info.defaultLevel})` : "모델 기본값",
             current: activeReasoning === null,
-          },
+          }]),
         ] : [],
       }
     }
@@ -4850,7 +4878,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
       for (const model of knownModels ?? []) {
         const mark = model.id === activeModel ? "*" : " "
         const levels = model.levels.length > 0 ? model.levels.join("|") : "-"
-        const fallback = model.defaultLevel ? ` 기본=${model.defaultLevel}` : ""
+        const preferred = defaultReasoningLevel(model)
+        const fallback = preferred ? ` 기본=${preferred}` : ""
         emit(`${mark} ${model.id} — ${model.display} (수준 ${levels}${fallback})`)
       }
       if (modelsFromCache) emit("(게이트에 닿지 않아 마지막 캐시를 썼다)")
@@ -4885,7 +4914,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     if (level && options.tui) saveVariantPreference(id, level)
     if (!level) {
       const saved = options.tui ? readVariantPreference(id) : null
-      level = saved && (!info || info.levels.includes(saved)) ? saved : info?.defaultLevel ?? null
+      level = saved && (!info || info.levels.includes(saved)) ? saved : defaultReasoningLevel(info)
     }
     activeModel = id
     activeReasoning = level
@@ -4912,18 +4941,19 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         emit("이 모델은 추론 수준을 지원하지 않는다.")
         return
       }
+      const preferred = defaultReasoningLevel(info)
       for (const level of info.levels) {
-        const mark = level === (activeReasoning ?? info.defaultLevel) ? "*" : " "
-        const fallback = level === info.defaultLevel ? " (기본)" : ""
+        const mark = level === (activeReasoning ?? preferred) ? "*" : " "
+        const fallback = level === preferred ? " (기본)" : ""
         emit(`${mark} ${level}${fallback}`)
       }
       emit("`/variant <수준>`으로 추론 수준을 바꾼다.")
       return
     }
     if (arg.toLowerCase() === "default" || arg === "기본") {
-      activeReasoning = null
+      activeReasoning = defaultReasoningLevel(info)
       if (options.tui) saveVariantPreference(activeModel, null)
-      emit(`추론 수준: 기본 (${currentModel})`)
+      emit(`추론 수준: ${activeReasoning ?? "기본"} (${currentModel})`)
       syncStatus()
       return
     }

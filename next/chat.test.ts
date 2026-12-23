@@ -696,6 +696,169 @@ test("연속 탐색 안내는 쓰기 도구가 있는 일반 턴의 다섯 번�
   expect(await run(["read"])).toEqual([false, false, false, false, false, false, false])
 })
 
+test("편집 없는 탐색이 상한을 넘으면 한 번 전환을 안내하고, 계속 탐색하면 도구를 끄고 정리 답변을 요청한다", async () => {
+  const bodies: Array<{ messages: Message[]; tool_choice?: unknown; tools?: unknown[] }> = []
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const body = raw as { messages: Message[]; tool_choice?: unknown; tools?: unknown[] }
+      bodies.push(body)
+      if (body.tool_choice === "none") {
+        return sseResponse([{ content: "조사 결과 정리", finish: "stop" }])
+      }
+      return sseResponse([{ tool: true, filePath: `f-${bodies.length}.txt` }, { finish: "tool_calls" }])
+    },
+  }
+  let executed = 0
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "조사해" }],
+    [{ type: "function", function: { name: "read" } }, { type: "function", function: { name: "write" } }],
+    async () => { executed += 1; return "내용" },
+    Infinity, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { explorationLimit: 3 },
+  )
+  expect(executed).toBe(4)
+  expect(bodies).toHaveLength(5)
+  expect(bodies[3]?.tool_choice).not.toBe("none")
+  expect(bodies[3]?.messages.some((message) =>
+    message.role === "user" && typeof message.content === "string" &&
+    message.content.includes("[croakcode 조사 전환]"),
+  )).toBe(true)
+  expect(bodies.at(-1)?.tool_choice).toBe("none")
+  expect(bodies.at(-1)?.messages.some((message) =>
+    message.role === "user" && typeof message.content === "string" &&
+    message.content.includes("[croakcode 조사 한도]"),
+  )).toBe(true)
+  expect(turn.outcome).toBe("completed")
+  expect(turn.text).toBe("조사 결과 정리")
+})
+
+test("탐색 전환 안내 뒤 편집을 시작하면 강제 마무리 없이 작업을 이어간다", async () => {
+  const encoder = new TextEncoder()
+  const toolResponse = (name: string, args: Record<string, unknown>, id: string) =>
+    new Response(
+      `data: ${JSON.stringify({
+        choices: [{
+          index: 0,
+          delta: { tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }] },
+          finish_reason: "tool_calls",
+        }],
+      })}\n\ndata: [DONE]\n\n`,
+      { headers: { "content-type": "text/event-stream" } },
+    )
+  const bodies: Array<{ messages: Message[]; tool_choice?: unknown }> = []
+  let posted = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      posted += 1
+      const body = raw as { messages: Message[]; tool_choice?: unknown }
+      bodies.push(body)
+      if (body.tool_choice === "none") {
+        return new Response(
+          encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "강제 마무리" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      if (posted <= 3) return sseResponse([{ tool: true, filePath: `f-${posted}.txt` }, { finish: "tool_calls" }])
+      const last = body.messages.at(-1)?.content
+      if (typeof last === "string" && last.includes("[croakcode 조사 전환]")) {
+        return toolResponse("write", { filePath: "result.txt", content: "done" }, "call_write")
+      }
+      return sseResponse([{ content: "작업을 마쳤다", finish: "stop" }])
+    },
+  }
+  let reads = 0
+  let writes = 0
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "큰 리팩토링 작업을 진행해" }],
+    [{ type: "function", function: { name: "read" } }, { type: "function", function: { name: "write" } }],
+    async (call) => {
+      if (call.function.name === "read") { reads += 1; return "파일 내용" }
+      writes += 1
+      return "result.txt를 썼다"
+    },
+    Infinity, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { explorationLimit: 3 },
+  )
+  expect(reads).toBe(3)
+  expect(writes).toBe(1)
+  expect(bodies.some((body) => body.tool_choice === "none")).toBe(false)
+  expect(bodies[3]?.messages.some((message) =>
+    message.role === "user" && typeof message.content === "string" &&
+    message.content.includes("[croakcode 조사 전환]"),
+  )).toBe(true)
+  expect(turn.outcome).toBe("completed")
+  expect(turn.text).toBe("작업을 마쳤다")
+})
+
+test("강제 마무리 응답에 도구 호출 마크업이 오면 텍스트 답변을 한 번 재요청한다", async () => {
+  const open = "<" + "\uFF5C" + "DSML" + "\uFF5C"
+  const markup = "\n\n" + open + " calls>\n" + open + " invoke name=\"grep\">\n" + open + " parameter name=\"pattern\">x</" + open + " parameter>\n</" + open + " invoke>\n</" + open + " calls>"
+  const bodies: Array<{ messages: Message[]; tool_choice?: unknown }> = []
+  let posted = 0
+  let finalCalls = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      posted += 1
+      const body = raw as { messages: Message[]; tool_choice?: unknown }
+      bodies.push(body)
+      if (body.tool_choice === "none") {
+        finalCalls += 1
+        if (finalCalls === 1) return sseResponse([{ content: markup, finish: "stop" }])
+        return sseResponse([{ content: "조사 결과 정리", finish: "stop" }])
+      }
+      return sseResponse([{ tool: true, filePath: `f-${posted}.txt` }, { finish: "tool_calls" }])
+    },
+  }
+  let executed = 0
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "조사해" }],
+    [{ type: "function", function: { name: "read" } }, { type: "function", function: { name: "write" } }],
+    async () => { executed += 1; return "내용" },
+    Infinity, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { explorationLimit: 1 },
+  )
+  expect(executed).toBe(2)
+  expect(bodies).toHaveLength(4)
+  expect(bodies[3]?.messages.some((message) =>
+    message.role === "user" && typeof message.content === "string" &&
+    message.content.includes("지금은 도구를 호출할 수 없다"),
+  )).toBe(true)
+  expect(turn.outcome).toBe("completed")
+  expect(turn.text).toBe("조사 결과 정리")
+  expect(turn.text).not.toContain(open)
+})
+
+test("강제 마무리에서 도구 호출 마크업이 반복되면 원문을 답변으로 내보내지 않는다", async () => {
+  const open = "<" + "\uFF5C" + "DSML" + "\uFF5C"
+  const markup = "\n\n" + open + " calls>\n" + open + " invoke name=\"grep\">\n</" + open + " invoke>\n</" + open + " calls>"
+  let finalCalls = 0
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      const body = raw as { tool_choice?: unknown }
+      if (body.tool_choice === "none") {
+        finalCalls += 1
+        return sseResponse([{ content: markup, finish: "stop" }])
+      }
+      return sseResponse([{ tool: true, filePath: `f-${finalCalls}.txt` }, { finish: "tool_calls" }])
+    },
+  }
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "조사해" }],
+    [{ type: "function", function: { name: "read" } }, { type: "function", function: { name: "write" } }],
+    async () => "내용",
+    Infinity, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { explorationLimit: 1 },
+  )
+  expect(finalCalls).toBe(2)
+  expect(turn.outcome).toBe("error")
+  expect(turn.text).not.toContain(open)
+  expect(turn.text.length).toBeGreaterThan(0)
+})
+
 test("doom loop를 허용하면 같은 호출을 계속하고 한 번만 묻는다", async () => {
   let posted = 0
   const gate = {
@@ -1344,9 +1507,43 @@ test("복합 조회 11주기 재생 시 일반 탐색 안내와 반복 탐색 �
   const turn = await chatTurn(gate, { sid: "s", rid: "r" }, [{ role: "user", content: "fix" }],
     ["repo_overview", "shell", "read", "glob", "grep", "edit"].map(name => ({ type: "function", function: { name } })),
     async call => call.function.name === "shell" ? "exit=1\nfailed" : "same", 32)
-  expect(notices).toEqual([6])
+  expect(notices).toEqual([5])
   expect(repeats).toEqual([])
   expect(turn.messages.filter(m => m.role === "tool")).toHaveLength(38)
+})
+
+test("셸로만 이어진 조사 턴에도 탐색 안내와 조사 정리 안내를 한 번씩 보낸다", async () => {
+  const notices: number[] = []
+  const escalations: number[] = []
+  let posted = 0
+  const shellResponse = (n: number) => {
+    const packet = { choices: [{ index: 0, delta: { tool_calls: [{
+      index: 0, id: `shell_${n}`, type: "function",
+      function: { name: "shell", arguments: JSON.stringify({ command: "ls", args: [String(n)] }) },
+    }] }, finish_reason: "tool_calls" }] }
+    return new Response(`data: ${JSON.stringify(packet)}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    })
+  }
+  const gate = {
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+    async post(_route: string, raw: unknown) {
+      posted += 1
+      const request = JSON.stringify(raw)
+      if (request.includes("[croakcode 탐색 안내]")) notices.push(posted)
+      if (request.includes("[croakcode 조사 정리 안내]")) escalations.push(posted)
+      if (posted <= 10) return shellResponse(posted)
+      return sseResponse([{ content: "확인한 결과를 정리한다.", finish: "stop" }])
+    },
+  }
+  const turn = await chatTurn(
+    gate, { sid: "s", rid: "r" }, [{ role: "user", content: "이유를 찾아보자" }],
+    ["shell", "write"].map((name) => ({ type: "function", function: { name } })),
+    async () => "exit=1\n(출력 없음)", 20,
+  )
+  expect(notices).toEqual([5])
+  expect(escalations).toEqual([9])
+  expect(turn.outcome).toBe("completed")
 })
 
 const truncatedMarkup = '작업 중\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="write">\nprivate-fragment'

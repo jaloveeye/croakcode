@@ -11,6 +11,7 @@ import {
   normalizeModelId,
   parseModelCost,
   parseModelList,
+  defaultReasoningLevel,
   readVariantPreference,
   resolveReasoningLevel,
   saveVariantPreference,
@@ -203,4 +204,20 @@ test("지원하지 않는 저장 수준은 모델 기본값으로 되돌린다",
   expect(resolveReasoningLevel("none", { ...info, levels: [], defaultLevel: null })).toBeNull()
   expect(resolveReasoningLevel(null, info)).toBeNull()
   expect(resolveReasoningLevel("high", null)).toBe("high")
+})
+
+test("기본 추론 수준은 모델이 low를 지원하면 low, 아니면 게이트 기본값이다", () => {
+  const info = {
+    id: "croak",
+    display: "사내 모델",
+    levels: ["none", "low", "high"],
+    defaultLevel: "none",
+    limits: null,
+    cost: null,
+  }
+  expect(defaultReasoningLevel(info)).toBe("low")
+  expect(defaultReasoningLevel({ ...info, levels: ["none", "high"], defaultLevel: "high" })).toBe("high")
+  expect(defaultReasoningLevel({ ...info, levels: ["none"], defaultLevel: "none" })).toBe("none")
+  expect(defaultReasoningLevel({ ...info, levels: [], defaultLevel: null })).toBeNull()
+  expect(defaultReasoningLevel(null)).toBe("low")
 })

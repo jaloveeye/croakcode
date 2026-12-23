@@ -66,6 +66,14 @@ export function resolveReasoningLevel(level: string | null, info: ModelInfo | nu
   return info.defaultLevel && info.levels.includes(info.defaultLevel) ? info.defaultLevel : null
 }
 
+/** 사용자가 고르지 않았을 때 쓰는 기본 추론 수준. 모델이 low를 지원하면 low, 아니면 게이트 기본값. */
+export const DEFAULT_REASONING_LEVEL = "low"
+export function defaultReasoningLevel(info: ModelInfo | null | undefined): string | null {
+  if (!info) return DEFAULT_REASONING_LEVEL
+  if (info.levels.includes(DEFAULT_REASONING_LEVEL)) return DEFAULT_REASONING_LEVEL
+  return info.defaultLevel && info.levels.includes(info.defaultLevel) ? info.defaultLevel : null
+}
+
 function text(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null
 }
