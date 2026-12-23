@@ -2942,6 +2942,15 @@ export async function startSession(options: SessionOptions): Promise<Session> {
         // 편집 한도를 넘는 파일은 editFileBounded 가 먼저 거부한다.
         beforeRead = false
       }
+      if (beforeRead) {
+        const nextContent = replaceAll === true
+          ? before.split(oldString).join(newString)
+          : before.replace(oldString, newString)
+        if (destructiveWrite(before, nextContent)) {
+          const blocked = await destructiveGuard("write", `기존 파일의 내용을 비우거나 삭제하는 편집: ${filePath}`)
+          if (blocked) return blocked
+        }
+      }
       captureForUndo(filePath)
       const count = editFileBounded(cwd, filePath, oldString, newString, replaceAll === true)
       let after = ""
