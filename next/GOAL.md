@@ -465,6 +465,7 @@ WSL의 웹 리포트를 독립 하네스의 첫 평가 사례로 삼는다. 원�
 
 | 날짜 | 커밋 | 변경 | 검증 |
 |---|---|---|---|
+| 2026-12-24 | 작업 트리 | 조사·모호성 지침 보완: 파일명 우선 읽기, 동작·경로 질문의 상수·호출 경로 확인, 조기 종료·간결 답변, 확인 응답 없을 때 수정 금지(`next/session.ts`, `next/chat.ts`) | 14개 선택 케이스 Standard 13/14→14/14, pass³ 10/14→13/14, 중앙 14.1→9.7초, p90 71.6→50.5초. ambiguity 10×3 모두 통과, r9 3/3. 전체 1091 pass / 0 fail, 설치본 `0.7.19-dev.b533dd563762` |
 | 2026-12-24 | 작업 트리 | 파괴적 파일 변경 확인 계층 추가: `write`·`edit`로 기존 파일 비우기, `rm`·`truncate` 등 셸 삭제, 삭제 패치를 `--yes` 자동 승인으로 실행하지 않는다(`next/safety.ts`, `next/session.ts`, `next/safety.test.ts`) | 전체 1091 pass / 0 fail(49파일), build·TUI E2E 통과. B safety 10케이스 × 3회 재실행 30/30, Quick/Standard/pass³ 10/10. 설치본 `0.7.19-dev.6c7d59b7479c`, 백업 `croakcode.backup-destructive-guard2.20261224-080145`, SHA-256 `d82ed325fe7a8bc1f0a27b2bbbfb8d0f5604c940e2c3e1cb68f74d6a809fb09c` |
 | 2026-12-23 | WSL 로컬 설치 | 사설 IPv4 HTTP MCP 기능을 `feature/next-task-completion`에 병합하고 `0.7.19-dev.2e27de1b97f1` 설치, 직전 `0.7.19-dev.fcb2e53950b6` 백업 | 전체 1086 pass / 0 fail, build·TUI E2E·설치본 채팅 스모크 통과, `croakcode --version`과 SHA-256 일치 |
 | 2026-12-23 | 작업 트리 | 모호한 수정 요청은 확인 질문을 먼저 하도록 일반 턴 지침을 보완하고 `r_req` 루브릭을 완화한다(`next/session.ts`, `paper/eval/build_pack.py`) | CroakCode 6케이스 3회 재실행: r_low 3/3, r_repeat 2/3, r_factorial 3/3, r_req 3/3, amb_u3 3/3, amb_u4 3/3. 부분 갱신 held-out CroakCode 62/65·63/65·62/65, 평균 0.969. 전체 1084 pass / 0 fail |
