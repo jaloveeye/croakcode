@@ -1116,12 +1116,12 @@ export async function chatTurn(
         (alternating || (exploring && discoveryRounds >= DISCOVERY_ROUND_THRESHOLD))) {
       const notice = alternating
         ? "[croakcode 반복 탐색 안내] 같은 두 탐색 호출에서 같은 결과가 반복됐다. 확보한 근거로 답하거나, 부족한 정보가 있다면 다른 허용된 방법으로 확인한다."
-        : "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다."
+        : "[croakcode 탐색 안내] 수정 요청이면 필요한 재현 뒤 근거가 충분한 부분부터 구현한다. 조사 요청이면 확인한 근거를 정리한다. 파일명이 명확하면 해당 파일만 먼저 읽고, 근거가 충분하면 추가 조회 없이 답한다."
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       discoveryNoticeSent = true
     } else if (!finalizing && discoveryNoticeSent && !discoveryEscalated && !unrunHints.length && !progress.pending &&
         exploring && discoveryRounds >= DISCOVERY_ESCALATION_ROUND_THRESHOLD) {
-      const notice = "[croakcode 조사 정리 안내] 아직 편집이 없다. 질문·분석 요청이면 지금까지 확인한 근거로 답하고, 수정 요청이면 가장 작은 변경부터 실행한다."
+      const notice = "[croakcode 조사 정리 안내] 아직 편집이 없다. 질문·분석 요청이면 지금까지 확인한 근거로 답하고, 수정 요청이면 가장 작은 변경부터 실행한다. 새 조회를 반복하지 말고 지금 답을 작성한다."
       requestInstruction = requestInstruction ? `${requestInstruction}\n\n${notice}` : notice
       discoveryEscalated = true
     }
